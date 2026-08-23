@@ -253,3 +253,96 @@ def test_invalid_wallet_phone_number_rejected_gracefully(db, tg_bot):
     bot.handle_update(update_phone)
     assert len(client.sent_messages) == 1
     assert "Invalid wallet number" in client.sent_messages[0]["text"]
+
+
+def test_telegram_update_failed_after_order_created_does_not_duplicate_order(db, tg_bot, caplog):
+    """Regression: if sendMessage raises TelegramApiError after ORDER_CREATED,
+    the outer except-Exception handler must catch it (telegram_update_failed),
+    and the order must NOT be created a second time.
+
+    Reproduces the production issue:
+        PRODUCT_CAPACITY purchaseable=True
+        ORDER_CREATED order_id=SUBZ-...
+        telegram_update_failed
+        ⚠️ Something went wrong. Please try again or contact Support.
+    """
+    import logging
+    from unittest.mock import patch
+    from app.models import Order
+    from app.services.orders import OrderService
+    from app.telegram import TelegramApiError
+    from sqlalchemy import select as sa_select
+
+    bot, client = tg_bot
+    _seed_sample_catalog(db)
+
+    # Upsert user
+    svc = OrderService(db, bot.settings)
+    svc.upsert_user(777999, "testbuyer", "Test", "Buyer", "en")
+    db.commit()
+
+    product = db.scalar(sa_select(Product).limit(1))
+
+    # Start checkout and select wallet method
+    session = svc.start_checkout(777999, product.id)
+    svc.set_checkout_payment_details(session.id, "vf_cash")
+    db.commit()
+
+    # Patch create_order_from_checkout and create_payment_request to succeed,
+    # and make the FINAL send_message raise TelegramApiError (simulating a blocked bot).
+    original_send = client.send_message
+    send_call_count = {"n": 0}
+
+    def send_message_that_fails_on_second_call(telegram_user_id, text, reply_markup=None):
+        send_call_count["n"] += 1
+        if send_call_count["n"] > 1:
+            # Simulate Telegram rejecting the payment confirmation message
+            # (e.g. 403 Forbidden: bot was blocked by the user)
+            raise TelegramApiError(
+                "Telegram API rejected sendMessage: http=403 code=403 desc='Forbidden: bot was blocked by the user'"
+            )
+        return original_send(telegram_user_id, text, reply_markup)
+
+    with patch.object(client, "send_message", side_effect=send_message_that_fails_on_second_call):
+        # Also patch create_payment_request so it doesn't need a real gateway
+        with patch.object(svc.__class__, "create_payment_request") as mock_pay:
+            from app.models import Payment
+            from app.providers.base import PaymentCreateResult
+            from decimal import Decimal as D
+
+            # Simulate a successful payment request creation
+            def fake_create_payment_request(self_inner, order_id, wallet_number, provider):
+                order = db.scalar(sa_select(Order).where(Order.id == order_id))
+                payment = db.scalar(sa_select(Payment).where(Payment.order_id == order_id))
+                return order, payment, "Please approve the payment on your phone."
+
+            mock_pay.side_effect = fake_create_payment_request
+
+            with caplog.at_level(logging.ERROR, logger="app.telegram"):
+                bot.handle_update({
+                    "update_id": 200,
+                    "message": {
+                        "message_id": 10,
+                        "from": {"id": 777999, "first_name": "Test"},
+                        "chat": {"id": 777999},
+                        "text": "01012345678",
+                    }
+                })
+
+    # telegram_update_failed must have been logged
+    assert any("telegram_update_failed" in r.message for r in caplog.records), (
+        "Expected telegram_update_failed to be logged"
+    )
+
+    # Only ONE order must exist for this user — no duplicate
+    orders = db.scalars(
+        sa_select(Order).join(User, Order.user_id == User.id)
+        .where(User.telegram_user_id == 777999)
+    ).all()
+    assert len(orders) == 1, f"Expected 1 order, got {len(orders)} — duplicate order created!"
+
+    # The error response must be sent to the customer
+    sent_texts = [m["text"] for m in client.sent_messages]
+    assert any("Something went wrong" in t for t in sent_texts), (
+        "Expected error message to customer after telegram_update_failed"
+    )

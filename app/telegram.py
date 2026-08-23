@@ -104,9 +104,15 @@ class TelegramClient:
             response = self.client.post(f"{self.base_url}/{method}", json=data)
             payload = response.json()
         except (httpx.HTTPError, ValueError) as exc:
-            raise TelegramApiError("Telegram API request failed") from exc
+            raise TelegramApiError(f"Telegram API request failed: {method}") from exc
         if not payload.get("ok"):
-            raise TelegramApiError(f"Telegram API rejected {method}: {payload.get('description')}")
+            http_status = response.status_code
+            tg_error_code = payload.get("error_code", "?")
+            description = payload.get("description", "(no description)")
+            raise TelegramApiError(
+                f"Telegram API rejected {method}: "
+                f"http={http_status} code={tg_error_code} desc={description!r}"
+            )
         return payload.get("result")
 
     def send_message(self, telegram_user_id: int, text: str, reply_markup: dict | None = None) -> Any:
@@ -299,12 +305,18 @@ class TelegramBot:
                 self._handle_text(db, chat_id, user, text)
         except CheckoutError as exc:
             self.client.send_message(chat_id, f"⚠️ {exc}", keyboard([[('🛍️ Store', 'store')]]))
-        except Exception:
-            logger.exception("telegram_update_failed")
+        except Exception as exc:
+            logger.error(
+                "telegram_update_failed: exc_type=%s exc=%s",
+                type(exc).__name__,
+                str(exc)[:300],
+                exc_info=True,
+            )
             self.client.send_message(chat_id, "⚠️ Something went wrong. Please try again or contact Support.", keyboard([[('📞 Support', 'support')]]))
         finally:
             if should_close:
                 db.close()
+
 
     def _is_admin(self, telegram_user_id: int) -> bool:
         raw_ids = self.settings.admin_telegram_ids or []
