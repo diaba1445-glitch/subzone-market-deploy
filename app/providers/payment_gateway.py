@@ -57,6 +57,18 @@ class Sha7nawyPaymentProvider:
         try:
             payload = response.json()
         except ValueError as exc:
+            # DIAGNOSTIC: safe non-JSON response log — no keys, no auth, no wallet numbers
+            _body_raw = response.text or ""
+            _body_prefix = _body_raw[:400].replace("\n", " ").replace("\r", "")
+            logger.warning(
+                "payment_gateway_non_json_response: "
+                "method=%s status=%d content_type=%r final_url=%r body_prefix=%r",
+                method,
+                response.status_code,
+                response.headers.get("content-type", "(none)"),
+                str(response.url),
+                _body_prefix,
+            )
             raise ProviderContractError("Payment gateway returned non-JSON data") from exc
         if not isinstance(payload, dict):
             raise ProviderContractError("Payment gateway returned an unexpected response")
