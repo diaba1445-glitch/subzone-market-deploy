@@ -130,7 +130,10 @@ class Sha7nawyPaymentProvider:
         return self._status_from_payload(payload)
 
     def get_payment_status(self, *, transaction_id: str) -> PaymentStatusResult:
-        payload = self._request("GET", f"/api/payment/info/{transaction_id}", secret=True)
+        # Production endpoint confirmed from https://gate.sha7nawy.com/api-documentation
+        # The Postman collection (base_url=localhost:8000) documented /api/payment/info/{id}
+        # which does not exist on the production host. The live docs show /api/payment/status/{id}.
+        payload = self._request("GET", f"/api/payment/status/{transaction_id}", secret=True)
         return self._status_from_payload(payload, transaction_id=transaction_id)
 
     def _status_from_payload(self, payload: dict[str, Any], transaction_id: str | None = None) -> PaymentStatusResult:
