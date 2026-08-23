@@ -29,6 +29,7 @@ from typing import Any
 
 import httpx
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError  # exposes orig for pgcode
 
 from .config import Settings
 from .db import SessionLocal
@@ -381,9 +382,13 @@ class SupportBot:
         should_close = self.db_factory is SessionLocal
         try:
             svc = SupportService(db)
+            logger.debug("DIAG step=get_or_create_conversation user_id=%s", user_id)
             conv, is_new_conversation = svc.get_or_create_conversation(user_id)
+            logger.debug("DIAG step=got_conversation conv_id=%s is_new=%s topic_id=%s",
+                         conv.id, is_new_conversation, conv.support_topic_id)
 
             # Always fetch customer context — needed for topic name and header
+            logger.debug("DIAG step=get_customer_context user_id=%s", user_id)
             ctx = svc.get_customer_context(user_id)
 
             # --- Resolve or create a Forum Topic for this conversation ---
@@ -395,10 +400,12 @@ class SupportBot:
                 topic_name = self._build_topic_name(ctx)
                 topic_id = self._create_topic_safe(support_chat_id, topic_name)
                 if topic_id is not None:
+                    logger.debug("DIAG step=set_topic_id conv_id=%s topic_id=%s", conv.id, topic_id)
                     svc.set_topic_id(conv.id, topic_id)
 
             # --- Copy the actual customer message into the Forum Topic ---
             # This is the canonical relay target that admins press Reply on.
+            logger.debug("DIAG step=copy_message user_id=%s topic_id=%s", user_id, topic_id)
             try:
                 copy_result = self.client.copy_message(
                     chat_id=support_chat_id,
@@ -417,6 +424,7 @@ class SupportBot:
             support_msg_id: int = copy_result["message_id"]
 
             # Persist relay mapping — idempotency guard inside SupportService
+            logger.debug("DIAG step=record_inbound conv_id=%s support_msg_id=%s", conv.id, support_msg_id)
             mapping = svc.record_inbound_message(
                 conversation_id=conv.id,
                 customer_telegram_id=user_id,
@@ -441,7 +449,9 @@ class SupportBot:
             except SupportApiError as exc:
                 logger.warning("support_context_header_failed: %s", exc)
 
+            logger.debug("DIAG step=commit conv_id=%s", conv.id)
             db.commit()
+
 
             # Notify the customer on first message only
             if is_new_conversation:
@@ -451,10 +461,22 @@ class SupportBot:
                     "Someone from our support team will reply here as soon as possible.",
                 )
 
-        except SQLAlchemyError:
-            logger.exception("support_db_error: user_id=%s", user_id)
+        except SQLAlchemyError as db_exc:
+            # DIAGNOSTIC: capture exact exception type + PostgreSQL pgcode for Railway logs.
+            exc_type = type(db_exc).__name__
+            pgcode = None
+            if isinstance(db_exc, DBAPIError) and db_exc.orig is not None:
+                pgcode = getattr(db_exc.orig, "pgcode", None)
+            logger.error(
+                "support_db_error: user_id=%s exc_type=%s pgcode=%s msg=%s",
+                user_id,
+                exc_type,
+                pgcode,
+                str(db_exc)[:300],  # truncated — never contains secrets
+                exc_info=True,
+            )
             db.rollback()
-            self._send_safe(chat_id, "⚠️ Something went wrong. Please try again later.")
+            self._send_safe(chat_id, "\u26a0\ufe0f Something went wrong. Please try again later.")
         finally:
             if should_close:
                 db.close()
@@ -859,8 +881,13 @@ class SupportPollingWorker:
                 for update in updates:
                     offset = int(update["update_id"]) + 1
                     await asyncio.to_thread(self.bot.handle_update, update)
-            except SupportApiError:
-                logger.exception("support_polling_failed")
+            except SupportApiError as poll_exc:
+                logger.error(
+                    "support_polling_failed: exc_type=%s msg=%s",
+                    type(poll_exc).__name__,
+                    str(poll_exc)[:200],
+                    exc_info=True,
+                )
                 await asyncio.sleep(5)
             except asyncio.CancelledError:
                 raise

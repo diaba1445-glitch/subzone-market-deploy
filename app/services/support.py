@@ -138,19 +138,19 @@ class SupportService:
         self.db.add(msg)
         try:
             self.db.flush()
-        except IntegrityError:
-            self.db.rollback()
+        except IntegrityError as ie:
+            # DIAGNOSTIC: log constraint violation details for PostgreSQL pgcode visibility.
+            pgcode = getattr(getattr(ie, "orig", None), "pgcode", None)
             logger.info(
-                "support_inbound_duplicate_skipped",
-                extra={
-                    "fields": {
-                        "support_chat_id": support_chat_id,
-                        "support_message_id": support_message_id,
-                    }
-                },
+                "support_inbound_duplicate_skipped: pgcode=%s support_chat_id=%s support_message_id=%s",
+                pgcode,
+                support_chat_id,
+                support_message_id,
             )
+            self.db.rollback()
             return None
         return msg
+
 
     def record_outbound_message(
         self,
