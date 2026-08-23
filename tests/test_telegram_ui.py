@@ -196,7 +196,15 @@ def test_account_and_support_navigation(db, tg_bot):
     assert len(client.edited_messages) == 2
     supp_msg = client.edited_messages[1]
     assert "Customer Support" in supp_msg["text"]
-    assert "@subzone_support" in supp_msg["text"]
+    # Username is now in a URL button, not the message text.
+    markup = supp_msg.get("reply_markup") or {}
+    url_btns = [
+        btn for row in markup.get("inline_keyboard", [])
+        for btn in row if "url" in btn
+    ]
+    assert len(url_btns) == 1, f"Expected 1 URL button, got {url_btns}"
+    assert url_btns[0]["url"] == "https://t.me/subzone_support"
+    assert "@subzone_support" not in url_btns[0]["url"]  # no double-@
 
 
 def test_admin_commands_routed_through_handle_command(db, tg_bot):

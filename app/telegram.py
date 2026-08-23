@@ -90,7 +90,14 @@ class TelegramClient:
             raise TelegramApiError("Telegram bot token is not configured")
         self.settings = settings
         self.base_url = f"https://api.telegram.org/bot{settings.telegram_bot_token}"
-        self.client = httpx.Client(timeout=35)
+        # Use a split timeout so that:
+        #   - connect / write / pool use a short 10-second limit
+        #   - read uses 15 seconds for normal API calls
+        # get_updates() overrides the read timeout per-call so the Telegram
+        # long-poll window fits comfortably.
+        self.client = httpx.Client(
+            timeout=httpx.Timeout(connect=10, read=15, write=10, pool=10)
+        )
 
     def _call(self, method: str, data: dict[str, Any]) -> Any:
         try:
@@ -121,12 +128,36 @@ class TelegramClient:
         return self._call("answerCallbackQuery", data)
 
     def get_updates(self, offset: int | None = None) -> list[dict[str, Any]]:
-        data: dict[str, Any] = {"timeout": self.settings.telegram_poll_timeout_seconds, "allowed_updates": ["message", "callback_query"]}
+        """Long-poll Telegram for updates.
+
+        The Telegram `timeout` parameter tells the server to hold the connection
+        open for up to `telegram_poll_timeout_seconds` before returning an empty
+        list.  The httpx read timeout must be strictly larger than that.
+
+        We add a 15-second margin above the Telegram poll window.  With the
+        default TELEGRAM_POLL_TIMEOUT_SECONDS=25 that gives a 40-second read
+        deadline — comfortably above the 25-second Telegram hold.
+
+        A ReadTimeout is treated as an empty result (no updates arrived) so
+        the polling loop continues normally without logging a failure.
+        """
+        poll_timeout = self.settings.telegram_poll_timeout_seconds
+        data: dict[str, Any] = {"timeout": poll_timeout, "allowed_updates": ["message", "callback_query"]}
         if offset is not None:
             data["offset"] = offset
+        # Per-call timeout: short connect/write/pool, generous read.
+        call_timeout = httpx.Timeout(
+            connect=10,
+            read=poll_timeout + 15,
+            write=10,
+            pool=10,
+        )
         try:
-            response = self.client.post(f"{self.base_url}/getUpdates", json=data, timeout=self.settings.telegram_poll_timeout_seconds + 10)
+            response = self.client.post(f"{self.base_url}/getUpdates", json=data, timeout=call_timeout)
             payload = response.json()
+        except httpx.ReadTimeout:
+            # Normal long-poll expiration with no updates is not an error.
+            return []
         except (httpx.HTTPError, ValueError) as exc:
             raise TelegramApiError("Telegram polling failed") from exc
         if not payload.get("ok"):
@@ -1325,16 +1356,30 @@ class TelegramBot:
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
     def _show_support(self, chat_id: int, message_id: int | None = None) -> None:
-        contact = f"@{self.settings.support_username.lstrip('@')}" if self.settings.support_username else "our support team"
+        # Normalize: strip leading @ so we can build https://t.me/username without
+        # producing the broken https://t.me/@username form.
+        raw = (self.settings.support_username or "").strip()
+        support_handle = raw.lstrip("@")  # empty string when not configured
+
         text = (
-            f"📞 Customer Support\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"Need help with your order or have a question?\n\n"
-            f"Direct Contact: {contact}\n\n"
-            f"💬 Please include your Order ID when inquiring about an existing order.\n"
-            f"Our team is available 24/7 to assist you."
+            "📞 Customer Support\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Need help with your order or have a question?\n\n"
+            "💬 Contact our support team directly.\n\n"
+            "Please include your Order ID when inquiring about an existing order."
         )
-        self._send_or_edit(chat_id, message_id, text, keyboard([[('📦 My Orders', 'orders'), ('🛍️ Store', 'store')]]))
+
+        # Build keyboard: URL contact button (when available) above the nav row.
+        btn_rows: list[list[Any]] = []
+        if support_handle:
+            # keyboard() accepts raw dicts for URL buttons.
+            contact_url = f"https://t.me/{support_handle}"
+            btn_rows.append([{"text": "💬 Contact Support", "url": contact_url}])
+        btn_rows.append([("📦 My Orders", "orders"), ("🛍️ Store", "store")])
+
+        self._send_or_edit(chat_id, message_id, text, keyboard(btn_rows))
+
+
 
     def _build_pagination_rows(
         self,

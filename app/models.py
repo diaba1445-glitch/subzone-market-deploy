@@ -338,3 +338,84 @@ class PricingSettings(Base):
     # Telegram user ID of the admin who made the last change, stored as a string.
     # Never store credentials or sensitive identifiers here.
     updated_by: Mapped[str] = mapped_column(String(255), nullable=False, default="system")
+
+
+# ---------------------------------------------------------------------------
+# Support Relay Models
+# ---------------------------------------------------------------------------
+
+
+class SupportConversation(Base):
+    """One logical support thread per customer.
+
+    Lifecycle: OPEN → CLOSED via /close command.
+    A new message after closure creates a NEW conversation; the closed one is
+    preserved for audit/history.
+
+    Invariants:
+        - customer_telegram_id uniquely identifies the customer (Telegram numeric ID).
+        - status is always OPEN or CLOSED.
+        - assigned_admin_id is set when an admin explicitly claims the conversation
+          (reserved for future use — not enforced in phase 1).
+    """
+
+    __tablename__ = "support_conversations"
+    __table_args__ = (
+        Index("ix_support_conversations_customer", "customer_telegram_id", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    customer_telegram_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="OPEN", nullable=False)
+    assigned_admin_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # support_topic_id: Telegram Forum Topic message_thread_id for this conversation.
+    # NULL for conversations created before Forum Topics were enabled, or when the
+    # support chat is not a Telegram Forum supergroup.
+    # Source of truth: always the database.  Never re-discover from topic title.
+    support_topic_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    messages: Mapped[list["SupportMessage"]] = relationship(back_populates="conversation")
+
+
+class SupportMessage(Base):
+    """One relayed message within a support conversation.
+
+    The canonical relay mapping is:
+        (support_chat_id, support_message_id) → customer_telegram_id
+
+    When an admin replies to the message at support_message_id in support_chat_id,
+    the bot resolves the matching SupportMessage row and delivers the admin's
+    response to customer_telegram_id.
+
+    Direction:
+        INBOUND  — customer → support chat (bot copied the customer's message)
+        OUTBOUND — support chat → customer (bot forwarded admin reply)
+
+    Idempotency:
+        UniqueConstraint(support_chat_id, support_message_id) prevents the same
+        Telegram update from creating duplicate rows even if delivered twice.
+    """
+
+    __tablename__ = "support_messages"
+    __table_args__ = (
+        UniqueConstraint("support_chat_id", "support_message_id", name="uq_support_messages_chat_msg"),
+        Index("ix_support_messages_conversation", "conversation_id"),
+        Index("ix_support_messages_customer", "customer_telegram_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(ForeignKey("support_conversations.id"), nullable=False)
+    customer_telegram_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # customer_message_id: the message_id in the customer's private chat with the Support Bot.
+    # NULL for OUTBOUND messages (admin reply) — those originate from support chat.
+    customer_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    support_chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # support_message_id: the message_id of the copied/sent message in the support chat.
+    # This is the message the admin presses Reply on.
+    support_message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    direction: Mapped[str] = mapped_column(String(10), nullable=False)  # INBOUND | OUTBOUND
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    conversation: Mapped["SupportConversation"] = relationship(back_populates="messages")

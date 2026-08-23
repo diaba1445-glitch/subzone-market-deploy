@@ -43,10 +43,21 @@ class Settings(BaseSettings):
     insightx_orders_path: str = "/api/v1/orders"
     insightx_timeout_seconds: float = Field(default=20, gt=0, le=120)
 
-    admin_telegram_ids: list[int] = Field(default_factory=list)
+    # Declared as Any so pydantic-settings does not attempt JSON-decoding before the
+    # field validator runs.  The parse_admin_ids / parse_support_admin_ids validators
+    # below normalise the raw env string ("1,2,3" or "[1,2,3]" or bare int) to list[int].
+    admin_telegram_ids: Any = Field(default_factory=list)
     admin_api_key: str = ""
     support_username: str = ""
     public_webhook_base_url: str = ""
+
+    # ---- Support Bot configuration ----
+    support_bot_token: str = ""
+    # Declared as Any to handle empty string in env (SUPPORT_CHAT_ID=).
+    # The parse_support_chat_id validator coerces it to int (0 = not configured).
+    support_chat_id: Any = Field(default=0)
+    support_admin_ids: Any = Field(default_factory=list)
+    support_enabled: bool = True
 
     default_currency: str = "EGP"
     insightx_usdt_to_customer_rate: float = Field(default=0, ge=0)
@@ -77,18 +88,18 @@ class Settings(BaseSettings):
     rate_limit_requests: int = Field(default=20, ge=1)
     rate_limit_window_seconds: int = Field(default=60, ge=1)
 
-    @field_validator("admin_telegram_ids", mode="before")
-    @classmethod
-    def parse_admin_ids(cls, value: Any) -> list[int]:
+    @staticmethod
+    def _parse_id_list(value: Any, field_name: str = "ID list") -> list[int]:
+        """Shared parser for comma-separated Telegram ID environment variables.
+
+        Accepts: bare int, comma-separated string (optionally bracket-wrapped),
+        or an existing list/set/tuple.  Non-numeric tokens are skipped with a warning.
+        """
         if value in (None, "", []):
             return []
-        # pydantic_settings may deliver a bare int when the env value is a
-        # plain number (e.g. ADMIN_TELEGRAM_IDS=1042835341).  Wrap it.
         if isinstance(value, int):
             return [value]
         if isinstance(value, str):
-            # Strip surrounding brackets — a common mistake when the value is copied
-            # from a Python list repr: ADMIN_TELEGRAM_IDS=[123,456] → "123,456"
             stripped = value.strip()
             if stripped.startswith("[") and stripped.endswith("]"):
                 stripped = stripped[1:-1]
@@ -97,20 +108,46 @@ class Settings(BaseSettings):
                 token = item.strip()
                 if not token:
                     continue
-                # Skip non-numeric tokens silently rather than crashing startup.
-                # A bad token means no admin is configured for that slot, which
-                # is safer than crashing the application.
                 if not token.lstrip("-").isdigit():
                     import logging as _logging
                     _logging.getLogger(__name__).warning(
-                        "ADMIN_IDS_PARSE_WARNING: skipping non-numeric token %r in ADMIN_TELEGRAM_IDS",
+                        "ID_PARSE_WARNING: skipping non-numeric token %r in %s",
                         token,
+                        field_name,
                     )
                     continue
                 ids.append(int(token))
             return ids
-        # Already a list/set/tuple — pass through (pydantic validates element types)
         return value
+
+    @field_validator("admin_telegram_ids", mode="before")
+    @classmethod
+    def parse_admin_ids(cls, value: Any) -> list[int]:
+        return cls._parse_id_list(value, "ADMIN_TELEGRAM_IDS")
+
+    @field_validator("support_admin_ids", mode="before")
+    @classmethod
+    def parse_support_admin_ids(cls, value: Any) -> list[int]:
+        return cls._parse_id_list(value, "SUPPORT_ADMIN_IDS")
+
+    @field_validator("support_chat_id", mode="before")
+    @classmethod
+    def parse_support_chat_id(cls, value: Any) -> int:
+        if value in (None, ""):
+            return 0
+        try:
+            return int(value)
+        except (ValueError, TypeError):
+            return 0
+
+    def effective_support_admin_ids(self) -> list[int]:
+        """Union of SUPPORT_ADMIN_IDS and ADMIN_TELEGRAM_IDS.
+
+        Store admins can always manage support even if SUPPORT_ADMIN_IDS is not
+        separately configured.  SUPPORT_ADMIN_IDS allows adding dedicated support
+        agents who are not store admins.
+        """
+        return list(set(self.support_admin_ids) | set(self.admin_telegram_ids))
 
     @field_validator("default_markup_type")
     @classmethod

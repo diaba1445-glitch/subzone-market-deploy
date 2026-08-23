@@ -10,5 +10,21 @@ services:
       - subzone-data:/app/data
     restart: unless-stopped
 
+  subzone-support:
+    build: .
+    # Runs ONLY the Support Bot polling worker — no FastAPI, no Store Bot.
+    # IMPORTANT: Do NOT set SUPPORT_BOT_TOKEN in the 'subzone' service environment
+    # if the Support Bot is running here. Two polling workers on the same token
+    # cause update conflicts.
+    command: python -m app.support_entrypoint
+    env_file: .env
+    environment:
+      DATABASE_URL: sqlite:////app/data/subzone.db
+    volumes:
+      - subzone-data:/app/data
+    restart: unless-stopped
+    depends_on:
+      - subzone
+
 volumes:
   subzone-data:

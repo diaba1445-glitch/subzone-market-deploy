@@ -1,0 +1,869 @@
+from __future__ import annotations
+
+"""Support Relay Bot — app/support_bot.py
+
+Architecture:
+    SupportTelegramClient  — thin httpx wrapper for the Support Bot token.
+    SupportBot             — stateless update handler (one handle_update call per Telegram update).
+    SupportPollingWorker   — async polling loop, mirrors TelegramPollingWorker from telegram.py.
+
+Message flow (Forum Topic mode):
+    Customer msg 1 → create Forum Topic → copy msg into topic → SupportMessage record
+    Customer msg N → find OPEN conversation → copy into existing topic
+    Admin reply in topic → SupportMessage lookup → copy to customer
+
+Relay mapping invariant:
+    (support_chat_id, support_message_id) → customer_telegram_id  [via SupportMessage DB]
+    The topic_id is used for SENDING into the right topic, not for customer identification.
+
+Security:
+    - Admin authorization uses numeric Telegram user ID only.
+    - Username and display names are never used for authorization.
+    - No bot tokens or credentials are logged.
+    - Customer identification uses numeric telegram_id from the DB record.
+"""
+
+import asyncio
+import logging
+from typing import Any
+
+import httpx
+from sqlalchemy.exc import SQLAlchemyError
+
+from .config import Settings
+from .db import SessionLocal
+from .models import SupportConversation
+from .services.support import SupportService
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Telegram API client
+# ---------------------------------------------------------------------------
+
+
+class SupportApiError(RuntimeError):
+    """Raised when the Telegram API returns an error for the Support Bot."""
+
+
+class SupportTelegramClient:
+    """Thin synchronous Telegram API client for the Support Bot.
+
+    Uses a separate token from the Store Bot.  Provides copyMessage for
+    media-agnostic relay, sendMessage for notifications, and Forum Topic
+    management methods (createForumTopic, editForumTopic, closeForumTopic).
+    """
+
+    def __init__(self, token: str) -> None:
+        if not token:
+            raise SupportApiError("Support Bot token is not configured")
+        # Token is never stored in a way that would be printed or logged.
+        self._base_url = f"https://api.telegram.org/bot{token}"
+        # Use a split timeout so that:
+        #   - connect / write / pool use a short 10-second limit
+        #   - read uses 15 seconds for normal API calls
+        # get_updates() overrides the read timeout per-call so the Telegram
+        # long-poll window fits comfortably.
+        self._default_timeout = httpx.Timeout(connect=10, read=15, write=10, pool=10)
+        self._client = httpx.Client(timeout=self._default_timeout)
+
+    def _call(self, method: str, data: dict[str, Any]) -> Any:
+        try:
+            response = self._client.post(f"{self._base_url}/{method}", json=data)
+            payload = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise SupportApiError(f"Telegram API request failed: {method}") from exc
+        if not payload.get("ok"):
+            # Include HTTP status, Telegram error_code and description for diagnostics.
+            # Never expose the bot token in the exception message.
+            http_status = response.status_code
+            tg_error_code = payload.get("error_code", "unknown")
+            description = payload.get("description", "(no description)")
+            raise SupportApiError(
+                f"Telegram API rejected {method}: "
+                f"http={http_status} code={tg_error_code} desc={description!r}"
+            )
+        return payload.get("result")
+
+    def send_message(
+        self,
+        chat_id: int,
+        text: str,
+        reply_to_message_id: int | None = None,
+        parse_mode: str | None = None,
+        message_thread_id: int | None = None,
+    ) -> dict[str, Any]:
+        data: dict[str, Any] = {"chat_id": chat_id, "text": text}
+        if reply_to_message_id:
+            data["reply_to_message_id"] = reply_to_message_id
+        if parse_mode:
+            data["parse_mode"] = parse_mode
+        if message_thread_id:
+            data["message_thread_id"] = message_thread_id
+        return self._call("sendMessage", data)
+
+    def copy_message(
+        self,
+        chat_id: int,
+        from_chat_id: int,
+        message_id: int,
+        reply_to_message_id: int | None = None,
+        message_thread_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Copy a message natively (media-agnostic, no re-upload).
+
+        Returns {"message_id": <int>} on success.
+
+        Forum Topic routing note (Bot API behaviour):
+            copyMessage silently ignores the top-level message_thread_id field.
+            The correct way to route a copied message into a Forum Topic is to
+            use reply_parameters with the topic's root message_id (which equals
+            message_thread_id) as the reply target.
+            sendMessage correctly respects message_thread_id, so only copyMessage
+            needs this workaround.
+        """
+        data: dict[str, Any] = {
+            "chat_id": chat_id,
+            "from_chat_id": from_chat_id,
+            "message_id": message_id,
+        }
+        if reply_to_message_id:
+            data["reply_to_message_id"] = reply_to_message_id
+        if message_thread_id:
+            # Route into the Forum Topic via reply_parameters.
+            # The topic root message always has message_id == message_thread_id.
+            data["reply_parameters"] = {
+                "message_id": message_thread_id,
+                "chat_id": chat_id,
+                "allow_sending_without_reply": True,
+            }
+        return self._call("copyMessage", data)
+
+    def forward_message(
+        self,
+        chat_id: int,
+        from_chat_id: int,
+        message_id: int,
+    ) -> dict[str, Any]:
+        """Forward a message (shows original sender)."""
+        data: dict[str, Any] = {
+            "chat_id": chat_id,
+            "from_chat_id": from_chat_id,
+            "message_id": message_id,
+        }
+        return self._call("forwardMessage", data)
+
+    # ------------------------------------------------------------------
+    # Forum Topic methods
+    # ------------------------------------------------------------------
+
+    def create_forum_topic(
+        self,
+        chat_id: int,
+        name: str,
+        icon_color: int | None = None,
+    ) -> dict[str, Any]:
+        """Create a new Forum Topic in a supergroup with Forums enabled.
+
+        Returns the ForumTopic object, which contains message_thread_id.
+        Raises SupportApiError if the chat is not a Forum supergroup.
+
+        icon_color options: 0x6FB9F0 (blue), 0xFFD67E (yellow), 0xCB86DB (purple),
+                            0x8EEE98 (green), 0xFF93B2 (pink), 0xFB6F5F (red).
+        """
+        data: dict[str, Any] = {"chat_id": chat_id, "name": name}
+        if icon_color is not None:
+            data["icon_color"] = icon_color
+        return self._call("createForumTopic", data)
+
+    def edit_forum_topic(
+        self,
+        chat_id: int,
+        message_thread_id: int,
+        name: str | None = None,
+    ) -> bool:
+        """Edit the name of an existing Forum Topic.  Returns True on success."""
+        data: dict[str, Any] = {
+            "chat_id": chat_id,
+            "message_thread_id": message_thread_id,
+        }
+        if name is not None:
+            data["name"] = name
+        return bool(self._call("editForumTopic", data))
+
+    def close_forum_topic(
+        self,
+        chat_id: int,
+        message_thread_id: int,
+    ) -> bool:
+        """Close a Forum Topic (archives it in the group).  Returns True on success."""
+        return bool(self._call("closeForumTopic", {
+            "chat_id": chat_id,
+            "message_thread_id": message_thread_id,
+        }))
+
+    def reopen_forum_topic(
+        self,
+        chat_id: int,
+        message_thread_id: int,
+    ) -> bool:
+        """Reopen a previously closed Forum Topic.  Returns True on success."""
+        return bool(self._call("reopenForumTopic", {
+            "chat_id": chat_id,
+            "message_thread_id": message_thread_id,
+        }))
+
+    def get_chat(self, chat_id: int) -> dict[str, Any]:
+        """Return the Chat object for chat_id.  Used to verify is_forum."""
+        return self._call("getChat", {"chat_id": chat_id})
+
+    def get_updates(
+        self, offset: int | None = None, timeout_seconds: int = 25
+    ) -> list[dict[str, Any]]:
+        """Long-poll Telegram for updates.
+
+        The Telegram `timeout` parameter tells the server to hold the connection
+        open for up to `timeout_seconds` before returning an empty list.
+        The httpx read timeout must be strictly larger than that to avoid a
+        ReadTimeout during a normal quiet polling cycle.
+
+        We add a 15-second margin above the Telegram poll window.  With the
+        default TELEGRAM_POLL_TIMEOUT_SECONDS=25 that gives a 40-second read
+        deadline — comfortably above the 25-second Telegram hold.
+
+        A ReadTimeout is treated as an empty result (no updates arrived) so
+        the polling loop continues normally without logging a failure.
+        """
+        data: dict[str, Any] = {
+            "timeout": timeout_seconds,
+            "allowed_updates": ["message"],
+        }
+        if offset is not None:
+            data["offset"] = offset
+        call_timeout = httpx.Timeout(
+            connect=10,
+            read=timeout_seconds + 15,
+            write=10,
+            pool=10,
+        )
+        try:
+            response = self._client.post(
+                f"{self._base_url}/getUpdates",
+                json=data,
+                timeout=call_timeout,
+            )
+            payload = response.json()
+        except httpx.ReadTimeout:
+            logger.debug("support_poll_read_timeout: treating as empty result")
+            return []
+        except (httpx.HTTPError, ValueError) as exc:
+            raise SupportApiError("Support Bot polling failed") from exc
+        if not payload.get("ok"):
+            raise SupportApiError(
+                f"Support Bot polling rejected: {payload.get('description')}"
+            )
+        return payload.get("result") or []
+
+
+# ---------------------------------------------------------------------------
+# Forum Topic icon color constant
+# ---------------------------------------------------------------------------
+
+TOPIC_COLOR_GREEN = 0x8EEE98  # green — used for OPEN conversations
+
+
+# ---------------------------------------------------------------------------
+# Supported media types
+# ---------------------------------------------------------------------------
+
+RELAYABLE_MEDIA = frozenset(
+    ["photo", "video", "document", "audio", "voice", "sticker", "animation"]
+)
+
+
+# ---------------------------------------------------------------------------
+# Support Bot
+# ---------------------------------------------------------------------------
+
+
+class SupportBot:
+    """Stateless support relay bot with Forum Topic support.
+
+    Single entry point: handle_update(update) dispatches to the correct handler.
+    Maintains no in-memory state beyond the DB session factory.
+
+    Forum Topic mode:
+        - Each new SupportConversation gets its own Telegram Forum Topic.
+        - The topic's message_thread_id is persisted as support_topic_id.
+        - Customer messages are copied into the topic using message_thread_id.
+        - Admin replies are routed via (support_chat_id, support_message_id) DB mapping.
+        - Topic naming: "🟢 @username — #ORDER_ID" or "🟢 @username — New Customer"
+
+    Graceful degradation:
+        - If the support chat is not a Forum supergroup, topic creation fails.
+          The bot logs a clear warning and continues relaying without topics.
+        - Existing conversations without a topic_id get a new topic on the next message.
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        client: SupportTelegramClient,
+        db_factory: Any | None = None,
+    ) -> None:
+        self.settings = settings
+        self.client = client
+        self.db_factory = db_factory or SessionLocal
+
+    # ------------------------------------------------------------------
+    # Authorization
+    # ------------------------------------------------------------------
+
+    def _is_support_admin(self, telegram_user_id: int) -> bool:
+        """True if user is in the effective support admin list."""
+        result = telegram_user_id in self.settings.effective_support_admin_ids()
+        logger.debug("SUPPORT_AUTH_CHECK user_id=%s is_admin=%s", telegram_user_id, result)
+        return result
+
+    # ------------------------------------------------------------------
+    # Main dispatcher
+    # ------------------------------------------------------------------
+
+    def handle_update(self, update: dict[str, Any]) -> None:
+        message = update.get("message") or {}
+        if not message:
+            return
+
+        user = message.get("from") or {}
+        user_id: int | None = user.get("id")
+        chat_id: int | None = (message.get("chat") or {}).get("id")
+
+        if not user_id or not chat_id:
+            return
+
+        if user.get("is_bot"):
+            return
+
+        support_chat_id = self.settings.support_chat_id
+
+        if support_chat_id and chat_id == support_chat_id:
+            self._handle_support_chat_message(message, user, chat_id)
+            return
+
+        self._handle_customer_message(message, user, chat_id)
+
+    # ------------------------------------------------------------------
+    # Customer-side handler
+    # ------------------------------------------------------------------
+
+    def _handle_customer_message(
+        self, message: dict[str, Any], user: dict[str, Any], chat_id: int
+    ) -> None:
+        user_id: int = user["id"]
+        text = str(message.get("text") or "").strip()
+        message_id: int = message.get("message_id", 0)
+
+        if text.lower() in ("/start", "/help"):
+            self._send_welcome(chat_id)
+            return
+
+        support_chat_id = self.settings.support_chat_id
+        if not support_chat_id:
+            logger.warning("support_chat_id_not_configured: user_id=%s", user_id)
+            self._send_safe(
+                chat_id,
+                "⚠️ Support is not available at this time. Please try again later.",
+            )
+            return
+
+        db = self.db_factory()
+        should_close = self.db_factory is SessionLocal
+        try:
+            svc = SupportService(db)
+            conv, is_new_conversation = svc.get_or_create_conversation(user_id)
+
+            # Always fetch customer context — needed for topic name and header
+            ctx = svc.get_customer_context(user_id)
+
+            # --- Resolve or create a Forum Topic for this conversation ---
+            # Case 1: brand-new conversation → create topic
+            # Case 2: existing conversation with topic_id → use it
+            # Case 3: existing conversation without topic_id (pre-forum) → create now
+            topic_id: int | None = conv.support_topic_id
+            if topic_id is None:
+                topic_name = self._build_topic_name(ctx)
+                topic_id = self._create_topic_safe(support_chat_id, topic_name)
+                if topic_id is not None:
+                    svc.set_topic_id(conv.id, topic_id)
+
+            # --- Copy the actual customer message into the Forum Topic ---
+            # This is the canonical relay target that admins press Reply on.
+            try:
+                copy_result = self.client.copy_message(
+                    chat_id=support_chat_id,
+                    from_chat_id=chat_id,
+                    message_id=message_id,
+                    message_thread_id=topic_id,
+                )
+            except SupportApiError as exc:
+                logger.warning("support_copy_message_failed: user_id=%s exc=%s", user_id, exc)
+                self._send_safe(
+                    chat_id,
+                    "⚠️ We could not deliver your message. Please try again.",
+                )
+                return
+
+            support_msg_id: int = copy_result["message_id"]
+
+            # Persist relay mapping — idempotency guard inside SupportService
+            mapping = svc.record_inbound_message(
+                conversation_id=conv.id,
+                customer_telegram_id=user_id,
+                customer_message_id=message_id,
+                support_chat_id=support_chat_id,
+                support_message_id=support_msg_id,
+            )
+
+            if mapping is None:
+                return  # duplicate update, already relayed
+
+            # --- Context header AFTER the copied message, in the same topic ---
+            # Informational only — NOT the reply target.
+            header = self._build_context_header(ctx, conv, is_new_conversation)
+            try:
+                self.client.send_message(
+                    chat_id=support_chat_id,
+                    text=header,
+                    reply_to_message_id=support_msg_id,
+                    message_thread_id=topic_id,
+                )
+            except SupportApiError as exc:
+                logger.warning("support_context_header_failed: %s", exc)
+
+            db.commit()
+
+            # Notify the customer on first message only
+            if is_new_conversation:
+                self._send_safe(
+                    chat_id,
+                    "🟢 Your message has been delivered to our support team.\n\n"
+                    "Someone from our support team will reply here as soon as possible.",
+                )
+
+        except SQLAlchemyError:
+            logger.exception("support_db_error: user_id=%s", user_id)
+            db.rollback()
+            self._send_safe(chat_id, "⚠️ Something went wrong. Please try again later.")
+        finally:
+            if should_close:
+                db.close()
+
+    # ------------------------------------------------------------------
+    # Support-chat-side handler
+    # ------------------------------------------------------------------
+
+    def _handle_support_chat_message(
+        self, message: dict[str, Any], user: dict[str, Any], chat_id: int
+    ) -> None:
+        user_id: int = user["id"]
+        text = str(message.get("text") or "").strip()
+        message_id: int = message.get("message_id", 0)
+        reply_to = message.get("reply_to_message") or {}
+        replied_msg_id: int | None = reply_to.get("message_id")
+
+        if text.lower() == "/close":
+            if not self._is_support_admin(user_id):
+                logger.info("support_close_unauthorized: user_id=%s", user_id)
+                return
+            self._handle_admin_close(message, user, chat_id)
+            return
+
+        if replied_msg_id is not None and self._is_support_admin(user_id):
+            self._handle_admin_reply(message, user, chat_id, replied_msg_id, message_id)
+            return
+
+        if not self._is_support_admin(user_id):
+            return
+
+    def _handle_admin_reply(
+        self,
+        message: dict[str, Any],
+        user: dict[str, Any],
+        support_chat_id: int,
+        replied_msg_id: int,
+        admin_msg_id: int,
+    ) -> None:
+        """Relay an admin reply to the correct customer.
+
+        Routing uses the (support_chat_id, support_message_id) DB mapping.
+        Topic ID is NOT used for customer identification — only for sending
+        error messages back into the correct topic.
+        """
+        admin_id: int = user["id"]
+
+        db = self.db_factory()
+        should_close = self.db_factory is SessionLocal
+        try:
+            svc = SupportService(db)
+            mapping = svc.get_mapping_by_support_message(support_chat_id, replied_msg_id)
+
+            if not mapping:
+                logger.info(
+                    "support_reply_no_mapping: chat=%s msg=%s admin=%s",
+                    support_chat_id, replied_msg_id, admin_id,
+                )
+                return  # silently ignore replies to headers/notes
+
+            customer_id = mapping.customer_telegram_id
+            conv = db.get(SupportConversation, mapping.conversation_id)
+
+            if conv and conv.status == "CLOSED":
+                self._send_safe(
+                    support_chat_id,
+                    "⚠️ This conversation is already closed. The customer did not receive this message.\n\n"
+                    "The customer's next message will start a new conversation.",
+                    reply_to_message_id=admin_msg_id,
+                    message_thread_id=conv.support_topic_id,
+                )
+                return
+
+            try:
+                customer_copy = self.client.copy_message(
+                    chat_id=customer_id,
+                    from_chat_id=support_chat_id,
+                    message_id=admin_msg_id,
+                )
+            except SupportApiError as exc:
+                logger.warning("support_admin_copy_failed: customer_id=%s exc=%s", customer_id, exc)
+                self._send_safe(
+                    support_chat_id,
+                    "⚠️ Could not deliver your message to the customer.\n\n"
+                    "They may have blocked the Support Bot.",
+                    reply_to_message_id=admin_msg_id,
+                    message_thread_id=conv.support_topic_id if conv else None,
+                )
+                return
+
+            if conv:
+                svc.record_outbound_message(
+                    conversation_id=conv.id,
+                    customer_telegram_id=customer_id,
+                    support_chat_id=support_chat_id,
+                    support_message_id=admin_msg_id,
+                )
+
+            # For media: send a "Support:" label so the customer knows the source
+            customer_msg_id = customer_copy.get("message_id")
+            text_content = str(message.get("text") or "").strip()
+            if not text_content and customer_msg_id:
+                try:
+                    self.client.send_message(
+                        chat_id=customer_id,
+                        text="👨‍💻 Support:",
+                        reply_to_message_id=customer_msg_id,
+                    )
+                except SupportApiError:
+                    pass
+
+            db.commit()
+
+            logger.info(
+                "support_admin_reply_relayed",
+                extra={
+                    "fields": {
+                        "admin_id": admin_id,
+                        "customer_id": customer_id,
+                        "conversation_id": conv.id if conv else None,
+                        "topic_id": conv.support_topic_id if conv else None,
+                    }
+                },
+            )
+
+        except SQLAlchemyError:
+            logger.exception("support_admin_reply_db_error: admin_id=%s", admin_id)
+            db.rollback()
+        finally:
+            if should_close:
+                db.close()
+
+    def _handle_admin_close(
+        self, message: dict[str, Any], user: dict[str, Any], support_chat_id: int
+    ) -> None:
+        """Handle /close from an authorized support admin.
+
+        Steps:
+          1. Resolve conversation from replied-to message mapping.
+          2. Mark conversation CLOSED in DB.
+          3. Rename Forum Topic to 🔒 ... (cosmetic only).
+          4. Close/archive the Forum Topic via Telegram API.
+          5. Notify admin in the topic.
+          6. Notify customer in their private chat.
+        """
+        admin_id: int = user["id"]
+        message_id: int = message.get("message_id", 0)
+        reply_to = message.get("reply_to_message") or {}
+        replied_msg_id: int | None = reply_to.get("message_id")
+
+        db = self.db_factory()
+        should_close = self.db_factory is SessionLocal
+        try:
+            svc = SupportService(db)
+
+            if replied_msg_id is None:
+                self._send_safe(
+                    support_chat_id,
+                    "ℹ️ To close a conversation, reply to a customer's support message with /close.",
+                    reply_to_message_id=message_id,
+                )
+                return
+
+            mapping = svc.get_mapping_by_support_message(support_chat_id, replied_msg_id)
+            if not mapping:
+                self._send_safe(
+                    support_chat_id,
+                    "⚠️ Could not find the conversation for this message. "
+                    "Make sure you are replying to a customer message, not a context header.",
+                    reply_to_message_id=message_id,
+                )
+                return
+
+            conv = svc.close_conversation(mapping.conversation_id, admin_id)
+            if conv is None:
+                self._send_safe(support_chat_id, "⚠️ Conversation not found.", reply_to_message_id=message_id)
+                return
+
+            if conv.closed_at is None and conv.status == "CLOSED":
+                self._send_safe(
+                    support_chat_id,
+                    "ℹ️ This conversation was already closed.",
+                    reply_to_message_id=message_id,
+                )
+                db.rollback()
+                return
+
+            topic_id = conv.support_topic_id
+
+            # Rename topic to 🔒 and close it
+            if topic_id is not None:
+                ctx = svc.get_customer_context(mapping.customer_telegram_id)
+                closed_name = self._build_topic_name(ctx, closed=True)
+                try:
+                    self.client.edit_forum_topic(
+                        chat_id=support_chat_id,
+                        message_thread_id=topic_id,
+                        name=closed_name,
+                    )
+                except SupportApiError as exc:
+                    logger.warning("support_topic_rename_failed: topic_id=%s exc=%s", topic_id, exc)
+                try:
+                    self.client.close_forum_topic(
+                        chat_id=support_chat_id,
+                        message_thread_id=topic_id,
+                    )
+                except SupportApiError as exc:
+                    logger.warning("support_topic_close_failed: topic_id=%s exc=%s", topic_id, exc)
+
+            self._send_safe(
+                support_chat_id,
+                "🔒 Support conversation closed.",
+                reply_to_message_id=message_id,
+                message_thread_id=topic_id,
+            )
+
+            customer_id = mapping.customer_telegram_id
+            try:
+                self.client.send_message(
+                    chat_id=customer_id,
+                    text=(
+                        "🔒 Your support conversation has been closed.\n\n"
+                        "If you need further assistance, send us a new message."
+                    ),
+                )
+            except SupportApiError as exc:
+                logger.info("support_close_customer_notify_failed: customer_id=%s exc=%s", customer_id, exc)
+
+            db.commit()
+
+        except SQLAlchemyError:
+            logger.exception("support_close_db_error: admin_id=%s", admin_id)
+            db.rollback()
+        finally:
+            if should_close:
+                db.close()
+
+    # ------------------------------------------------------------------
+    # Forum Topic helpers
+    # ------------------------------------------------------------------
+
+    def _build_topic_name(self, ctx: dict, closed: bool = False) -> str:
+        """Build a Forum Topic display name from customer context.
+
+        Format (open):   🟢 @username — #ORDER_ID
+                         🟢 @username — New Customer
+                         🟢 Customer 1042835341
+        Format (closed): 🔒 @username — #ORDER_ID  (same suffix)
+
+        The topic name is cosmetic ONLY.  Customer identity is always
+        resolved from the database — never from the topic title.
+        Telegram Forum Topic names are capped at 128 characters.
+        """
+        icon = "🔒" if closed else "🟢"
+        if ctx.get("username"):
+            label = f"@{ctx['username']}"
+        elif ctx.get("first_name"):
+            label = str(ctx["first_name"])
+        else:
+            label = f"Customer {ctx['telegram_id']}"
+
+        suffix = f"#{ctx['recent_order_id']}" if ctx.get("recent_order_id") else "New Customer"
+        return f"{icon} {label} — {suffix}"[:128]
+
+    def _create_topic_safe(self, support_chat_id: int, topic_name: str) -> int | None:
+        """Create a Forum Topic and return its message_thread_id.
+
+        Returns None on failure (non-forum chat, permissions error, etc.).
+        Logs at ERROR level on failure so operators cannot miss the configuration issue.
+        Relay continues without topics on failure — no messages are lost.
+        """
+        logger.debug(
+            "support_topic_create_attempt: chat_id=%s name=%r",
+            support_chat_id,
+            topic_name,
+        )
+        try:
+            result = self.client.create_forum_topic(
+                chat_id=support_chat_id,
+                name=topic_name,
+                icon_color=TOPIC_COLOR_GREEN,
+            )
+            topic_id: int = result["message_thread_id"]
+            logger.info(
+                "support_topic_created",
+                extra={"fields": {"topic_id": topic_id, "name": topic_name, "chat_id": support_chat_id}},
+            )
+            return topic_id
+        except SupportApiError as exc:
+            # ERROR level — this failure means all messages go to General.
+            # Common causes: bot is not admin, or can_manage_topics=false.
+            logger.error(
+                "support_topic_create_failed: chat_id=%s error=%s — "
+                "Ensure @SupportBot is an admin in the supergroup with Manage Topics permission. "
+                "Messages will appear in General until this is fixed.",
+                support_chat_id,
+                exc,
+            )
+            return None
+
+    # ------------------------------------------------------------------
+    # Shared helpers
+    # ------------------------------------------------------------------
+
+    def _send_welcome(self, chat_id: int) -> None:
+        self._send_safe(
+            chat_id,
+            "👋 Welcome to SubZone Support\n\n"
+            "How can we help you?\n\n"
+            "💬 Send your message below and our support team will get back to you.\n\n"
+            "⏱️ Our support team will reply as soon as possible.",
+        )
+
+    def _build_context_header(
+        self,
+        ctx: dict,
+        conv: SupportConversation,
+        is_new: bool,
+    ) -> str:
+        """Build the context header posted into the Forum Topic after the copied message.
+
+        This message is informational only and is NOT the reply target.
+        Admins must press Reply on the COPIED customer message above, not this header.
+        """
+        username_line = f"@{ctx['username']}" if ctx.get("username") else "(no username)"
+        first_name = ctx.get("first_name") or ""
+        header_parts = ["─────────────────────────"]
+        if is_new:
+            header_parts.append("🆕 NEW SUPPORT CONVERSATION")
+        else:
+            header_parts.append("💬 SUPPORT MESSAGE")
+
+        header_parts += [
+            f"👤 Customer: {username_line}",
+            f"🆔 Telegram ID: {ctx['telegram_id']}",
+        ]
+        if first_name:
+            header_parts.append(f"📛 Name: {first_name}")
+
+        if ctx.get("recent_order_id"):
+            order_ts = ""
+            if ctx.get("recent_order_created_at"):
+                order_ts = f" ({ctx['recent_order_created_at'].strftime('%Y-%m-%d')})"
+            header_parts += [
+                f"📦 Recent order: #{ctx['recent_order_id']}{order_ts}",
+                f"📋 Status: {ctx['recent_order_status']}",
+            ]
+
+        header_parts.append("↩️ Reply to the message above to respond to the customer.")
+        return "\n".join(header_parts)
+
+    def _send_safe(
+        self,
+        chat_id: int,
+        text: str,
+        reply_to_message_id: int | None = None,
+        message_thread_id: int | None = None,
+    ) -> None:
+        """Send a message without raising.  Logs failures."""
+        try:
+            self.client.send_message(
+                chat_id=chat_id,
+                text=text,
+                reply_to_message_id=reply_to_message_id,
+                message_thread_id=message_thread_id,
+            )
+        except SupportApiError as exc:
+            logger.warning("support_send_safe_failed: chat_id=%s exc=%s", chat_id, exc)
+
+
+# ---------------------------------------------------------------------------
+# Polling worker
+# ---------------------------------------------------------------------------
+
+
+class SupportPollingWorker:
+    """Async polling loop for the Support Bot.
+
+    Mirrors TelegramPollingWorker in telegram.py.
+    This class is used exclusively by the standalone support_entrypoint.py
+    and MUST NOT be started from app/main.py (Store Bot lifespan).
+    Running two polling workers against the same token simultaneously
+    would cause update conflicts.
+    """
+
+    def __init__(self, settings: Settings) -> None:
+        if not settings.support_bot_token:
+            raise SupportApiError("SUPPORT_BOT_TOKEN is not set")
+        self.settings = settings
+        self.client = SupportTelegramClient(settings.support_bot_token)
+        self.bot = SupportBot(settings, self.client)
+        self._stop = asyncio.Event()
+
+    async def run(self) -> None:
+        offset: int | None = None
+        poll_timeout = self.settings.telegram_poll_timeout_seconds
+        while not self._stop.is_set():
+            try:
+                updates = await asyncio.to_thread(
+                    self.client.get_updates, offset, poll_timeout
+                )
+                for update in updates:
+                    offset = int(update["update_id"]) + 1
+                    await asyncio.to_thread(self.bot.handle_update, update)
+            except SupportApiError:
+                logger.exception("support_polling_failed")
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                raise
+
+    async def stop(self) -> None:
+        self._stop.set()
