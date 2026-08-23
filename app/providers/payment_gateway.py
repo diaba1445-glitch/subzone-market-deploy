@@ -35,7 +35,21 @@ class Sha7nawyPaymentProvider:
         self._ensure_configured()
         headers = dict(kwargs.pop("headers", {}))
         headers.setdefault("Accept", "application/json")
-        headers["Authorization"] = self.settings.payment_gateway_secret_key if secret else self.settings.payment_gateway_public_key
+        key = self.settings.payment_gateway_secret_key if secret else self.settings.payment_gateway_public_key
+        headers["Authorization"] = key
+
+        # DIAGNOSTIC: safe pre-request log — never prints the key value
+        key_len = len(key) if key else 0
+        key_suffix = key[-4:] if key_len >= 4 else ("(too short)" if key_len else "(empty)")
+        logger.info(
+            "payment_gateway_request: method=%s endpoint=%s auth_type=%s key_len=%d key_suffix=...%s",
+            method,
+            self._url(path),
+            "secret" if secret else "public",
+            key_len,
+            key_suffix,
+        )
+
         try:
             response = self.client.request(method, self._url(path), headers=headers, **kwargs)
         except httpx.HTTPError as exc:
@@ -47,8 +61,17 @@ class Sha7nawyPaymentProvider:
         if not isinstance(payload, dict):
             raise ProviderContractError("Payment gateway returned an unexpected response")
         if response.status_code >= 400 or payload.get("status") is False:
+            # DIAGNOSTIC: safe failure log — strip any credential-bearing keys before logging
+            _SENSITIVE = {"token", "key", "secret", "authorization", "password", "api_key", "access_token"}
+            safe_payload = {k: v for k, v in payload.items() if k.lower() not in _SENSITIVE}
+            logger.warning(
+                "payment_gateway_response_error: status=%d safe_payload=%s",
+                response.status_code,
+                safe_payload,
+            )
             raise ProviderError(f"Payment gateway rejected request ({response.status_code})")
         return payload
+
 
     @staticmethod
     def _data(payload: dict[str, Any]) -> dict[str, Any]:
