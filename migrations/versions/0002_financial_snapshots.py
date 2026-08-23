@@ -31,9 +31,15 @@ depends_on = None
 
 
 def _existing_columns(conn, table: str) -> set[str]:
-    """Return the set of existing column names for a table."""
-    result = conn.execute(sa.text(f"PRAGMA table_info({table})"))
-    return {row[1] for row in result}
+    """Return the set of existing column names for a table.
+
+    Uses SQLAlchemy's dialect-independent Inspector API so this works on
+    both SQLite (local development) and PostgreSQL (production/Railway).
+    The original implementation used ``PRAGMA table_info(...)`` which is
+    SQLite-only and raises a SyntaxError on PostgreSQL.
+    """
+    inspector = sa.inspect(conn)
+    return {col["name"] for col in inspector.get_columns(table)}
 
 
 def upgrade() -> None:
@@ -52,10 +58,12 @@ def upgrade() -> None:
     # When 0001_initial created the schema from the updated models.py,
     # the columns are already present and no ALTER TABLE is needed.
     cols_to_apply = [(name, typ) for name, typ in columns_to_add if name not in existing]
-    if cols_to_apply:
-        with op.batch_alter_table("orders") as batch_op:
-            for col_name, col_type in cols_to_apply:
-                batch_op.add_column(sa.Column(col_name, col_type, nullable=True))
+    # Use op.add_column() directly — no batch context needed here.
+    # batch_alter_table is a SQLite-specific workaround for table recreation;
+    # it is only required when dropping or renaming columns on SQLite, not
+    # when adding new ones. op.add_column() works on all dialects.
+    for col_name, col_type in cols_to_apply:
+        op.add_column("orders", sa.Column(col_name, col_type, nullable=True))
 
 
 
