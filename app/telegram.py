@@ -63,6 +63,7 @@ PUBLIC_BOT_COMMANDS: list[dict[str, str]] = [
 ]
 
 ADMIN_BOT_COMMANDS: list[dict[str, str]] = PUBLIC_BOT_COMMANDS + [
+    {"command": "admin", "description": "Open admin control panel"},
     {"command": "pricing", "description": "View pricing settings"},
     {"command": "changeprice", "description": "Change product price"},
     {"command": "hideproduct", "description": "Hide product from customer store"},
@@ -313,6 +314,10 @@ class TelegramBot:
             self._show_account(chat_id, db, user)
         elif cmd in {"/support", "/help"}:
             self._show_support(chat_id)
+
+        # --- Admin commands ---
+        elif cmd == "/admin" and self._is_admin(uid):
+            self._show_admin_menu(chat_id)
 
         # --- Admin pricing and catalog commands ---
         elif cmd == "/pricing" and self._is_admin(uid):
@@ -608,6 +613,22 @@ class TelegramBot:
         else:
             self._show_store(chat_id, db)
 
+    def _show_admin_menu(self, chat_id: int, message_id: int | None = None) -> None:
+        """Render the top-level admin control panel with buttons for every admin action."""
+        text = (
+            "🛠️ Admin Control Panel\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Select an action:"
+        )
+        buttons = [
+            [('📊 Pricing Settings', 'admin_pricing'), ('🔄 Sync Catalog', 'admin:sync')],
+            [('💰 Change Price',      'admin:price_page:1'), ('🔢 Reorder Products', 'admin:reorder:1')],
+            [('🙈 Hide Product',      'admin:hide_page:1'),  ('👁 Show Product',      'admin:show_page:1')],
+            [('🛍️ Store',             'store')],
+        ]
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+
     def _handle_text(self, db, chat_id: int, user: dict, text: str) -> None:
         uid = user["id"]
 
@@ -837,12 +858,38 @@ class TelegramBot:
             elif data == "admin:price_cancel" and self._is_admin(user["id"]):
                 self._admin_states.pop(user["id"], None)
                 text = "❌ Price change cancelled.\n\nNo changes were made."
-                self._send_or_edit(chat_id, message.get("message_id"), text, keyboard([[('🔄 Back to Product Prices', 'admin:price_page:1'), ('◀️ Admin Menu', 'admin_pricing')]]))
+                self._send_or_edit(chat_id, message.get("message_id"), text, keyboard([[('🔄 Back to Product Prices', 'admin:price_page:1'), ('◀️ Admin Menu', 'admin_menu')]]))
             elif data == "admin:visibility_cancel" and self._is_admin(user["id"]):
                 text = "❌ Selection cancelled."
-                self._send_or_edit(chat_id, message.get("message_id"), text, keyboard([[('◀️ Admin Menu', 'admin_pricing')]]))
+                self._send_or_edit(chat_id, message.get("message_id"), text, keyboard([[('◀️ Admin Menu', 'admin_menu')]]))
             elif data == "noop":
                 pass
+            elif data == "admin_menu" and self._is_admin(user["id"]):
+                self._show_admin_menu(chat_id, message.get("message_id"))
+            elif data == "admin:sync" and self._is_admin(user["id"]):
+                catalog = CatalogService(db, InsightXProvider(self.settings), self.settings)
+                try:
+                    result = catalog.sync()
+                    fee_label = f"{result.gateway_fee_percent}% (estimated)"
+                    text = (
+                        "🔄 Catalog Sync Complete\n\n"
+                        f"Products fetched: {result.fetched}\n"
+                        f"Products updated: {result.updated}\n"
+                        f"Saleable: {result.saleable}\n"
+                        f"Unavailable: {result.unavailable}\n\n"
+                        "Pricing:\n"
+                        f"Markup: {result.markup_value}%\n"
+                        f"Minimum Profit: {result.min_profit_egp} EGP\n"
+                        f"Gateway Fee: {fee_label}\n"
+                        f"Risk Reserve: {result.risk_reserve_egp} EGP\n\n"
+                        "Sync completed successfully."
+                    )
+                    self._send_or_edit(chat_id, message.get("message_id"), text, keyboard([[('◀️ Admin Menu', 'admin_menu')]]))
+                except CatalogSyncLockedError:
+                    self._send_or_edit(chat_id, message.get("message_id"), "⏳ Catalog sync is already running.\n\nPlease wait for it to finish.", keyboard([[('◀️ Admin Menu', 'admin_menu')]]))
+                except Exception as exc:
+                    logger.warning("telegram_catalog_sync_failed: %s", exc)
+                    self._send_or_edit(chat_id, message.get("message_id"), f"❌ Catalog Sync Failed\n\nError: {exc}", keyboard([[('◀️ Admin Menu', 'admin_menu')]]))
             elif data == "admin_pricing" and self._is_admin(user["id"]):
                 ps = PricingSettingsService(db)
                 info = ps.describe(self.settings)
@@ -870,7 +917,7 @@ class TelegramBot:
                 buttons = [
                     [('💰 Change Price', 'admin:price_page:1'), ('🔢 Reorder Products', 'admin:reorder:1')],
                     [('🙈 Hide Product', 'admin:hide_page:1'), ('👁 Show Product', 'admin:show_page:1')],
-                    [('◀️ Back', 'account'), ('🛍️ Store', 'store')],
+                    [('◀️ Admin Menu', 'admin_menu'), ('🛍️ Store', 'store')],
                 ]
                 self._send_or_edit(chat_id, message.get("message_id"), text, keyboard(buttons))
         except Exception as exc:

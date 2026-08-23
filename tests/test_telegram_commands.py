@@ -71,8 +71,9 @@ def test_public_command_definitions():
 
 
 def test_admin_command_definitions():
-    """Verify admin commands include all public commands plus the 13 admin commands."""
+    """Verify admin commands include all public commands plus the 14 admin commands."""
     expected_admin_extra = {
+        "admin": "Open admin control panel",
         "pricing": "View pricing settings",
         "changeprice": "Change product price",
         "setmarkup": "Set default markup percentage",
@@ -91,7 +92,7 @@ def test_admin_command_definitions():
     for cmd, desc in expected_admin_extra.items():
         assert cmd in actual_admin
         assert actual_admin[cmd] == desc
-    assert len(ADMIN_BOT_COMMANDS) == 21
+    assert len(ADMIN_BOT_COMMANDS) == 22
 
 
 
@@ -122,12 +123,12 @@ def test_configure_bot_commands_public_and_admin_scopes():
     # Call 2: Admin 1001 chat scope
     call2 = client.registered_commands[1]
     assert call2["scope"] == {"type": "chat", "chat_id": 1001}
-    assert len(call2["commands"]) == 21
+    assert len(call2["commands"]) == 22
 
     # Call 3: Admin 1002 chat scope
     call3 = client.registered_commands[2]
     assert call3["scope"] == {"type": "chat", "chat_id": 1002}
-    assert len(call3["commands"]) == 21
+    assert len(call3["commands"]) == 22
 
     # Menu button call
     assert len(client.menu_button_config) == 1
@@ -388,6 +389,7 @@ def test_admin_command_pricing_blocked_for_non_admin():
 
 
 @pytest.mark.parametrize("command", [
+    "/admin",
     "/pricing",
     "/setmarkup 20",
     "/setminprofit 10",
