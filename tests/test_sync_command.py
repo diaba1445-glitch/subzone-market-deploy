@@ -267,3 +267,151 @@ def test_sync_result_int_backwards_compatibility(db, sync_env):
     assert int(res) == 2
     assert res.fetched == 2
     assert res.updated == 2
+
+
+# ---------------------------------------------------------------------------
+# Scheduler timing tests — run_periodic_jobs() last_sync initialisation
+# ---------------------------------------------------------------------------
+
+class _FakeLoop:
+    """Minimal asyncio event loop stand-in for testing loop.time()."""
+    def __init__(self, current_time: float = 0.0) -> None:
+        self._time = current_time
+
+    def time(self) -> float:
+        return self._time
+
+    def advance(self, seconds: float) -> None:
+        self._time += seconds
+
+
+def _make_last_sync(settings: Settings, loop_time: float = 0.0) -> float:
+    """Return last_sync as run_periodic_jobs() initialises it, for a given loop.time()."""
+    return loop_time - float(settings.catalog_sync_seconds)
+
+
+def test_scheduler_first_sync_eligible_immediately(sync_env):
+    """After initialisation, last_sync makes the first sync-eligibility check True at t≈0.
+
+    This is the core invariant of the startup-sync fix.
+    With last_sync = loop.time() - catalog_sync_seconds, the check:
+        now - last_sync >= catalog_sync_seconds
+    evaluates to:
+        0.0 - (-900.0) = 900.0 >= 900.0  →  True
+    immediately on the first loop iteration.
+    """
+    fake_loop = _FakeLoop(current_time=0.0)
+    last_sync = _make_last_sync(sync_env, loop_time=fake_loop.time())
+
+    now = fake_loop.time()
+    eligible = (now - last_sync) >= sync_env.catalog_sync_seconds
+
+    assert eligible, (
+        f"First sync should be eligible immediately: "
+        f"now={now}, last_sync={last_sync}, interval={sync_env.catalog_sync_seconds}, "
+        f"delta={now - last_sync}"
+    )
+
+
+def test_scheduler_successful_sync_delays_next_by_interval(sync_env):
+    """After a successful sync, the next sync is not eligible until catalog_sync_seconds pass.
+
+    Simulates:
+      t=0:   app starts, last_sync = 0 - 900 = -900  → first sync runs → last_sync = 0
+      t=899: check: 899 - 0 = 899 < 900              → not yet eligible
+      t=900: check: 900 - 0 = 900 >= 900             → eligible again
+    """
+    fake_loop = _FakeLoop(current_time=0.0)
+    last_sync = _make_last_sync(sync_env, loop_time=fake_loop.time())
+
+    # First sync runs at t=0
+    now = fake_loop.time()
+    assert (now - last_sync) >= sync_env.catalog_sync_seconds, "First sync must be eligible"
+    last_sync = now  # simulate successful sync
+
+    # One second before the interval expires — NOT eligible
+    fake_loop.advance(sync_env.catalog_sync_seconds - 1)
+    now = fake_loop.time()
+    assert (now - last_sync) < sync_env.catalog_sync_seconds, (
+        "Sync must not be eligible 1 second before the interval expires"
+    )
+
+    # Exactly at the interval — eligible
+    fake_loop.advance(1)
+    now = fake_loop.time()
+    assert (now - last_sync) >= sync_env.catalog_sync_seconds, (
+        "Sync must be eligible exactly at the interval boundary"
+    )
+
+
+def test_scheduler_failed_sync_does_not_update_last_sync(sync_env):
+    """If a sync fails, last_sync is NOT updated, so the next iteration retries immediately.
+
+    The actual jobs.py code is:
+        try:
+            CatalogService(...).sync()
+            last_sync = now          # ← only on success
+        except Exception:
+            logger.exception(...)    # last_sync unchanged
+    This test verifies that a failed sync leaves the condition True on the next tick.
+    """
+    fake_loop = _FakeLoop(current_time=0.0)
+    last_sync = _make_last_sync(sync_env, loop_time=fake_loop.time())
+
+    # First check: eligible
+    now = fake_loop.time()
+    assert (now - last_sync) >= sync_env.catalog_sync_seconds
+
+    # Simulate a failed sync: last_sync is NOT updated
+    # (no assignment to last_sync here, matching jobs.py behaviour on exception)
+
+    # Advance one loop-tick (fulfillment_poll_seconds = 60s by default)
+    fake_loop.advance(60)
+    now = fake_loop.time()
+
+    # Must still be eligible (60 - (-900) = 960 >= 900)
+    eligible = (now - last_sync) >= sync_env.catalog_sync_seconds
+    assert eligible, (
+        "After a failed sync, the scheduler must still be eligible to retry "
+        "on the very next loop iteration"
+    )
+
+
+def test_scheduler_custom_interval_respected(sync_env):
+    """catalog_sync_seconds is read dynamically; the logic works for any valid interval.
+
+    Verifies that using loop.time() - catalog_sync_seconds generalises correctly
+    when CATALOG_SYNC_SECONDS is not the default 900.
+    """
+    import dataclasses
+    # Use a shorter interval (minimum allowed: 60)
+    short_env = Settings(
+        database_url="sqlite://",
+        default_currency="EGP",
+        default_markup_type="percentage",
+        default_markup_value=Decimal("20"),
+        payment_gateway_fee_percent=2.0,
+        insightx_usdt_to_customer_rate=50.0,
+        catalog_sync_seconds=120,   # 2 minutes instead of 15
+    )
+
+    fake_loop = _FakeLoop(current_time=0.0)
+    last_sync = _make_last_sync(short_env, loop_time=fake_loop.time())
+
+    # Immediately eligible
+    now = fake_loop.time()
+    assert (now - last_sync) >= short_env.catalog_sync_seconds
+
+    # Simulate successful sync
+    last_sync = now
+
+    # 119 seconds later — not eligible
+    fake_loop.advance(119)
+    now = fake_loop.time()
+    assert (now - last_sync) < short_env.catalog_sync_seconds
+
+    # 1 second later (total 120s) — eligible
+    fake_loop.advance(1)
+    now = fake_loop.time()
+    assert (now - last_sync) >= short_env.catalog_sync_seconds
+

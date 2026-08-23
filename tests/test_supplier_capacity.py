@@ -436,3 +436,217 @@ def test_direct_buy_callback_on_out_of_stock_product_fails(db, settings):
 
     orders = db.scalars(select(Order).where(Order.user_id == user.id)).all()
     assert len(orders) == 0
+
+
+# ---------------------------------------------------------------------------
+# Regression tests: snapshot "available" field read (root-cause of production
+# OUT OF STOCK when InsightX API returns available=False but stock > 0)
+# ---------------------------------------------------------------------------
+
+class MockCapacitySupplierRaw:
+    """A mock that returns exactly the dict shape InsightXProvider.get_products()
+    would return after normalisation, so we can test the snapshot builder in
+    isolation from the real HTTP transport.
+
+    InsightXProvider.get_products() normalises the raw API item to:
+      {**raw_item, "supplier_product_id": str(id), "supplier_cost": ...,
+       "currency": "USDT", "availability": <computed>}
+
+    The key test: "availability" (computed, accounting for stock>0) vs
+    "available" (raw, may be False even when stock>0).
+    """
+    def __init__(self, balance_usdt: Decimal, products: list[dict]):
+        self.balance_usdt = balance_usdt
+        self.products = products
+
+    def get_balance(self) -> dict:
+        return {"balance": self.balance_usdt, "balance_usdt": float(self.balance_usdt), "currency": "USDT"}
+
+    def get_products(self) -> list[dict]:
+        return self.products
+
+
+def test_snapshot_reads_availability_not_raw_available_field(db, settings):
+    """ROOT-CAUSE REGRESSION: snapshot builder must read 'availability' (computed),
+    not 'available' (raw), when InsightXProvider.get_products() has already resolved both.
+
+    Scenario: InsightX API returns available=False but stock=17.
+    InsightXProvider.get_products() computes availability=True (stock>0 overrides flag).
+    The snapshot builder MUST use 'availability' or the product shows as OUT OF STOCK
+    even with 17 units in stock and sufficient wallet balance.
+
+    This was the production root cause for all products showing ❌ OUT OF STOCK.
+    """
+    settings.insightx_api_key = "isk_test"
+    cat, prods, user = _seed_capacity_catalog(db, settings)
+    gemini = prods[0]  # supplier_product_id = "P_GEMINI", cost_usdt = 2.00
+
+    # Simulates what InsightXProvider.get_products() returns after normalisation:
+    # raw API has available=False (a separate supplier flag), but stock=17
+    # InsightXProvider recalculates: availability = (False) AND (17 > 0) = True
+    # So normalized dict has: "available": False (raw), "availability": True (computed)
+    normalized_product = {
+        "id": "P_GEMINI",
+        "supplier_product_id": "P_GEMINI",
+        "name": "Gemini Pro",
+        "price_usdt": 2.00,
+        "stock": 17,
+        "available": False,       # raw API flag — supplier-side admin toggle
+        "availability": True,     # computed by InsightXProvider: stock > 0 matters
+        "currency": "USDT",
+    }
+    supplier = MockCapacitySupplierRaw(
+        balance_usdt=Decimal("10.00"),
+        products=[normalized_product],
+    )
+    service = SupplierCapacityService(db, settings, supplier_provider=supplier)
+    cap = service.get_product_capacity(gemini)
+
+    # With correct "availability" read: floor(10.00 / 2.00) = 5, min(5, 17) = 5
+    # With WRONG "available" read:      supplier_available=False → avail_qty = 0
+    assert cap.available_quantity == 5, (
+        f"Expected 5 (balance 10 / cost 2, stock 17), got {cap.available_quantity}. "
+        f"This is the production OUT OF STOCK root cause: snapshot builder read raw 'available'=False "
+        f"instead of computed 'availability'=True."
+    )
+    assert cap.is_purchasable is True
+
+
+def test_snapshot_available_false_when_both_raw_and_computed_are_false(db, settings):
+    """When supplier genuinely has no stock, both 'available' and 'availability' are False.
+    The product must correctly show as OUT OF STOCK (avail_qty=0).
+    This test ensures the fix does not accidentally make OOS products purchasable.
+    """
+    settings.insightx_api_key = "isk_test"
+    cat, prods, user = _seed_capacity_catalog(db, settings)
+    gemini = prods[0]
+
+    normalized_product = {
+        "id": "P_GEMINI",
+        "supplier_product_id": "P_GEMINI",
+        "price_usdt": 2.00,
+        "stock": 0,
+        "available": False,      # raw
+        "availability": False,   # computed (stock=0 confirms it)
+        "currency": "USDT",
+    }
+    supplier = MockCapacitySupplierRaw(
+        balance_usdt=Decimal("10.00"),
+        products=[normalized_product],
+    )
+    service = SupplierCapacityService(db, settings, supplier_provider=supplier)
+    cap = service.get_product_capacity(gemini)
+
+    assert cap.available_quantity == 0
+    assert cap.is_purchasable is False
+
+
+def test_capacity_uses_usdt_throughout_no_egp_mixing(db, settings):
+    """CURRENCY CONSISTENCY: capacity formula must compare USDT balance vs USDT cost.
+
+    Verifies that:
+    - balance_usdt stays in USDT from get_balance() through capacity calculation
+    - cost_usdt stays in USDT from product_metadata through capacity calculation
+    - No EGP creeps in at any stage of the capacity calculation
+
+    Formula: floor(balance_USDT / cost_USDT) — both must be USDT.
+    """
+    settings.insightx_api_key = "isk_test"
+    settings.insightx_usdt_to_customer_rate = 50.0  # 1 USDT = 50 EGP
+
+    cat, prods, user = _seed_capacity_catalog(db, settings)
+    gemini = prods[0]
+    # Product metadata: supplier_currency=USDT, supplier_source_cost="2.00" USDT
+    # customer_price = 2.00 * 50 = 100.00 EGP (set in _seed_capacity_catalog)
+
+    # Supply 6.00 USDT balance, cost 2.00 USDT/unit, stock 10
+    # Expected capacity: floor(6.00 / 2.00) = 3
+    # If EGP leaked: floor(6.00 / 100.00) = 0  ← wrong and would cause OUT OF STOCK
+    normalized_product = {
+        "id": "P_GEMINI",
+        "supplier_product_id": "P_GEMINI",
+        "price_usdt": 2.00,   # USDT
+        "stock": 10,
+        "available": True,
+        "availability": True,
+        "currency": "USDT",
+    }
+    supplier = MockCapacitySupplierRaw(
+        balance_usdt=Decimal("6.00"),   # USDT
+        products=[normalized_product],
+    )
+    service = SupplierCapacityService(db, settings, supplier_provider=supplier)
+    cap = service.get_product_capacity(gemini)
+
+    assert cap.balance_usdt == Decimal("6.00"), "Balance must stay in USDT"
+    assert cap.supplier_cost_usdt == Decimal("2.00"), "Cost must stay in USDT"
+    assert cap.available_quantity == 3, (
+        f"floor(6.00 USDT / 2.00 USDT) * min(10) = 3. Got {cap.available_quantity}. "
+        f"EGP cost (100 EGP) must never be used in the capacity formula."
+    )
+
+
+def test_zero_balance_usdt_blocks_all_purchases(db, settings):
+    """Wallet balance = 0 USDT → no products are purchasable regardless of stock."""
+    settings.insightx_api_key = "isk_test"
+    cat, prods, user = _seed_capacity_catalog(db, settings)
+
+    supplier = MockCapacitySupplierRaw(
+        balance_usdt=Decimal("0.00"),
+        products=[
+            {"id": "P_GEMINI", "supplier_product_id": "P_GEMINI",
+             "price_usdt": 2.00, "stock": 100, "available": True, "availability": True},
+            {"id": "P_CLAUDE", "supplier_product_id": "P_CLAUDE",
+             "price_usdt": 3.00, "stock": 50, "available": True, "availability": True},
+        ],
+    )
+    service = SupplierCapacityService(db, settings, supplier_provider=supplier)
+    capacities = service.get_category_capacities(prods)
+
+    for prod in prods:
+        cap = capacities[prod.id]
+        assert cap.available_quantity == 0, (
+            f"Product {prod.name}: wallet balance=0 must block all purchases, "
+            f"got avail_qty={cap.available_quantity}"
+        )
+        assert cap.is_purchasable is False
+
+
+def test_insufficient_balance_blocks_expensive_product_not_cheap_one(db, settings):
+    """Partial balance: enough for cheap product (0.80 USDT/unit) but not expensive one (3.00 USDT/unit).
+
+    Balance = 2.50 USDT:
+    - Gemini (2.00 USDT/unit, stock 10): floor(2.50/2.00)=1 → avail=1 ✅
+    - Claude (3.00 USDT/unit, stock 10): floor(2.50/3.00)=0 → avail=0 ❌
+    - Notion (0.80 USDT/unit, stock 10): floor(2.50/0.80)=3 → avail=3 ✅
+    """
+    settings.insightx_api_key = "isk_test"
+    cat, prods, user = _seed_capacity_catalog(db, settings)
+
+    supplier = MockCapacitySupplierRaw(
+        balance_usdt=Decimal("2.50"),
+        products=[
+            {"id": "P_GEMINI", "supplier_product_id": "P_GEMINI",
+             "price_usdt": 2.00, "stock": 10, "available": True, "availability": True},
+            {"id": "P_CLAUDE", "supplier_product_id": "P_CLAUDE",
+             "price_usdt": 3.00, "stock": 10, "available": True, "availability": True},
+            {"id": "P_NOTION", "supplier_product_id": "P_NOTION",
+             "price_usdt": 0.80, "stock": 10, "available": True, "availability": True},
+        ],
+    )
+    service = SupplierCapacityService(db, settings, supplier_provider=supplier)
+    capacities = service.get_category_capacities(prods)
+
+    gemini_cap = capacities[prods[0].id]
+    claude_cap = capacities[prods[1].id]
+    notion_cap = capacities[prods[2].id]
+
+    assert gemini_cap.available_quantity == 1
+    assert gemini_cap.is_purchasable is True
+
+    assert claude_cap.available_quantity == 0, "3.00 > 2.50 balance: cannot afford any unit"
+    assert claude_cap.is_purchasable is False
+
+    assert notion_cap.available_quantity == 3
+    assert notion_cap.is_purchasable is True
+

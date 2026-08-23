@@ -19,8 +19,13 @@ logger = logging.getLogger(__name__)
 
 
 async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> None:
-    last_sync = 0.0
     loop = asyncio.get_running_loop()
+    # Initialize last_sync so the very first eligibility check triggers immediately.
+    # Using loop.time() - catalog_sync_seconds means:
+    #   now (≈0) - last_sync (≈ -900) = 900 >= 900  → True on the first iteration.
+    # After a successful sync, last_sync = now, so the interval resets to
+    # catalog_sync_seconds from that point forward.
+    last_sync = loop.time() - float(settings.catalog_sync_seconds)
     while not stop_event.is_set():
         now = loop.time()
         if settings.supplier_is_configured() and now - last_sync >= settings.catalog_sync_seconds:

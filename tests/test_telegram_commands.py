@@ -71,7 +71,7 @@ def test_public_command_definitions():
 
 
 def test_admin_command_definitions():
-    """Verify admin commands include all public commands plus the 12 admin commands."""
+    """Verify admin commands include all public commands plus the 13 admin commands."""
     expected_admin_extra = {
         "pricing": "View pricing settings",
         "changeprice": "Change product price",
@@ -85,12 +85,14 @@ def test_admin_command_definitions():
         "sync": "Sync product catalog",
         "hideproduct": "Hide product from customer store",
         "showproduct": "Show product in customer store",
+        "reorderproducts": "Reorder product display order",
     }
     actual_admin = {cmd["command"]: cmd["description"] for cmd in ADMIN_BOT_COMMANDS}
     for cmd, desc in expected_admin_extra.items():
         assert cmd in actual_admin
         assert actual_admin[cmd] == desc
-    assert len(ADMIN_BOT_COMMANDS) == 20
+    assert len(ADMIN_BOT_COMMANDS) == 21
+
 
 
 def test_configure_bot_commands_public_and_admin_scopes():
@@ -120,12 +122,12 @@ def test_configure_bot_commands_public_and_admin_scopes():
     # Call 2: Admin 1001 chat scope
     call2 = client.registered_commands[1]
     assert call2["scope"] == {"type": "chat", "chat_id": 1001}
-    assert len(call2["commands"]) == 20
+    assert len(call2["commands"]) == 21
 
     # Call 3: Admin 1002 chat scope
     call3 = client.registered_commands[2]
     assert call3["scope"] == {"type": "chat", "chat_id": 1002}
-    assert len(call3["commands"]) == 20
+    assert len(call3["commands"]) == 21
 
     # Menu button call
     assert len(client.menu_button_config) == 1

@@ -67,6 +67,7 @@ ADMIN_BOT_COMMANDS: list[dict[str, str]] = PUBLIC_BOT_COMMANDS + [
     {"command": "changeprice", "description": "Change product price"},
     {"command": "hideproduct", "description": "Hide product from customer store"},
     {"command": "showproduct", "description": "Show product in customer store"},
+    {"command": "reorderproducts", "description": "Reorder product display order"},
     {"command": "setmarkup", "description": "Set default markup percentage"},
     {"command": "setminprofit", "description": "Set minimum profit"},
     {"command": "setgatewayfee", "description": "Set estimated gateway fee"},

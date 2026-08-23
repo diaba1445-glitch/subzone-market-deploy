@@ -186,7 +186,13 @@ class SupplierCapacityService:
                             if pid:
                                 product_map[pid] = {
                                     "stock": int(p.get("stock", 0)) if p.get("stock") is not None else 0,
-                                    "available": bool(p.get("available", p.get("availability", True))),
+                                    # Prefer "availability" (computed by InsightXProvider.get_products() from
+                                    # both the raw "available" flag AND stock > 0) over the raw "available"
+                                    # field alone. The raw field can be False even when stock is positive
+                                    # (supplier marks a product inactive but still has units), causing
+                                    # all products to show OUT OF STOCK when the snapshot builder
+                                    # reads only the raw field.
+                                    "available": bool(p.get("availability", p.get("available", True))),
                                     "price_usdt": Decimal(str(p.get("price_usdt") or p.get("base_price_usdt") or p.get("price") or 0)),
                                 }
                     except Exception:
@@ -248,7 +254,7 @@ class SupplierCapacityService:
             elif cost_usdt is None or cost_usdt <= 0:
                 reason = "Missing or invalid supplier acquisition cost"
 
-        return ProductCapacity(
+        cap = ProductCapacity(
             product_id=product.id,
             product_name=product.name,
             supplier_product_id=product.supplier_product_id,
@@ -261,6 +267,28 @@ class SupplierCapacityService:
             is_purchasable=is_purchasable,
             reason=reason,
         )
+
+        logger.info(
+            "PRODUCT_CAPACITY",
+            extra={
+                "fields": {
+                    "product_id": product.id,
+                    "product_name": product.name,
+                    "supplier_product_id": product.supplier_product_id,
+                    # Cost units: USDT (used for balance vs cost comparison)
+                    "supplier_cost_usdt": str(cost_usdt) if cost_usdt is not None else None,
+                    # Balance units: USDT (from InsightX wallet)
+                    "balance_usdt": str(balance_usdt),
+                    "balance_capacity": balance_cap,
+                    "supplier_stock": stock,
+                    "supplier_available": supp_available,
+                    "available_quantity": avail_qty,
+                    "is_purchasable": is_purchasable,
+                    "reason": reason,
+                }
+            },
+        )
+        return cap
 
     def get_product_capacity(self, product: Product, live: bool = False) -> ProductCapacity:
         """Calculate capacity for a single product using snapshot (or live query if live=True)."""
