@@ -70,17 +70,17 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
                     tx_id = payment.gateway_transaction_id if payment else "?"
                     order_id = payment.order_id if payment else "?"
                     logger.info(
-                        "payment_poll_confirm_attempt: payment_id=%s order_id=%s tx_suffix=...%s ref_suffix=...%s",
+                        "payment_poll_status_attempt: payment_id=%s order_id=%s tx_suffix=...%s ref_suffix=...%s",
                         payment_id,
                         order_id,
                         str(tx_id)[-6:] if tx_id else "?",
                         str(ref)[-6:] if ref else "?",
                     )
 
-                    result = payment_service.confirm_payment(payment_id)
+                    result = payment_service.get_payment_status(payment_id)
 
                     logger.info(
-                        "payment_poll_confirm_result: payment_id=%s order_id=%s provider_status=%r in_terminal=%s",
+                        "payment_poll_status_result: payment_id=%s order_id=%s provider_status=%r in_terminal=%s",
                         payment_id,
                         order_id,
                         result.status,
