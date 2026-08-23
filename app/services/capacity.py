@@ -268,25 +268,26 @@ class SupplierCapacityService:
             reason=reason,
         )
 
+        # Embed all values directly in the message string — Railway's log viewer
+        # shows only the JSON "message" key, not the other top-level JSON fields,
+        # so structured extra={"fields": ...} is invisible there.
+        cost_str = str(cost_usdt) if cost_usdt is not None else "None"
+        reason_str = reason or "ok"
         logger.info(
-            "PRODUCT_CAPACITY",
-            extra={
-                "fields": {
-                    "product_id": product.id,
-                    "product_name": product.name,
-                    "supplier_product_id": product.supplier_product_id,
-                    # Cost units: USDT (used for balance vs cost comparison)
-                    "supplier_cost_usdt": str(cost_usdt) if cost_usdt is not None else None,
-                    # Balance units: USDT (from InsightX wallet)
-                    "balance_usdt": str(balance_usdt),
-                    "balance_capacity": balance_cap,
-                    "supplier_stock": stock,
-                    "supplier_available": supp_available,
-                    "available_quantity": avail_qty,
-                    "is_purchasable": is_purchasable,
-                    "reason": reason,
-                }
-            },
+            'PRODUCT_CAPACITY product="%s" supplier_id="%s" cost_usdt=%s '
+            "balance_usdt=%s stock=%s supplier_available=%s "
+            "balance_capacity=%s available_quantity=%s purchasable=%s "
+            'reason="%s"',
+            product.name,
+            product.supplier_product_id,
+            cost_str,
+            str(balance_usdt),
+            stock,
+            supp_available,
+            balance_cap,
+            avail_qty,
+            is_purchasable,
+            reason_str,
         )
         return cap
 
@@ -296,9 +297,34 @@ class SupplierCapacityService:
         return self._compute_product_capacity_from_snapshot(product, snapshot)
 
     def get_category_capacities(self, products: list[Product]) -> dict[int, ProductCapacity]:
-        """Fetch snapshot once and compute capacity for every product in the list."""
+        """Fetch snapshot once and compute capacity for every product in the list.
+
+        Logs one CATEGORY_CAPACITY_SUMMARY line after computing all products so
+        Railway shows an aggregated view without requiring per-product log parsing.
+        """
         snapshot = self.get_capacity_snapshot(force_refresh=False)
         capacities: dict[int, ProductCapacity] = {}
         for p in products:
             capacities[p.id] = self._compute_product_capacity_from_snapshot(p, snapshot)
+
+        balance_usdt = snapshot.balance_usdt if snapshot else Decimal("0")
+        with_stock = sum(1 for c in capacities.values() if c.supplier_stock > 0)
+        without_stock = len(capacities) - with_stock
+        n_available = sum(1 for c in capacities.values() if c.supplier_available)
+        n_oos = sum(1 for c in capacities.values() if c.available_quantity == 0)
+        n_purchasable = sum(1 for c in capacities.values() if c.is_purchasable)
+
+        logger.info(
+            "CATEGORY_CAPACITY_SUMMARY products=%s balance_usdt=%s "
+            "with_stock=%s without_stock=%s supplier_available=%s "
+            "out_of_stock=%s purchasable=%s",
+            len(capacities),
+            str(balance_usdt),
+            with_stock,
+            without_stock,
+            n_available,
+            n_oos,
+            n_purchasable,
+        )
         return capacities
+
