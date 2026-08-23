@@ -82,8 +82,34 @@ class Settings(BaseSettings):
     def parse_admin_ids(cls, value: Any) -> list[int]:
         if value in (None, "", []):
             return []
+        # pydantic_settings may deliver a bare int when the env value is a
+        # plain number (e.g. ADMIN_TELEGRAM_IDS=1042835341).  Wrap it.
+        if isinstance(value, int):
+            return [value]
         if isinstance(value, str):
-            return [int(item.strip()) for item in value.split(",") if item.strip()]
+            # Strip surrounding brackets — a common mistake when the value is copied
+            # from a Python list repr: ADMIN_TELEGRAM_IDS=[123,456] → "123,456"
+            stripped = value.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                stripped = stripped[1:-1]
+            ids: list[int] = []
+            for item in stripped.split(","):
+                token = item.strip()
+                if not token:
+                    continue
+                # Skip non-numeric tokens silently rather than crashing startup.
+                # A bad token means no admin is configured for that slot, which
+                # is safer than crashing the application.
+                if not token.lstrip("-").isdigit():
+                    import logging as _logging
+                    _logging.getLogger(__name__).warning(
+                        "ADMIN_IDS_PARSE_WARNING: skipping non-numeric token %r in ADMIN_TELEGRAM_IDS",
+                        token,
+                    )
+                    continue
+                ids.append(int(token))
+            return ids
+        # Already a list/set/tuple — pass through (pydantic validates element types)
         return value
 
     @field_validator("default_markup_type")
@@ -104,3 +130,4 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+

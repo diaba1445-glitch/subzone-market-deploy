@@ -225,3 +225,189 @@ def test_token_redacted_in_logging():
     formatted = formatter.format(record)
     assert "123456789:ABCdefGHIjklMNO" not in formatted
     assert "/bot[REDACTED]/sendMessage" in formatted
+
+
+# ---------------------------------------------------------------------------
+# Admin ID parsing tests (config.py parse_admin_ids)
+# ---------------------------------------------------------------------------
+
+def test_parse_admin_ids_plain_integer():
+    """Plain integer string parses correctly."""
+    s = Settings(telegram_bot_token="", admin_telegram_ids="1042835341")
+    assert s.admin_telegram_ids == [1042835341]
+
+
+def test_parse_admin_ids_bare_integer():
+    """Bare int input (pydantic_settings may coerce env string to int for list[int] fields).
+    Must be wrapped into a list, not returned as-is (which would crash pydantic validation).
+    This reproduces the production bug where ADMIN_TELEGRAM_IDS=1042835341 caused
+    'Input should be a valid list' ValidationError.
+    """
+    s = Settings(telegram_bot_token="", admin_telegram_ids=1042835341)
+    assert s.admin_telegram_ids == [1042835341]
+
+
+def test_parse_admin_ids_bracketed_format():
+    """Bracketed format [id] no longer crashes — brackets are stripped."""
+    s = Settings(telegram_bot_token="", admin_telegram_ids="[1042835341]")
+    assert s.admin_telegram_ids == [1042835341]
+
+
+def test_parse_admin_ids_comma_separated():
+    """Comma-separated IDs all parse correctly."""
+    s = Settings(telegram_bot_token="", admin_telegram_ids="111,222,333")
+    assert s.admin_telegram_ids == [111, 222, 333]
+
+
+def test_parse_admin_ids_whitespace_around_ids():
+    """Whitespace around individual IDs is stripped."""
+    s = Settings(telegram_bot_token="", admin_telegram_ids=" 111 , 222 , 333 ")
+    assert s.admin_telegram_ids == [111, 222, 333]
+
+
+def test_parse_admin_ids_empty_string_returns_empty():
+    """Empty string → empty list (all users are non-admins)."""
+    s = Settings(telegram_bot_token="", admin_telegram_ids="")
+    assert s.admin_telegram_ids == []
+
+
+def test_parse_admin_ids_none_returns_empty():
+    """None → empty list."""
+    s = Settings(telegram_bot_token="", admin_telegram_ids=None)
+    assert s.admin_telegram_ids == []
+
+
+def test_parse_admin_ids_malformed_token_skipped_safely():
+    """Non-numeric token does not crash startup — it is skipped with a warning."""
+    s = Settings(telegram_bot_token="", admin_telegram_ids="abc,123456,!!!")
+    assert s.admin_telegram_ids == [123456]
+
+
+def test_parse_admin_ids_bracketed_comma_separated():
+    """Bracketed comma-separated IDs: [111,222] → [111, 222]."""
+    s = Settings(telegram_bot_token="", admin_telegram_ids="[111,222]")
+    assert s.admin_telegram_ids == [111, 222]
+
+
+# ---------------------------------------------------------------------------
+# _is_admin() — authorization logic tests
+# ---------------------------------------------------------------------------
+
+def _make_bot_and_client(admin_ids_str: str):
+    """Helper: create a TelegramBot with given admin IDs and a mock client."""
+    from tests.test_telegram_ui import MockTelegramClient
+    settings = Settings(telegram_bot_token="test:token", admin_telegram_ids=admin_ids_str)
+    client = MockTelegramClient()
+    bot = TelegramBot(settings, client)
+    return bot, client
+
+
+def _send_command(bot: TelegramBot, user_id: int, chat_id: int, command: str) -> list:
+    """Helper: fire a command update and return the messages sent."""
+    from tests.test_telegram_ui import MockTelegramClient
+    # Replace client with fresh one to capture messages from this call only
+    client = MockTelegramClient()
+    bot.client = client
+    bot.handle_update({
+        "update_id": 1,
+        "message": {
+            "message_id": 1,
+            "from": {"id": user_id, "first_name": "Tester"},
+            "chat": {"id": chat_id},
+            "text": command,
+        }
+    })
+    return client.sent_messages
+
+
+def test_is_admin_configured_admin_is_authorized():
+    """The configured admin user ID is recognized as admin."""
+    bot, _ = _make_bot_and_client("999001")
+    assert bot._is_admin(999001) is True
+
+
+def test_is_admin_non_admin_is_rejected():
+    """A user whose ID is not in the list is not admin."""
+    bot, _ = _make_bot_and_client("999001")
+    assert bot._is_admin(123456) is False
+
+
+def test_is_admin_multiple_admins_all_authorized():
+    """Multiple configured admin IDs are all recognized."""
+    bot, _ = _make_bot_and_client("111,222,333")
+    assert bot._is_admin(111) is True
+    assert bot._is_admin(222) is True
+    assert bot._is_admin(333) is True
+    assert bot._is_admin(444) is False
+
+
+def test_is_admin_empty_config_no_admins():
+    """Empty ADMIN_TELEGRAM_IDS → no one is admin."""
+    bot, _ = _make_bot_and_client("")
+    assert bot._is_admin(999001) is False
+    assert bot._is_admin(0) is False
+
+
+def test_is_admin_uses_user_id_not_chat_id():
+    """Admin check uses from.id (user ID), not chat.id (chat ID).
+
+    In a private Telegram chat these are the same, but in groups they differ.
+    This test verifies the authorization check uses the sender's user ID,
+    not the chat's ID.
+    """
+    ADMIN_USER_ID = 999001
+    DIFFERENT_CHAT_ID = 888888   # e.g. a group chat ID
+
+    bot, _ = _make_bot_and_client(str(ADMIN_USER_ID))
+
+    # Authorization must use user_id, not chat_id
+    assert bot._is_admin(ADMIN_USER_ID) is True      # correct: user ID
+    assert bot._is_admin(DIFFERENT_CHAT_ID) is False  # chat ID must NOT grant access
+
+    # Send command where user_id ≠ chat_id (simulates group chat)
+    msgs = _send_command(bot, user_id=ADMIN_USER_ID, chat_id=DIFFERENT_CHAT_ID, command="/pricing")
+    reply = msgs[0]["text"]
+    assert "Global Pricing Settings" in reply, (
+        "Admin whose user_id is authorized must access /pricing even when chat_id differs"
+    )
+
+
+def test_admin_command_pricing_authorized():
+    """/pricing shows settings for admin."""
+    bot, _ = _make_bot_and_client("999001")
+    msgs = _send_command(bot, user_id=999001, chat_id=999001, command="/pricing")
+    assert any("Global Pricing Settings" in m["text"] for m in msgs)
+
+
+def test_admin_command_pricing_blocked_for_non_admin():
+    """/pricing falls through to store home for non-admin."""
+    bot, _ = _make_bot_and_client("999001")
+    msgs = _send_command(bot, user_id=123456, chat_id=123456, command="/pricing")
+    assert all("Global Pricing Settings" not in m["text"] for m in msgs)
+    assert any("SubZone Store" in m["text"] for m in msgs)
+
+
+@pytest.mark.parametrize("command", [
+    "/pricing",
+    "/setmarkup 20",
+    "/setminprofit 10",
+    "/setgatewayfee 3",
+    "/setriskreserve 5",
+    "/hideproduct",
+    "/showproduct",
+    "/sync",
+    "/clearprice 1",
+    "/priceinfo 1",
+    "/changeprice",
+    "/reorderproducts",
+])
+def test_all_admin_commands_blocked_for_non_admin(command):
+    """Every admin command silently shows the store to non-admin users."""
+    bot, _ = _make_bot_and_client("999001")
+    msgs = _send_command(bot, user_id=123456, chat_id=123456, command=command)
+    # Must not expose any admin content; must show store instead
+    all_text = " ".join(m["text"] for m in msgs)
+    assert "SubZone Store" in all_text, (
+        f"Command {command!r}: non-admin must see store home, got: {all_text[:200]}"
+    )
+

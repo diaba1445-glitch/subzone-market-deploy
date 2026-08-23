@@ -279,10 +279,17 @@ class TelegramBot:
         if isinstance(raw_ids, str):
             admin_ids = [int(x.strip()) for x in raw_ids.split(",") if x.strip().isdigit()]
         elif isinstance(raw_ids, (list, set, tuple)):
-            admin_ids = [int(x) for x in raw_ids if str(x).isdigit()]
+            admin_ids = [int(x) for x in raw_ids if str(x).strip().lstrip("-").isdigit()]
         else:
             admin_ids = []
-        return telegram_user_id in admin_ids
+        result = telegram_user_id in admin_ids
+        logger.debug(
+            "ADMIN_AUTH_CHECK user_id=%s is_admin=%s configured_admin_count=%s",
+            telegram_user_id,
+            result,
+            len(admin_ids),
+        )
+        return result
 
     def _handle_command(self, db, chat_id: int, user: dict, text: str) -> None:
         uid = user["id"]
