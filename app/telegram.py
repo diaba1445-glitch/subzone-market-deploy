@@ -18,7 +18,9 @@ from .providers.insightx import InsightXProvider
 from .providers.payment_gateway import Sha7nawyPaymentProvider
 from .services.capacity import SupplierCapacityService
 from .services.catalog import CatalogService, CatalogSyncLockedError, resolve_final_price
+from .providers.base import ProviderError
 from .services.orders import CheckoutError, OrderService
+
 from .services.pricing_settings_service import PricingSettingsService
 from .state_machine import OrderStatus
 from .telegram_icons import get_product_custom_emoji_id
