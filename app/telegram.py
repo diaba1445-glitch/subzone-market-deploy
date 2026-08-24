@@ -4,6 +4,7 @@ import asyncio
 import logging
 import math
 import time
+import json
 from decimal import Decimal
 from typing import Any
 
@@ -21,6 +22,7 @@ from .providers.registry import get_supplier_provider
 from .services.capacity import SupplierCapacityService
 from .services.catalog import CatalogService, CatalogSyncLockedError, resolve_final_price
 from .providers.base import ProviderError
+from .services.export_service import ExcelExportService, ExportFilterError
 from .services.fulfillment import FulfillmentService
 from .services.input_collector import InputCollectorService, InputSchemaError
 from .services.notifications import NotificationService
@@ -84,6 +86,7 @@ ADMIN_BOT_COMMANDS: list[dict[str, str]] = PUBLIC_BOT_COMMANDS + [
     {"command": "clearprice", "description": "Remove product price override"},
     {"command": "priceinfo", "description": "View product pricing details"},
     {"command": "sync", "description": "Sync product catalog"},
+    {"command": "export_sales", "description": "Export sales report to Excel"},
 ]
 
 
@@ -127,6 +130,43 @@ class TelegramClient:
         if reply_markup:
             data["reply_markup"] = reply_markup
         return self._call("sendMessage", data)
+
+    def send_document(
+        self,
+        telegram_user_id: int,
+        document: bytes | Any,
+        filename: str = "report.xlsx",
+        caption: str | None = None,
+        reply_markup: dict | None = None,
+    ) -> Any:
+        data: dict[str, Any] = {"chat_id": telegram_user_id}
+        if caption:
+            data["caption"] = caption
+        if reply_markup:
+            data["reply_markup"] = json.dumps(reply_markup) if isinstance(reply_markup, dict) else reply_markup
+
+        doc_bytes = document.getvalue() if hasattr(document, "getvalue") else document
+        files = {
+            "document": (
+                filename,
+                doc_bytes,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        }
+        try:
+            response = self.client.post(f"{self.base_url}/sendDocument", data=data, files=files)
+            payload = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise TelegramApiError("Telegram API request failed: sendDocument") from exc
+        if not payload.get("ok"):
+            http_status = response.status_code
+            tg_error_code = payload.get("error_code", "?")
+            description = payload.get("description", "(no description)")
+            raise TelegramApiError(
+                f"Telegram API rejected sendDocument: "
+                f"http={http_status} code={tg_error_code} desc={description!r}"
+            )
+        return payload.get("result")
 
     def edit_message_text(self, chat_id: int, message_id: int, text: str, reply_markup: dict | None = None) -> Any:
         data: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id, "text": text}
@@ -740,6 +780,55 @@ class TelegramBot:
                 text = "\n".join(lines)
 
             self.client.send_message(chat_id, text)
+        elif cmd in {"/export_sales", "/exportsales"} and self._is_admin(uid):
+            export_args = parts[1:]
+            service = ExcelExportService(db, self.settings)
+            try:
+                report = service.export_sales_report(export_args)
+            except ExportFilterError as exc:
+                self.client.send_message(chat_id, str(exc))
+                return
+            except Exception as exc:
+                logger.error(
+                    "export_sales_failed admin_id=%s args=%s exc_type=%s exc=%s",
+                    uid,
+                    export_args,
+                    type(exc).__name__,
+                    str(exc)[:300],
+                    exc_info=True,
+                )
+                self.client.send_message(
+                    chat_id,
+                    "⚠️ Failed to generate sales report. Please check server logs or try again later.",
+                )
+                return
+
+            caption = (
+                f"📊 Sales report generated\n\n"
+                f"Period: {report['period_label']}\n"
+                f"Orders: {report['total_orders']}\n"
+                f"Completed: {report['completed_orders']}\n"
+                f"Revenue: {report['gross_revenue']} {report['currency']}"
+            )
+            try:
+                self.client.send_document(
+                    chat_id,
+                    document=report["buffer"],
+                    filename=report["filename"],
+                    caption=caption,
+                )
+            except Exception as exc:
+                logger.error(
+                    "export_sales_send_failed admin_id=%s exc_type=%s exc=%s",
+                    uid,
+                    type(exc).__name__,
+                    str(exc)[:300],
+                    exc_info=True,
+                )
+                self.client.send_message(
+                    chat_id,
+                    "⚠️ Failed to deliver sales report document via Telegram. Please try again.",
+                )
         else:
             self._show_store(chat_id, db)
 
@@ -1748,35 +1837,6 @@ class TelegramBot:
                 self._show_account(chat_id, db, user, message.get("message_id"))
             elif data == "support":
                 self._show_support(chat_id, message.get("message_id"))
-            # ── Phase 5C: All legacy global product-management callbacks redirect to provider selection ──
-            elif data.startswith("admin:hide_page:") and self._is_admin(user["id"]):
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-            elif data.startswith("admin:hide_product:") and self._is_admin(user["id"]):
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-            elif data.startswith("admin:show_page:") and self._is_admin(user["id"]):
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-            elif data.startswith("admin:show_product:") and self._is_admin(user["id"]):
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-            elif data.startswith("admin:price_page:") and self._is_admin(user["id"]):
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-            elif data.startswith("admin:change_price:") and self._is_admin(user["id"]):
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-            elif data.startswith("admin:price_confirm:") and self._is_admin(user["id"]):
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-            elif data.startswith("admin:reorder:") and self._is_admin(user["id"]):
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-            elif data.startswith("admin:reorder_sel:") and self._is_admin(user["id"]):
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-            elif data.startswith("admin:reorder_move:") and self._is_admin(user["id"]):
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-            elif data.startswith("admin:reorder_pos:") and self._is_admin(user["id"]):
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-            elif data == "admin:price_cancel" and self._is_admin(user["id"]):
-                self._admin_states.pop(user["id"], None)
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-            elif data == "admin:visibility_cancel" and self._is_admin(user["id"]):
-                self._admin_states.pop(user["id"], None)
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data == "noop":
                 pass
             elif data == "admin_menu" and self._is_admin(user["id"]):
@@ -2040,54 +2100,8 @@ class TelegramBot:
                         self._handle_catmgr_show_do(chat_id, db, pid, slug, page, user["id"], message.get("message_id"), confirmed=True)
                 else:
                     self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-            elif data.startswith("admin:catmgr_reorder:") and self._is_admin(user["id"]):
-                # format: admin:catmgr_reorder:<slug>:<page>
-                parts = data.split(":")
-                if len(parts) == 4:
-                    try:
-                        slug = parts[2]; page = max(1, int(parts[3]))
-                    except (ValueError, IndexError):
-                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-                    else:
-                        self._render_catmgr_reorder_list(chat_id, db, slug, page, message.get("message_id"))
-                else:
-                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-            elif data.startswith("admin:catmgr_reorder_sel:") and self._is_admin(user["id"]):
-                # format: admin:catmgr_reorder_sel:<id>:<slug>:<page>
-                parts = data.split(":")
-                if len(parts) == 5:
-                    try:
-                        pid = int(parts[2]); slug = parts[3]; page = max(1, int(parts[4]))
-                    except (ValueError, IndexError):
-                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-                    else:
-                        self._render_catmgr_reorder_selected(chat_id, db, pid, slug, page, message.get("message_id"))
-                else:
-                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-            elif data.startswith("admin:catmgr_reorder_move:") and self._is_admin(user["id"]):
-                # format: admin:catmgr_reorder_move:<id>:<slug>:<dir>:<page>
-                parts = data.split(":")
-                if len(parts) == 6:
-                    try:
-                        pid = int(parts[2]); slug = parts[3]; direction = parts[4]; page = max(1, int(parts[5]))
-                    except (ValueError, IndexError):
-                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-                    else:
-                        self._handle_catmgr_reorder_move(chat_id, db, pid, slug, direction, page, user["id"], message.get("message_id"))
-                else:
-                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-            elif data.startswith("admin:catmgr_reorder_pos:") and self._is_admin(user["id"]):
-                # format: admin:catmgr_reorder_pos:<id>:<slug>:<pos>:<page>
-                parts = data.split(":")
-                if len(parts) == 6:
-                    try:
-                        pid = int(parts[2]); slug = parts[3]; pos = int(parts[4]); page = max(1, int(parts[5]))
-                    except (ValueError, IndexError):
-                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-                    else:
-                        self._handle_catmgr_reorder_pos(chat_id, db, pid, slug, pos, page, user["id"], message.get("message_id"))
-                else:
-                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif (data.startswith("admin:catmgr_reorder:") or data.startswith("admin:catmgr_reorder_sel:") or data.startswith("admin:catmgr_reorder_move:") or data.startswith("admin:catmgr_reorder_pos:")) and self._is_admin(user["id"]):
+                self._render_admin_reorder_list(chat_id, db, 1, message.get("message_id"))
             elif data.startswith("admin:catmgr_sync:") and self._is_admin(user["id"]):
                 # format: admin:catmgr_sync:<slug>
                 slug = data[len("admin:catmgr_sync:"):]
@@ -2150,7 +2164,7 @@ class TelegramBot:
             f"{stats}"
         )
         buttons = [
-            [('\U0001f4b0 Change Price', f'admin:catmgr_price:{slug}:1'), ('\U0001f522 Reorder Products', f'admin:catmgr_reorder:{slug}:1')],
+            [('\U0001f4b0 Change Price', f'admin:catmgr_price:{slug}:1')],
             [('\U0001f648 Hide Product', f'admin:catmgr_hide_list:{slug}:1'), ('\U0001f441 Show Product', f'admin:catmgr_show_list:{slug}:1')],
             [('\U0001f4cb Manage Products', f'admin:catmgr:{slug}:1')],
             [('\U0001f504 Sync This Catalog', f'admin:catmgr_sync:{slug}')],
@@ -2464,146 +2478,6 @@ class TelegramBot:
         )
 
     # ---------------------------------------------------------------------------
-    # Phase 5C: provider-scoped Reorder Products
-    # ---------------------------------------------------------------------------
-
-    def _render_catmgr_reorder_list(
-        self, chat_id: int, db, slug: str, page: int = 1, message_id: int | None = None
-    ) -> None:
-        """List visible products for a provider in display order for reordering."""
-        prov = db.scalar(select(Provider).where(Provider.slug == slug, Provider.is_active.is_(True)))
-        if prov is None:
-            self._render_catmgr_providers(chat_id, db, message_id)
-            return
-
-        products = list(db.scalars(
-            select(Product)
-            .where(Product.is_active.is_(True), Product.store_visible.is_(True),
-                   Product.provider_id == prov.id)
-            .order_by(Product.display_order.asc(), Product.id.asc())
-        ))
-        back_btn = [('\u25c0\ufe0f Back', f'admin:catmgr_menu:{slug}')]
-        if not products:
-            self._send_or_edit(chat_id, message_id,
-                               f"\U0001f522 No Visible Products\n\nNo visible {prov.name} products to reorder.",
-                               keyboard([back_btn]))
-            return
-
-        total_pages = max(1, math.ceil(len(products) / ADMIN_PAGE_SIZE))
-        page = max(1, min(page, total_pages))
-        start_idx = (page - 1) * ADMIN_PAGE_SIZE
-        page_items = products[start_idx: start_idx + ADMIN_PAGE_SIZE]
-        rows: list[list[Any]] = []
-        for idx, prod in enumerate(page_items, start=start_idx + 1):
-            emoji_id = get_product_custom_emoji_id(prod.name)
-            rows.append([(f"{idx}. {prod.name}",
-                           f"admin:catmgr_reorder_sel:{prod.id}:{slug}:{page}", emoji_id)])
-        rows.extend(self._build_pagination_rows(
-            page, total_pages, f"admin:catmgr_reorder:{slug}", f"admin:catmgr_menu:{slug}"))
-        self._send_or_edit(chat_id, message_id,
-                           f"\U0001f522 {prov.name} \u2014 Product Display Order\n"
-                           "\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n"
-                           "Select a product to change its position:",
-                           keyboard(rows))
-
-    def _render_catmgr_reorder_selected(
-        self, chat_id: int, db, product_id: int, slug: str, page: int = 1,
-        message_id: int | None = None
-    ) -> None:
-        """Show move-up/down and position-jump buttons for a product, provider-scoped."""
-        product, prov = self._catmgr_resolve(db, product_id, slug)
-        if product is None or not product.store_visible:
-            self._send_or_edit(chat_id, message_id,
-                               "\u26a0\ufe0f Product state has changed.\n\nPlease reopen the list and try again.",
-                               keyboard([[('\u25c0\ufe0f Back', f'admin:catmgr_reorder:{slug}:{page}'),
-                                          ('\u25c0\ufe0f Provider Menu', f'admin:catmgr_menu:{slug}')]]))
-            return
-
-        products = list(db.scalars(
-            select(Product)
-            .where(Product.is_active.is_(True), Product.store_visible.is_(True),
-                   Product.provider_id == prov.id)
-            .order_by(Product.display_order.asc(), Product.id.asc())
-        ))
-        total_items = len(products)
-        current_pos = next((i for i, p in enumerate(products, 1) if p.id == product_id), None)
-        if current_pos is None:
-            self._send_or_edit(chat_id, message_id,
-                               "\u26a0\ufe0f Product is not in the visible products list.",
-                               keyboard([[('\u25c0\ufe0f Back', f'admin:catmgr_reorder:{slug}:{page}')]]))
-            return
-
-        rows: list[list[Any]] = []
-        move_row = []
-        if current_pos > 1:
-            move_row.append(('\u2b06\ufe0f Move Up', f'admin:catmgr_reorder_move:{product_id}:{slug}:up:{page}'))
-        if current_pos < total_items:
-            move_row.append(('\u2b07\ufe0f Move Down', f'admin:catmgr_reorder_move:{product_id}:{slug}:down:{page}'))
-        if move_row:
-            rows.append(move_row)
-
-        pos_row: list[tuple[str, str]] = []
-        for pos in range(1, total_items + 1):
-            pos_row.append((f"[{pos}]" if pos == current_pos else f"Pos {pos}",
-                             "noop" if pos == current_pos else f"admin:catmgr_reorder_pos:{product_id}:{slug}:{pos}:{page}"))
-            if len(pos_row) == 5:
-                rows.append(pos_row)
-                pos_row = []
-        if pos_row:
-            rows.append(pos_row)
-
-        rows.append([('\u25c0\ufe0f Back to List', f'admin:catmgr_reorder:{slug}:{page}'),
-                      ('\u25c0\ufe0f Provider Menu', f'admin:catmgr_menu:{slug}')])
-        self._send_or_edit(
-            chat_id, message_id,
-            f"\U0001f522 Reorder Product\n"
-            f"\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n"
-            f"Product:  {product.name}\n"
-            f"Position: {current_pos} of {total_items}\n"
-            f"\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n\n"
-            "Choose a quick action or select target position:",
-            keyboard(rows)
-        )
-
-    def _handle_catmgr_reorder_move(
-        self, chat_id: int, db, product_id: int, slug: str, direction: str, page: int,
-        admin_user_id: int, message_id: int | None = None
-    ) -> None:
-        """Move a product up or down within its provider scope using the existing service."""
-        product, prov = self._catmgr_resolve(db, product_id, slug)
-        if product is None or prov is None:
-            self._render_catmgr_reorder_list(chat_id, db, slug, page, message_id)
-            return
-        products = list(db.scalars(
-            select(Product)
-            .where(Product.is_active.is_(True), Product.store_visible.is_(True),
-                   Product.provider_id == prov.id)
-            .order_by(Product.display_order.asc(), Product.id.asc())
-        ))
-        current_pos = next((i for i, p in enumerate(products, 1) if p.id == product_id), None)
-        if current_pos is not None:
-            new_pos = current_pos - 1 if direction == "up" else current_pos + 1
-            if 1 <= new_pos <= len(products):
-                catalog = CatalogService(db, settings=self.settings)
-                catalog.reorder_product(product_id, new_pos, admin_telegram_id=admin_user_id, provider_id=prov.id)
-        self._render_catmgr_reorder_selected(chat_id, db, product_id, slug, page, message_id)
-
-    def _handle_catmgr_reorder_pos(
-        self, chat_id: int, db, product_id: int, slug: str, new_position: int, page: int,
-        admin_user_id: int, message_id: int | None = None
-    ) -> None:
-        """Jump a product to an absolute position within its provider scope."""
-        product, prov = self._catmgr_resolve(db, product_id, slug)
-        if product is None or prov is None:
-            self._render_catmgr_reorder_list(chat_id, db, slug, page, message_id)
-            return
-        catalog = CatalogService(db, settings=self.settings)
-        try:
-            catalog.reorder_product(product_id, new_position, admin_telegram_id=admin_user_id, provider_id=prov.id)
-        except ValueError as exc:
-            logger.warning("catmgr_reorder_pos_failed: %s", exc)
-        self._render_catmgr_reorder_selected(chat_id, db, product_id, slug, page, message_id)
-
     # ---------------------------------------------------------------------------
     # Phase 5C: provider-scoped Sync This Catalog
     # ---------------------------------------------------------------------------

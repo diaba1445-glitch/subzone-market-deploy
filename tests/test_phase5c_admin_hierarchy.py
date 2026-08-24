@@ -363,7 +363,7 @@ class TestCatmgrProviderList:
 
 class TestCatmgrProviderMenu:
     def test_provider_menu_shows_hub(self, bot_setup):
-        """admin:catmgr_menu:<slug> must show provider name and all action buttons."""
+        """admin:catmgr_menu:<slug> must show provider name and provider-scoped action buttons."""
         _, client, bot, db = bot_setup
         prov = _make_provider(db, "insightx", "InsightX", 1)
         _make_product(db, prov, visible=True, available=True)
@@ -371,13 +371,14 @@ class TestCatmgrProviderMenu:
         _callback(bot, ADMIN, "admin:catmgr_menu:insightx")
         content = _msg_content(client)
         assert "InsightX" in content
-        # Must have all the main action buttons
+        # Must have all the provider-scoped action buttons
         assert "Change Price" in content
-        assert "Reorder" in content
         assert "Hide Product" in content
         assert "Show Product" in content
         assert "Sync" in content
         assert "Manage Products" in content
+        # Reorder is at the catalog manager level, not inside provider menu
+        assert "Reorder" not in content
 
     def test_provider_menu_back_to_catalogs(self, bot_setup):
         """Provider menu must have a back button to the catalog list."""
@@ -680,12 +681,12 @@ class TestCatmgrPriceList:
 
 
 # ---------------------------------------------------------------------------
-# 9. Provider-scoped Reorder
+# 9. Global Store Reorder (Mixed catalog across all providers)
 # ---------------------------------------------------------------------------
 
-class TestCatmgrReorderList:
-    def test_reorder_list_shows_only_provider_visible_products(self, bot_setup):
-        """Reorder list must show only visible products of the correct provider."""
+class TestGlobalStoreReorderList:
+    def test_global_reorder_list_shows_mixed_products_from_all_providers(self, bot_setup):
+        """Global reorder list must show visible products from all providers."""
         _, client, bot, db = bot_setup
         ix = _make_provider(db, "insightx", "InsightX", 1)
         rs = _make_provider(db, "reseller", "Reseller API", 2)
@@ -693,28 +694,25 @@ class TestCatmgrReorderList:
         _make_product(db, ix, name="IX Hid", visible=False)
         _make_product(db, rs, name="RS Vis", visible=True)
         db.commit()
-        _callback(bot, ADMIN, "admin:catmgr_reorder:insightx:1")
+        _callback(bot, ADMIN, "admin:reorder:1")
         content = _msg_content(client)
         assert "IX Vis" in content
+        assert "RS Vis" in content
         assert "IX Hid" not in content
-        assert "RS Vis" not in content
 
-    def test_reorder_move_isolates_provider(self, bot_setup):
-        """Moving an RS product via InsightX slug must be rejected (ownership check)."""
+    def test_legacy_catmgr_reorder_redirects_to_global_reorder(self, bot_setup):
+        """Legacy provider-scoped reorder callback redirects to global reorder."""
         _, client, bot, db = bot_setup
         ix = _make_provider(db, "insightx", "InsightX", 1)
-        rs = _make_provider(db, "reseller", "Reseller API", 2)
-        ix_prod = _make_product(db, ix, name="IX Prod", visible=True)
-        rs_prod = _make_product(db, rs, name="RS Prod", visible=True)
+        _make_product(db, ix, name="IX Prod", visible=True)
         db.commit()
-        orig_order = rs_prod.display_order
-        _callback(bot, ADMIN, f"admin:catmgr_reorder_move:{rs_prod.id}:insightx:up:1")
-        db.refresh(rs_prod)
-        # display_order of RS product must not change
-        assert rs_prod.display_order == orig_order
+        _callback(bot, ADMIN, "admin:catmgr_reorder:insightx:1")
+        content = _msg_content(client)
+        assert "IX Prod" in content
+        assert "Display Order" in content or "Store Catalog" in content
 
-    def test_reorder_pos_multi_provider_can_select_any_position_in_provider_scope(self, bot_setup):
-        """In a multi-provider setup, admin can move any product to any position (e.g. 10 of 11) within that provider."""
+    def test_global_reorder_pos_moves_product_across_all_providers(self, bot_setup):
+        """In a multi-provider setup, admin can move any product to any position (e.g. 1 of 14) globally."""
         _, client, bot, db = bot_setup
         ix = _make_provider(db, "insightx", "InsightX", 1)
         rs = _make_provider(db, "reseller", "Reseller API", 2)
@@ -730,31 +728,23 @@ class TestCatmgrReorderList:
             p.display_order = 40 + (i * 10)
         db.commit()
 
-        # Product 3 of Reseller (currently at pos 3, display_order 60)
-        p3 = rs_prods[2]
-        assert p3.name == "RS Prod 3"
+        # Product 11 of Reseller (currently at pos 14 globally, display_order 140)
+        p11 = rs_prods[10]
+        assert p11.name == "RS Prod 11"
 
-        # Reorder p3 to position 10 of 11 in Reseller
-        _callback(bot, ADMIN, f"admin:catmgr_reorder_pos:{p3.id}:reseller:10:1")
+        # Reorder p11 to position 1 of 14 globally
+        _callback(bot, ADMIN, f"admin:reorder_pos:{p11.id}:1:1")
 
-        # Refresh and verify reseller product order
-        reseller_visible = list(db.scalars(
+        # Refresh and verify global store product order
+        all_visible = list(db.scalars(
             select(Product)
-            .where(Product.provider_id == rs.id, Product.store_visible.is_(True))
+            .where(Product.store_visible.is_(True), Product.is_active.is_(True))
             .order_by(Product.display_order.asc(), Product.id.asc())
         ))
-        reseller_names = [p.name for p in reseller_visible]
-        assert reseller_names[9] == "RS Prod 3"  # 10th item (index 9)
-        assert len(reseller_visible) == 11
-
-        # Verify InsightX products were untouched
-        ix_visible = list(db.scalars(
-            select(Product)
-            .where(Product.provider_id == ix.id, Product.store_visible.is_(True))
-            .order_by(Product.display_order.asc(), Product.id.asc())
-        ))
-        assert [p.name for p in ix_visible] == ["IX Prod 1", "IX Prod 2", "IX Prod 3"]
-        assert [p.display_order for p in ix_visible] == [10, 20, 30]
+        all_names = [p.name for p in all_visible]
+        assert all_names[0] == "RS Prod 11"  # 1st item now
+        assert len(all_visible) == 14
+        assert [p.display_order for p in all_visible] == [(i + 1) * 10 for i in range(14)]
 
 
 # ---------------------------------------------------------------------------

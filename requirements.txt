@@ -1,10 +1,12 @@
 alembic>=1.19,<2
 fastapi>=0.141,<1
 httpx>=0.28,<1
+openpyxl>=3.1.5,<4
 pydantic>=2.13,<3
 pydantic-settings>=2.15,<3
 psycopg2-binary>=2.9,<3
 python-dotenv>=1.2,<2
 SQLAlchemy>=2.0,<3
 uvicorn[standard]>=0.35,<1
+
 

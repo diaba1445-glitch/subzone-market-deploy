@@ -58,6 +58,7 @@ class MockTelegramClient:
         self.sent_messages: list[dict] = []
         self.edited_messages: list[dict] = []
         self.answered_callbacks: list[dict] = []
+        self.sent_documents: list[dict] = []
 
     def send_message(self, telegram_user_id: int, text: str, reply_markup: dict | None = None) -> dict:
         msg = {
@@ -68,6 +69,25 @@ class MockTelegramClient:
         }
         self.sent_messages.append(msg)
         return msg
+
+    def send_document(
+        self,
+        telegram_user_id: int,
+        document: Any,
+        filename: str = "report.xlsx",
+        caption: str | None = None,
+        reply_markup: dict | None = None,
+    ) -> dict:
+        doc = {
+            "message_id": len(self.sent_documents) + 100,
+            "chat_id": telegram_user_id,
+            "document": document,
+            "filename": filename,
+            "caption": caption,
+            "reply_markup": reply_markup,
+        }
+        self.sent_documents.append(doc)
+        return doc
 
     def edit_message_text(self, chat_id: int, message_id: int, text: str, reply_markup: dict | None = None) -> dict:
         msg = {
