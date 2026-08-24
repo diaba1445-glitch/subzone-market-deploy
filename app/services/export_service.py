@@ -2,7 +2,7 @@
 
 Excel export service for Subzone Telegram Store Bot.
 Generates multi-sheet .xlsx workbooks containing sales summaries, orders history,
-product metrics, and performance rankings for store administrators.
+product metrics, and performance rankings with accurate provider cost and profit accounting.
 """
 
 from __future__ import annotations
@@ -16,11 +16,11 @@ from typing import Any
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from ..config import Settings
-from ..models import Order, Payment, Product, Provider, User
+from ..models import Order, Product, Provider, User
 from ..pricing import money
 from ..state_machine import OrderStatus
 from ..telegram_icons import normalize_platform_name
@@ -33,7 +33,7 @@ class ExportFilterError(ValueError):
     pass
 
 
-def resolve_platform_name(product: Product) -> str:
+def resolve_platform_name(product: Product | None) -> str:
     """Resolve a clean, human-readable platform name for a product.
 
     Uses canonical platform resolution from telegram_icons, falling back to
@@ -46,6 +46,15 @@ def resolve_platform_name(product: Product) -> str:
         return canonical.replace("_", " ").title()
     if product.category and product.category.name:
         return product.category.name
+    if product.provider and product.provider.name:
+        return product.provider.name
+    return "N/A"
+
+
+def resolve_provider_name(product: Product | None) -> str:
+    """Resolve a clean, human-readable supplier/provider name for a product."""
+    if not product:
+        return "N/A"
     if product.provider and product.provider.name:
         return product.provider.name
     return "N/A"
@@ -154,7 +163,11 @@ class ExcelExportService:
             - period_label: readable period description
             - total_orders: total order count
             - completed_orders: count of completed orders
-            - gross_revenue: total revenue Decimal
+            - gross_revenue: total sales revenue Decimal
+            - total_provider_cost_usd: total provider cost USD Decimal
+            - total_provider_cost_egp: total provider cost EGP Decimal
+            - gross_profit: total gross profit Decimal
+            - profit_margin: profit margin float
             - currency: primary currency string
         """
         start_dt, end_dt, period_label, filename = parse_date_filter(args or [])
@@ -195,11 +208,21 @@ class ExcelExportService:
         cancelled_orders_count = 0
         total_units_sold = 0
         gross_revenue = Decimal("0.00")
+        total_provider_cost_usd = Decimal("0.00")
+        total_provider_cost_egp = Decimal("0.00")
         unique_customer_ids: set[int] = set()
+        distinct_exchange_rates: set[Decimal] = set()
 
-        # Product sales accumulator: product_id -> {"units": int, "revenue": Decimal}
+        # Product sales accumulator: product_id -> dict of metrics
         product_sales: dict[int, dict[str, Any]] = {
-            p.id: {"units": 0, "revenue": Decimal("0.00")} for p in products
+            p.id: {
+                "units": 0,
+                "revenue": Decimal("0.00"),
+                "cost_usd": Decimal("0.00"),
+                "cost_egp": Decimal("0.00"),
+                "profit": Decimal("0.00"),
+            }
+            for p in products
         }
 
         # Terminal and in-progress status classifications
@@ -214,21 +237,53 @@ class ExcelExportService:
             if ord_item.user_id:
                 unique_customer_ids.add(ord_item.user_id)
 
+            qty = ord_item.quantity or 1
+            rev_amount = ord_item.customer_amount or Decimal("0.00")
+
+            # Provider Cost EGP snapshot
+            if ord_item.supplier_cost_egp is not None:
+                cost_egp = money(ord_item.supplier_cost_egp)
+            elif ord_item.supplier_cost is not None:
+                cost_egp = money(ord_item.supplier_cost)
+            else:
+                cost_egp = Decimal("0.00")
+
+            # Provider Cost USD & Rate snapshot
+            cost_usd_unit = ord_item.supplier_cost_usdt
+            rate = ord_item.exchange_rate_snapshot
+
+            if cost_usd_unit is not None:
+                cost_usd_total = money(cost_usd_unit * qty)
+            elif rate is not None and rate > Decimal("0") and cost_egp > Decimal("0"):
+                cost_usd_total = money(cost_egp / rate)
+            else:
+                cost_usd_total = None
+
             if ord_item.status == completed_status:
                 completed_orders_count += 1
-                units = ord_item.quantity or 0
-                amount = ord_item.customer_amount or Decimal("0.00")
-                total_units_sold += units
-                gross_revenue += amount
+                total_units_sold += qty
+                gross_revenue += rev_amount
+                total_provider_cost_egp += cost_egp
+                if cost_usd_total is not None:
+                    total_provider_cost_usd += cost_usd_total
+                if rate is not None and rate > Decimal("0"):
+                    distinct_exchange_rates.add(rate)
+
+                profit_order = money(rev_amount - cost_egp)
 
                 if ord_item.product_id in product_sales:
-                    product_sales[ord_item.product_id]["units"] += units
-                    product_sales[ord_item.product_id]["revenue"] += amount
+                    product_sales[ord_item.product_id]["units"] += qty
+                    product_sales[ord_item.product_id]["revenue"] += rev_amount
+                    product_sales[ord_item.product_id]["cost_egp"] += cost_egp
+                    product_sales[ord_item.product_id]["cost_usd"] += (cost_usd_total or Decimal("0.00"))
+                    product_sales[ord_item.product_id]["profit"] += profit_order
                 else:
-                    # In case product was deleted or unlisted
                     product_sales[ord_item.product_id] = {
-                        "units": units,
-                        "revenue": amount,
+                        "units": qty,
+                        "revenue": rev_amount,
+                        "cost_egp": cost_egp,
+                        "cost_usd": (cost_usd_total or Decimal("0.00")),
+                        "profit": profit_order,
                     }
             elif ord_item.status in cancelled_statuses:
                 cancelled_orders_count += 1
@@ -236,6 +291,11 @@ class ExcelExportService:
                 pending_orders_count += 1
 
         gross_revenue = money(gross_revenue)
+        total_provider_cost_usd = money(total_provider_cost_usd)
+        total_provider_cost_egp = money(total_provider_cost_egp)
+        gross_profit = money(gross_revenue - total_provider_cost_egp)
+        profit_margin = float(gross_profit / gross_revenue) if gross_revenue > Decimal("0") else 0.0
+
         avg_order_value = (
             money(gross_revenue / Decimal(completed_orders_count))
             if completed_orders_count > 0
@@ -244,15 +304,31 @@ class ExcelExportService:
         unique_customers_count = len(unique_customer_ids)
         currency = self.settings.default_currency or "EGP"
 
+        # Resolve exchange rate display label for Summary
+        if len(distinct_exchange_rates) == 1:
+            exchange_rate_display = f"{next(iter(distinct_exchange_rates))} {currency}/USD"
+        elif len(distinct_exchange_rates) > 1:
+            exchange_rate_display = "Historical transaction rates (varied)"
+        else:
+            if self.settings.insightx_usdt_to_customer_rate > 0:
+                exchange_rate_display = f"{self.settings.insightx_usdt_to_customer_rate} {currency}/USD (Configured rate)"
+            else:
+                exchange_rate_display = "N/A"
+
         # 4. Build Workbook using openpyxl
         wb = self._create_workbook(
             period_label=period_label,
+            exchange_rate_display=exchange_rate_display,
             total_orders=total_orders_count,
             completed_orders=completed_orders_count,
             pending_orders=pending_orders_count,
             cancelled_orders=cancelled_orders_count,
             total_units_sold=total_units_sold,
             gross_revenue=gross_revenue,
+            total_provider_cost_usd=total_provider_cost_usd,
+            total_provider_cost_egp=total_provider_cost_egp,
+            gross_profit=gross_profit,
+            profit_margin=profit_margin,
             avg_order_value=avg_order_value,
             unique_customers_count=unique_customers_count,
             orders=orders,
@@ -272,6 +348,10 @@ class ExcelExportService:
             "total_orders": total_orders_count,
             "completed_orders": completed_orders_count,
             "gross_revenue": gross_revenue,
+            "total_provider_cost_usd": total_provider_cost_usd,
+            "total_provider_cost_egp": total_provider_cost_egp,
+            "gross_profit": gross_profit,
+            "profit_margin": profit_margin,
             "currency": currency,
         }
 
@@ -279,12 +359,17 @@ class ExcelExportService:
         self,
         *,
         period_label: str,
+        exchange_rate_display: str,
         total_orders: int,
         completed_orders: int,
         pending_orders: int,
         cancelled_orders: int,
         total_units_sold: int,
         gross_revenue: Decimal,
+        total_provider_cost_usd: Decimal,
+        total_provider_cost_egp: Decimal,
+        gross_profit: Decimal,
+        profit_margin: float,
         avg_order_value: Decimal,
         unique_customers_count: int,
         orders: list[Order],
@@ -297,8 +382,6 @@ class ExcelExportService:
         # Styles
         header_fill = PatternFill(start_color="1F4E79", end_color="1F4E79", fill_type="solid")
         header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-        sub_header_fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
-        sub_header_font = Font(name="Calibri", size=11, bold=True, color="1F4E79")
         bold_font = Font(name="Calibri", size=11, bold=True)
         regular_font = Font(name="Calibri", size=11)
         title_font = Font(name="Calibri", size=14, bold=True, color="1F4E79")
@@ -321,12 +404,17 @@ class ExcelExportService:
         summary_data = [
             ("Report Period", period_label, "@"),
             ("Generated At", generated_at_str, "@"),
+            ("Exchange Rate (USD → EGP)", exchange_rate_display, "@"),
             ("Total Orders", total_orders, "#,##0"),
             ("Completed Orders", completed_orders, "#,##0"),
             ("Pending Orders", pending_orders, "#,##0"),
             ("Cancelled / Failed Orders", cancelled_orders, "#,##0"),
             ("Total Units Sold", total_units_sold, "#,##0"),
-            ("Gross Revenue", float(gross_revenue), f"#,##0.00 \"{currency}\""),
+            ("Total Sales Revenue (EGP)", float(gross_revenue), f"#,##0.00 \"{currency}\""),
+            ("Total Provider Cost (USD)", float(total_provider_cost_usd), "#,##0.00 \"USD\""),
+            ("Total Provider Cost (EGP)", float(total_provider_cost_egp), f"#,##0.00 \"{currency}\""),
+            ("Gross Profit (EGP)", float(gross_profit), f"#,##0.00 \"{currency}\""),
+            ("Profit Margin", profit_margin, "0.0%"),
             ("Average Order Value (AOV)", float(avg_order_value), f"#,##0.00 \"{currency}\""),
             ("Unique Customers", unique_customers_count, "#,##0"),
         ]
@@ -345,8 +433,8 @@ class ExcelExportService:
             c2.number_format = num_fmt
             c2.border = cell_border
 
-        ws_sum.column_dimensions["A"].width = 30
-        ws_sum.column_dimensions["B"].width = 35
+        ws_sum.column_dimensions["A"].width = 32
+        ws_sum.column_dimensions["B"].width = 38
 
         # -------------------------------------------------------------
         # Sheet 2 — Orders
@@ -360,9 +448,15 @@ class ExcelExportService:
             "Customer Name / Username",
             "Product",
             "Platform",
+            "Provider",
             "Quantity",
             "Unit Price",
-            "Total Price",
+            "Sales Revenue (EGP)",
+            "Provider Cost (USD)",
+            "Exchange Rate",
+            "Provider Cost (EGP)",
+            "Gross Profit (EGP)",
+            "Profit Margin",
             "Currency",
             "Payment Status",
             "Order Status",
@@ -378,7 +472,6 @@ class ExcelExportService:
             cell.alignment = Alignment(horizontal="center", vertical="center")
 
         for ord_item in orders:
-            # Customer presentation
             user = ord_item.user
             customer_id = user.telegram_user_id if user else (ord_item.user_id or "N/A")
             customer_name_parts = []
@@ -392,7 +485,8 @@ class ExcelExportService:
             customer_display = " ".join(customer_name_parts) if customer_name_parts else f"ID: {customer_id}"
 
             prod_name = ord_item.product.name if ord_item.product else "N/A"
-            platform_name = resolve_platform_name(ord_item.product) if ord_item.product else "N/A"
+            platform_name = resolve_platform_name(ord_item.product)
+            provider_name = resolve_provider_name(ord_item.product)
             payment_status = ord_item.payment.status if ord_item.payment else "N/A"
 
             created_at_fmt = ord_item.created_at.strftime("%Y-%m-%d %H:%M:%S") if ord_item.created_at else ""
@@ -402,15 +496,49 @@ class ExcelExportService:
             elif ord_item.payment_confirmed_at:
                 completed_at_fmt = ord_item.payment_confirmed_at.strftime("%Y-%m-%d %H:%M:%S")
 
+            qty = ord_item.quantity or 1
+            unit_price = float(ord_item.customer_price) if ord_item.customer_price is not None else 0.0
+            sales_rev = float(ord_item.customer_amount) if ord_item.customer_amount is not None else 0.0
+
+            # Cost calculations
+            cost_egp_val = ord_item.supplier_cost_egp if ord_item.supplier_cost_egp is not None else ord_item.supplier_cost
+            cost_egp = float(cost_egp_val) if cost_egp_val is not None else 0.0
+
+            cost_usd_unit = ord_item.supplier_cost_usdt
+            rate_val = ord_item.exchange_rate_snapshot
+
+            if cost_usd_unit is not None:
+                cost_usd = float(cost_usd_unit * qty)
+            elif rate_val is not None and rate_val > Decimal("0") and cost_egp > 0:
+                cost_usd = float(Decimal(str(cost_egp)) / rate_val)
+            else:
+                cost_usd = "N/A"
+
+            rate_display = float(rate_val) if rate_val is not None else "N/A"
+
+            # Gross profit & margin (completed sales only)
+            if ord_item.status == OrderStatus.FULFILLED.value:
+                profit_val = float(Decimal(str(sales_rev)) - Decimal(str(cost_egp)))
+                margin_val = (profit_val / sales_rev) if sales_rev > 0 else 0.0
+            else:
+                profit_val = 0.0
+                margin_val = 0.0
+
             row_values = [
                 ord_item.internal_order_id or f"ORD-{ord_item.id}",
                 customer_id,
                 customer_display,
                 prod_name,
                 platform_name,
-                ord_item.quantity,
-                float(ord_item.customer_price) if ord_item.customer_price is not None else 0.0,
-                float(ord_item.customer_amount) if ord_item.customer_amount is not None else 0.0,
+                provider_name,
+                qty,
+                unit_price,
+                sales_rev,
+                cost_usd,
+                rate_display,
+                cost_egp,
+                profit_val,
+                margin_val,
                 ord_item.currency or currency,
                 payment_status,
                 ord_item.status,
@@ -419,11 +547,18 @@ class ExcelExportService:
             ]
             ws_orders.append(row_values)
 
-            # Apply row formatting
             curr_row = ws_orders.max_row
-            ws_orders.cell(row=curr_row, column=6).number_format = "#,##0"
-            ws_orders.cell(row=curr_row, column=7).number_format = "#,##0.00"
-            ws_orders.cell(row=curr_row, column=8).number_format = "#,##0.00"
+            ws_orders.cell(row=curr_row, column=7).number_format = "#,##0"        # Quantity
+            ws_orders.cell(row=curr_row, column=8).number_format = "#,##0.00"     # Unit Price
+            ws_orders.cell(row=curr_row, column=9).number_format = "#,##0.00"     # Sales Revenue
+            if isinstance(cost_usd, (int, float)):
+                ws_orders.cell(row=curr_row, column=10).number_format = "#,##0.00" # Provider Cost USD
+            if isinstance(rate_display, (int, float)):
+                ws_orders.cell(row=curr_row, column=11).number_format = "#,##0.00" # Exchange Rate
+            ws_orders.cell(row=curr_row, column=12).number_format = "#,##0.00"    # Provider Cost EGP
+            ws_orders.cell(row=curr_row, column=13).number_format = "#,##0.00"    # Gross Profit EGP
+            ws_orders.cell(row=curr_row, column=14).number_format = "0.0%"        # Profit Margin
+
             for c_idx in range(1, len(row_values) + 1):
                 c = ws_orders.cell(row=curr_row, column=c_idx)
                 c.font = regular_font
@@ -445,10 +580,17 @@ class ExcelExportService:
             "Product ID",
             "Product Name",
             "Platform",
+            "Provider",
             "Price",
             "Currency",
+            "Provider Cost (USD)",
+            "Provider Cost (EGP)",
             "Units Sold",
-            "Revenue",
+            "Total Revenue",
+            "Total Provider Cost (USD)",
+            "Total Provider Cost (EGP)",
+            "Gross Profit",
+            "Profit Margin",
             "Visibility / Status",
             "Created At",
         ]
@@ -461,8 +603,25 @@ class ExcelExportService:
             cell.alignment = Alignment(horizontal="center", vertical="center")
 
         for prod in products:
-            stats = product_sales.get(prod.id, {"units": 0, "revenue": Decimal("0.00")})
+            stats = product_sales.get(prod.id, {
+                "units": 0,
+                "revenue": Decimal("0.00"),
+                "cost_usd": Decimal("0.00"),
+                "cost_egp": Decimal("0.00"),
+                "profit": Decimal("0.00"),
+            })
             platform_name = resolve_platform_name(prod)
+            provider_name = resolve_provider_name(prod)
+
+            # Product current unit provider cost in USD & EGP
+            meta = prod.product_metadata or {}
+            unit_cost_usd_raw = meta.get("supplier_source_cost_usdt") or meta.get("supplier_source_cost")
+            unit_cost_usd = float(Decimal(str(unit_cost_usd_raw))) if unit_cost_usd_raw is not None else 0.0
+            unit_cost_egp = float(prod.supplier_cost) if prod.supplier_cost is not None else 0.0
+
+            rev = stats["revenue"]
+            profit = stats["profit"]
+            margin = float(profit / rev) if rev > Decimal("0") else 0.0
 
             status_tags = []
             if not prod.is_active:
@@ -482,19 +641,33 @@ class ExcelExportService:
                 prod.id,
                 prod.name,
                 platform_name,
+                provider_name,
                 float(prod.customer_price) if prod.customer_price is not None else 0.0,
                 prod.currency or currency,
+                unit_cost_usd,
+                unit_cost_egp,
                 stats["units"],
-                float(stats["revenue"]),
+                float(rev),
+                float(stats["cost_usd"]),
+                float(stats["cost_egp"]),
+                float(profit),
+                margin,
                 visibility_status,
                 created_at_fmt,
             ]
             ws_products.append(row_values)
 
             curr_row = ws_products.max_row
-            ws_products.cell(row=curr_row, column=4).number_format = "#,##0.00"
-            ws_products.cell(row=curr_row, column=6).number_format = "#,##0"
-            ws_products.cell(row=curr_row, column=7).number_format = "#,##0.00"
+            ws_products.cell(row=curr_row, column=5).number_format = "#,##0.00"   # Price
+            ws_products.cell(row=curr_row, column=7).number_format = "#,##0.00"   # Provider Cost USD
+            ws_products.cell(row=curr_row, column=8).number_format = "#,##0.00"   # Provider Cost EGP
+            ws_products.cell(row=curr_row, column=9).number_format = "#,##0"      # Units Sold
+            ws_products.cell(row=curr_row, column=10).number_format = "#,##0.00"  # Total Revenue
+            ws_products.cell(row=curr_row, column=11).number_format = "#,##0.00"  # Total Provider Cost USD
+            ws_products.cell(row=curr_row, column=12).number_format = "#,##0.00"  # Total Provider Cost EGP
+            ws_products.cell(row=curr_row, column=13).number_format = "#,##0.00"  # Gross Profit
+            ws_products.cell(row=curr_row, column=14).number_format = "0.0%"      # Profit Margin
+
             for c_idx in range(1, len(row_values) + 1):
                 c = ws_products.cell(row=curr_row, column=c_idx)
                 c.font = regular_font
@@ -516,9 +689,15 @@ class ExcelExportService:
             "Rank",
             "Product",
             "Platform",
+            "Provider",
             "Units Sold",
             "Revenue",
+            "Provider Cost (USD)",
+            "Provider Cost (EGP)",
+            "Gross Profit",
+            "Profit Margin",
             "% of Total Revenue",
+            "% of Total Profit",
         ]
 
         ws_perf.append(perf_headers)
@@ -528,39 +707,65 @@ class ExcelExportService:
             cell.fill = header_fill
             cell.alignment = Alignment(horizontal="center", vertical="center")
 
-        # Sort products by revenue descending, then units sold descending
+        # Sort products by revenue descending, then units sold descending, then profit descending
         sorted_products = sorted(
             products,
             key=lambda p: (
                 product_sales.get(p.id, {}).get("revenue", Decimal("0.00")),
                 product_sales.get(p.id, {}).get("units", 0),
+                product_sales.get(p.id, {}).get("profit", Decimal("0.00")),
             ),
             reverse=True,
         )
 
         for rank, prod in enumerate(sorted_products, start=1):
-            stats = product_sales.get(prod.id, {"units": 0, "revenue": Decimal("0.00")})
+            stats = product_sales.get(prod.id, {
+                "units": 0,
+                "revenue": Decimal("0.00"),
+                "cost_usd": Decimal("0.00"),
+                "cost_egp": Decimal("0.00"),
+                "profit": Decimal("0.00"),
+            })
             rev = stats["revenue"]
             units = stats["units"]
-            platform_name = resolve_platform_name(prod)
+            cost_usd = stats["cost_usd"]
+            cost_egp = stats["cost_egp"]
+            profit = stats["profit"]
+            margin = float(profit / rev) if rev > Decimal("0") else 0.0
 
-            pct_of_total = float(rev / gross_revenue) if gross_revenue > 0 else 0.0
+            platform_name = resolve_platform_name(prod)
+            provider_name = resolve_provider_name(prod)
+
+            pct_of_total_rev = float(rev / gross_revenue) if gross_revenue > Decimal("0") else 0.0
+            pct_of_total_profit = float(profit / gross_profit) if gross_profit > Decimal("0") else 0.0
 
             row_values = [
                 rank,
                 prod.name,
                 platform_name,
+                provider_name,
                 units,
                 float(rev),
-                pct_of_total,
+                float(cost_usd),
+                float(cost_egp),
+                float(profit),
+                margin,
+                pct_of_total_rev,
+                pct_of_total_profit,
             ]
             ws_perf.append(row_values)
 
             curr_row = ws_perf.max_row
-            ws_perf.cell(row=curr_row, column=1).number_format = "#,##0"
-            ws_perf.cell(row=curr_row, column=4).number_format = "#,##0"
-            ws_perf.cell(row=curr_row, column=5).number_format = "#,##0.00"
-            ws_perf.cell(row=curr_row, column=6).number_format = "0.0%"
+            ws_perf.cell(row=curr_row, column=1).number_format = "#,##0"        # Rank
+            ws_perf.cell(row=curr_row, column=5).number_format = "#,##0"        # Units Sold
+            ws_perf.cell(row=curr_row, column=6).number_format = "#,##0.00"     # Revenue
+            ws_perf.cell(row=curr_row, column=7).number_format = "#,##0.00"     # Provider Cost USD
+            ws_perf.cell(row=curr_row, column=8).number_format = "#,##0.00"     # Provider Cost EGP
+            ws_perf.cell(row=curr_row, column=9).number_format = "#,##0.00"     # Gross Profit
+            ws_perf.cell(row=curr_row, column=10).number_format = "0.0%"        # Profit Margin
+            ws_perf.cell(row=curr_row, column=11).number_format = "0.0%"        # % of Total Revenue
+            ws_perf.cell(row=curr_row, column=12).number_format = "0.0%"        # % of Total Profit
+
             for c_idx in range(1, len(row_values) + 1):
                 c = ws_perf.cell(row=curr_row, column=c_idx)
                 c.font = regular_font
@@ -583,7 +788,6 @@ class ExcelExportService:
             for cell in col:
                 val = cell.value
                 if val is not None:
-                    # Treat multiline content by taking longest line
                     lines = str(val).split("\n")
                     line_len = max(len(line) for line in lines)
                     if line_len > max_len:

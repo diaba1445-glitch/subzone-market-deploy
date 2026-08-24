@@ -233,17 +233,34 @@ class OrderService:
             payment_fee = money(amount * effective.gateway_fee_percent / Decimal("100"))
             risk_reserve = money(effective.risk_reserve * session.quantity)
 
-            # Read USDT snapshot from product metadata if available
+            # Read USDT snapshot from product metadata or calculate from active rate
             meta = product.product_metadata or {}
             supplier_cost_usdt: Decimal | None = None
             exchange_rate_snapshot: Decimal | None = None
-            if meta.get("supplier_currency") == "USDT" and meta.get("supplier_source_cost"):
+
+            if meta.get("supplier_source_cost_usdt"):
                 try:
-                    supplier_cost_usdt = money(meta["supplier_source_cost"])
-                    if self.settings.insightx_usdt_to_customer_rate > 0:
-                        exchange_rate_snapshot = money(self.settings.insightx_usdt_to_customer_rate)
+                    supplier_cost_usdt = money(Decimal(str(meta["supplier_source_cost_usdt"])))
                 except (ValueError, TypeError):
                     pass
+            elif meta.get("supplier_source_cost"):
+                try:
+                    supplier_cost_usdt = money(Decimal(str(meta["supplier_source_cost"])))
+                except (ValueError, TypeError):
+                    pass
+
+            if product.provider and product.provider.slug == "reseller" and self.settings.reseller_api_unit_price_egp_rate > 0:
+                exchange_rate_snapshot = money(self.settings.reseller_api_unit_price_egp_rate)
+            elif self.settings.insightx_usdt_to_customer_rate > 0:
+                exchange_rate_snapshot = money(self.settings.insightx_usdt_to_customer_rate)
+            elif meta.get("exchange_rate_at_sync"):
+                try:
+                    exchange_rate_snapshot = money(Decimal(str(meta["exchange_rate_at_sync"])))
+                except (ValueError, TypeError):
+                    pass
+
+            if supplier_cost_usdt is None and exchange_rate_snapshot is not None and exchange_rate_snapshot > Decimal("0") and product.supplier_cost > Decimal("0"):
+                supplier_cost_usdt = money(product.supplier_cost / exchange_rate_snapshot)
 
             order = Order(
                 internal_order_id=f"SUBZ-{datetime.now(UTC):%Y%m%d}-{uuid.uuid4().hex[:8].upper()}",

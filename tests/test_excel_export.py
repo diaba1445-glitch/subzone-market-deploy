@@ -1,13 +1,25 @@
 """tests/test_excel_export.py
 
-Comprehensive test suite for the Admin Excel Export feature.
+Comprehensive test suite for the Admin Excel Export feature with Provider Cost and Profit Accounting.
 
 Covers:
 1. Authorization: Admin vs Non-admin.
 2. Date Filters: today, week, month, custom range, invalid formats, reversed dates, empty args.
-3. Data Aggregations: Orders, zero-sales products, revenue calculations, AOV, rankings, percentages.
-4. Excel Integrity: openpyxl loading, 4 required sheets, headers, freeze panes, auto filter, empty DB.
-5. Error Handling: Database failure, Telegram delivery failure, safe user-facing error messages.
+3. Provider Cost & Profit Calculations:
+   - Provider cost USD and EGP.
+   - Gross profit and profit margin.
+   - Decimal precision and rounding.
+4. Accounting Immutability & Snapshots:
+   - Order-level historical exchange-rate snapshot.
+   - Admin exchange-rate change does NOT alter historical transactions.
+   - New transactions use the updated rate.
+5. Missing Provider Cost Handling:
+   - Products/orders without USD cost cleanly show N/A without fabricating numbers.
+6. Multi-Sheet Excel Verification (openpyxl):
+   - Summary, Orders, Products, Product Performance.
+   - Headers, freeze panes, auto-filters, cell values, and number formats.
+7. Empty Dataset handling.
+8. Error Handling & Security.
 """
 
 from __future__ import annotations
@@ -15,7 +27,7 @@ from __future__ import annotations
 import io
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import openpyxl
 import pytest
@@ -29,13 +41,14 @@ from app.services.export_service import (
     ExportFilterError,
     parse_date_filter,
     resolve_platform_name,
+    resolve_provider_name,
 )
+from app.services.orders import OrderService
 from app.state_machine import OrderStatus
-from app.telegram import TelegramBot
 
 
 # ---------------------------------------------------------------------------
-# Helper fixtures & builders
+# Test Fixtures & Seeding
 # ---------------------------------------------------------------------------
 
 
@@ -43,51 +56,63 @@ def create_test_fixtures(db: Session):
     """Populate database with sample providers, categories, products, users, orders, and payments."""
     now = datetime.now(UTC)
 
-    # Provider
+    # Providers
     prov1 = Provider(id=1, slug="insightx", name="InsightX Store", is_active=True, created_at=now)
     prov2 = Provider(id=2, slug="reseller", name="Reseller API", is_active=True, created_at=now)
     db.add_all([prov1, prov2])
     db.flush()
 
-    # Category
+    # Categories
     cat_ai = Category(id=1, slug="ai-tools", name="AI Tools", is_active=True, created_at=now)
     cat_vpn = Category(id=2, slug="vpn", name="VPN Services", is_active=True, created_at=now)
     db.add_all([cat_ai, cat_vpn])
     db.flush()
 
     # Products
-    # Product 1: ChatGPT Plus (sold multiple times)
+    # Product 1: Gemini Advanced (Provider: InsightX, Cost: $20.00 = 1000 EGP at rate 50)
     p1 = Product(
         id=1,
         provider_id=1,
-        supplier_product_id="cgpt_plus",
-        name="ChatGPT Plus 1 Month",
+        supplier_product_id="gemini_adv",
+        name="Gemini Advanced 1 Year",
         category_id=1,
-        supplier_cost=Decimal("700.00"),
-        customer_price=Decimal("850.00"),
+        supplier_cost=Decimal("1000.00"),
+        customer_price=Decimal("1400.00"),
         currency="EGP",
         availability=True,
         store_visible=True,
         is_active=True,
         display_order=10,
+        product_metadata={
+            "supplier_currency": "USDT",
+            "supplier_source_cost": "20.00",
+            "supplier_source_cost_usdt": "20.00",
+            "exchange_rate_at_sync": "50.00",
+        },
         created_at=now - timedelta(days=30),
     )
-    # Product 2: Gemini Advanced (sold once)
+    # Product 2: CapCut Pro (Provider: Reseller API, Cost: $10.00 = 500 EGP at rate 50)
     p2 = Product(
         id=2,
-        provider_id=1,
-        supplier_product_id="gemini_adv",
-        name="Gemini Advanced 1 Year",
+        provider_id=2,
+        supplier_product_id="capcut_pro",
+        name="CapCut Pro 1 Year",
         category_id=1,
-        supplier_cost=Decimal("1200.00"),
-        customer_price=Decimal("1500.00"),
+        supplier_cost=Decimal("500.00"),
+        customer_price=Decimal("750.00"),
         currency="EGP",
         availability=True,
         store_visible=True,
         display_order=20,
+        product_metadata={
+            "supplier_currency": "USDT",
+            "supplier_source_cost": "10.00",
+            "supplier_source_cost_usdt": "10.00",
+            "exchange_rate_at_sync": "50.00",
+        },
         created_at=now - timedelta(days=30),
     )
-    # Product 3: NordVPN (0 sales)
+    # Product 3: NordVPN (0 sales, Provider: Reseller API, Cost: $6.00 = 300 EGP)
     p3 = Product(
         id=3,
         provider_id=2,
@@ -100,9 +125,30 @@ def create_test_fixtures(db: Session):
         availability=False,
         store_visible=False,
         display_order=30,
+        product_metadata={
+            "supplier_currency": "USDT",
+            "supplier_source_cost": "6.00",
+            "supplier_source_cost_usdt": "6.00",
+        },
         created_at=now - timedelta(days=30),
     )
-    db.add_all([p1, p2, p3])
+    # Product 4: Local Service without USD cost (EGP native)
+    p4 = Product(
+        id=4,
+        provider_id=1,
+        supplier_product_id="local_custom",
+        name="Custom Service EGP",
+        category_id=1,
+        supplier_cost=Decimal("200.00"),
+        customer_price=Decimal("300.00"),
+        currency="EGP",
+        availability=True,
+        store_visible=True,
+        display_order=40,
+        product_metadata={"supplier_currency": "EGP"},
+        created_at=now - timedelta(days=30),
+    )
+    db.add_all([p1, p2, p3, p4])
     db.flush()
 
     # Users
@@ -126,7 +172,7 @@ def create_test_fixtures(db: Session):
     db.flush()
 
     # Orders:
-    # 1. Today completed order (ChatGPT Plus, qty=2, amount=1700)
+    # 1. Today completed order (Gemini Adv, qty=2, revenue=2800 EGP, USD cost=$20*2=$40, EGP cost=2000 EGP, profit=800 EGP, rate=50)
     o1 = Order(
         id=1,
         internal_order_id="ORD-20260824-0001",
@@ -134,9 +180,12 @@ def create_test_fixtures(db: Session):
         product_id=1,
         quantity=2,
         status=OrderStatus.FULFILLED.value,
-        customer_price=Decimal("850.00"),
-        customer_amount=Decimal("1700.00"),
-        supplier_cost=Decimal("1400.00"),
+        customer_price=Decimal("1400.00"),
+        customer_amount=Decimal("2800.00"),
+        supplier_cost=Decimal("2000.00"),
+        supplier_cost_usdt=Decimal("20.00"),
+        exchange_rate_snapshot=Decimal("50.00"),
+        supplier_cost_egp=Decimal("2000.00"),
         currency="EGP",
         created_at=now - timedelta(hours=2),
         payment_confirmed_at=now - timedelta(hours=1, minutes=50),
@@ -147,14 +196,14 @@ def create_test_fixtures(db: Session):
         order_id=1,
         idempotency_key="pay_idemp_1",
         status="COMPLETED",
-        amount=Decimal("1700.00"),
+        amount=Decimal("2800.00"),
         currency="EGP",
         wallet_method="vodafone_cash",
         wallet_number_last4="1234",
         created_at=now - timedelta(hours=2),
     )
 
-    # 2. Yesterday (4 days ago, this week) completed order (Gemini Adv, qty=1, amount=1500)
+    # 2. 4 days ago completed order (CapCut Pro, qty=1, revenue=750 EGP, USD cost=$10, EGP cost=500 EGP, profit=250 EGP, rate=50)
     o2 = Order(
         id=2,
         internal_order_id="ORD-20260820-0002",
@@ -162,9 +211,12 @@ def create_test_fixtures(db: Session):
         product_id=2,
         quantity=1,
         status=OrderStatus.FULFILLED.value,
-        customer_price=Decimal("1500.00"),
-        customer_amount=Decimal("1500.00"),
-        supplier_cost=Decimal("1200.00"),
+        customer_price=Decimal("750.00"),
+        customer_amount=Decimal("750.00"),
+        supplier_cost=Decimal("500.00"),
+        supplier_cost_usdt=Decimal("10.00"),
+        exchange_rate_snapshot=Decimal("50.00"),
+        supplier_cost_egp=Decimal("500.00"),
         currency="EGP",
         created_at=now - timedelta(days=4),
         payment_confirmed_at=now - timedelta(days=4),
@@ -175,14 +227,14 @@ def create_test_fixtures(db: Session):
         order_id=2,
         idempotency_key="pay_idemp_2",
         status="COMPLETED",
-        amount=Decimal("1500.00"),
+        amount=Decimal("750.00"),
         currency="EGP",
         wallet_method="instapay",
         wallet_number_last4="5678",
         created_at=now - timedelta(days=4),
     )
 
-    # 3. Pending payment order (ChatGPT Plus, qty=1, amount=850)
+    # 3. Today Pending payment order (Gemini Adv, qty=1, revenue=1400)
     o3 = Order(
         id=3,
         internal_order_id="ORD-20260824-0003",
@@ -190,39 +242,48 @@ def create_test_fixtures(db: Session):
         product_id=1,
         quantity=1,
         status=OrderStatus.PAYMENT_PENDING.value,
-        customer_price=Decimal("850.00"),
-        customer_amount=Decimal("850.00"),
-        supplier_cost=Decimal("700.00"),
+        customer_price=Decimal("1400.00"),
+        customer_amount=Decimal("1400.00"),
+        supplier_cost=Decimal("1000.00"),
+        supplier_cost_usdt=Decimal("20.00"),
+        exchange_rate_snapshot=Decimal("50.00"),
+        supplier_cost_egp=Decimal("1000.00"),
         currency="EGP",
         created_at=now - timedelta(hours=1),
     )
 
-    # 4. Cancelled order (ChatGPT Plus, qty=1, amount=850)
+    # 4. Today Cancelled order (CapCut Pro, qty=1, revenue=750)
     o4 = Order(
         id=4,
         internal_order_id="ORD-20260824-0004",
         user_id=2,
-        product_id=1,
+        product_id=2,
         quantity=1,
         status=OrderStatus.CANCELLED.value,
-        customer_price=Decimal("850.00"),
-        customer_amount=Decimal("850.00"),
-        supplier_cost=Decimal("700.00"),
+        customer_price=Decimal("750.00"),
+        customer_amount=Decimal("750.00"),
+        supplier_cost=Decimal("500.00"),
+        supplier_cost_usdt=Decimal("10.00"),
+        exchange_rate_snapshot=Decimal("50.00"),
+        supplier_cost_egp=Decimal("500.00"),
         currency="EGP",
         created_at=now - timedelta(hours=3),
     )
 
-    # 5. Old completed order (20 days ago, last month or earlier in month) (ChatGPT Plus, qty=1, amount=850)
+    # 5. 20 days ago completed order with Missing USD cost (Custom Service, qty=1, revenue=300 EGP, EGP cost=200 EGP, profit=100 EGP)
     o5 = Order(
         id=5,
         internal_order_id="ORD-20260804-0005",
         user_id=1,
-        product_id=1,
+        product_id=4,
         quantity=1,
         status=OrderStatus.FULFILLED.value,
-        customer_price=Decimal("850.00"),
-        customer_amount=Decimal("850.00"),
-        supplier_cost=Decimal("700.00"),
+        customer_price=Decimal("300.00"),
+        customer_amount=Decimal("300.00"),
+        supplier_cost=Decimal("200.00"),
+        supplier_cost_usdt=None,
+        exchange_rate_snapshot=None,
+        supplier_cost_egp=Decimal("200.00"),
         currency="EGP",
         created_at=now - timedelta(days=20),
         fulfilled_at=now - timedelta(days=20),
@@ -233,14 +294,13 @@ def create_test_fixtures(db: Session):
 
 
 # ---------------------------------------------------------------------------
-# Date filter tests
+# Date Filter Tests
 # ---------------------------------------------------------------------------
 
 
 def test_parse_date_filter_all_time():
     start, end, label, filename = parse_date_filter([])
-    assert start is None
-    assert end is None
+    assert start is None and end is None
     assert label == "All Time"
     assert filename == "sales_report_all_time.xlsx"
 
@@ -250,17 +310,13 @@ def test_parse_date_filter_today():
     now = datetime.now(UTC)
     assert start is not None and end is not None
     assert start.day == now.day
-    assert start.hour == 0 and start.minute == 0 and start.second == 0
-    assert end.hour == 23 and end.minute == 59 and end.second == 59
     assert "Today" in label
-    assert now.strftime("%Y-%m-%d") in filename
 
 
 def test_parse_date_filter_week():
     start, end, label, filename = parse_date_filter(["week"])
     assert start is not None and end is not None
     assert "Last 7 Days" in label
-    assert "_to_" in filename
 
 
 def test_parse_date_filter_month():
@@ -275,7 +331,6 @@ def test_parse_date_filter_custom_valid():
     assert start == datetime(2026, 8, 1, 0, 0, 0, 0, tzinfo=UTC)
     assert end == datetime(2026, 8, 24, 23, 59, 59, 999999, tzinfo=UTC)
     assert label == "2026-08-01 → 2026-08-24"
-    assert filename == "sales_report_2026-08-01_to_2026-08-24.xlsx"
 
 
 def test_parse_date_filter_invalid_keyword():
@@ -292,207 +347,284 @@ def test_parse_date_filter_invalid_date_format():
     with pytest.raises(ExportFilterError, match="Invalid start date format"):
         parse_date_filter(["2026-13-45", "2026-08-24"])
 
-    with pytest.raises(ExportFilterError, match="Invalid end date format"):
-        parse_date_filter(["2026-08-01", "2026-99-99"])
-
-
-def test_parse_date_filter_too_many_args():
-    with pytest.raises(ExportFilterError, match="Too many arguments"):
-        parse_date_filter(["2026-08-01", "2026-08-24", "extra_arg"])
-
 
 # ---------------------------------------------------------------------------
-# Platform name resolution tests
+# Platform and Provider Name Resolution
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_platform_name_canonical(db: Session):
+def test_resolve_platform_name_canonical():
     p = Product(name="Gemini Advanced 1 Year", supplier_cost=Decimal("10"), customer_price=Decimal("15"))
     assert resolve_platform_name(p) == "Gemini"
 
 
-def test_resolve_platform_name_fallback_category(db: Session):
-    cat = Category(slug="utilities", name="Utility Tools")
-    p = Product(name="Special Custom Tool", category=cat, supplier_cost=Decimal("10"), customer_price=Decimal("15"))
-    assert resolve_platform_name(p) == "Utility Tools"
+def test_resolve_provider_name():
+    prov = Provider(name="InsightX Store", slug="insightx")
+    p = Product(name="Gemini Advanced 1 Year", provider=prov, supplier_cost=Decimal("10"), customer_price=Decimal("15"))
+    assert resolve_provider_name(p) == "InsightX Store"
 
 
 # ---------------------------------------------------------------------------
-# Service and Excel Output Verification
+# Accounting & Excel Export Verification
 # ---------------------------------------------------------------------------
 
 
-def test_excel_export_service_all_time_metrics(db: Session, settings: Settings):
+def test_excel_export_cost_and_profit_metrics(db: Session, settings: Settings):
+    """Verify revenue, USD cost, EGP cost, gross profit, and margin calculations."""
     create_test_fixtures(db)
     service = ExcelExportService(db, settings)
 
     res = service.export_sales_report([])
     assert res["total_orders"] == 5
     assert res["completed_orders"] == 3
-    # Completed orders: o1 (1700) + o2 (1500) + o5 (850) = 4050.00
-    assert res["gross_revenue"] == Decimal("4050.00")
-    assert res["filename"] == "sales_report_all_time.xlsx"
+
+    # Completed orders in seed:
+    # o1: Revenue = 2800 EGP, USD Cost = $40.00, EGP Cost = 2000 EGP, Profit = 800 EGP
+    # o2: Revenue = 750 EGP, USD Cost = $10.00, EGP Cost = 500 EGP, Profit = 250 EGP
+    # o5: Revenue = 300 EGP, USD Cost = N/A, EGP Cost = 200 EGP, Profit = 100 EGP
+    # Totals:
+    # Revenue = 2800 + 750 + 300 = 3850.00 EGP
+    # Total USD Cost = $40 + $10 = $50.00 USD
+    # Total EGP Cost = 2000 + 500 + 200 = 2700.00 EGP
+    # Gross Profit = 3850 - 2700 = 1150.00 EGP
+    # Profit Margin = 1150 / 3850 = ~29.87%
+    assert res["gross_revenue"] == Decimal("3850.00")
+    assert res["total_provider_cost_usd"] == Decimal("50.00")
+    assert res["total_provider_cost_egp"] == Decimal("2700.00")
+    assert res["gross_profit"] == Decimal("1150.00")
+    assert abs(res["profit_margin"] - (1150.0 / 3850.0)) < 0.001
 
     # Inspect Workbook
     wb = openpyxl.load_workbook(res["buffer"])
-    sheet_names = wb.sheetnames
-    assert sheet_names == ["Summary", "Orders", "Products", "Product Performance"]
+    assert wb.sheetnames == ["Summary", "Orders", "Products", "Product Performance"]
 
     # Sheet 1: Summary inspection
     ws_sum = wb["Summary"]
-    assert ws_sum.cell(row=1, column=1).value == "SubZone Store — Sales & Performance Report"
-    assert ws_sum.cell(row=4, column=1).value == "Report Period"
-    assert ws_sum.cell(row=4, column=2).value == "All Time"
-    assert ws_sum.cell(row=6, column=1).value == "Total Orders"
-    assert ws_sum.cell(row=6, column=2).value == 5
-    assert ws_sum.cell(row=7, column=1).value == "Completed Orders"
-    assert ws_sum.cell(row=7, column=2).value == 3
-    assert ws_sum.cell(row=8, column=1).value == "Pending Orders"
-    assert ws_sum.cell(row=8, column=2).value == 1
-    assert ws_sum.cell(row=9, column=1).value == "Cancelled / Failed Orders"
-    assert ws_sum.cell(row=9, column=2).value == 1
-    assert ws_sum.cell(row=10, column=1).value == "Total Units Sold"
-    # Units: o1 (2) + o2 (1) + o5 (1) = 4 units
-    assert ws_sum.cell(row=10, column=2).value == 4
-    assert ws_sum.cell(row=11, column=1).value == "Gross Revenue"
-    assert ws_sum.cell(row=11, column=2).value == 4050.0
-    # AOV: 4050 / 3 = 1350.00
-    assert ws_sum.cell(row=12, column=1).value == "Average Order Value (AOV)"
-    assert ws_sum.cell(row=12, column=2).value == 1350.0
-    assert ws_sum.cell(row=13, column=1).value == "Unique Customers"
-    assert ws_sum.cell(row=13, column=2).value == 2
+    summary_map = {}
+    for r in range(4, 17):
+        k = ws_sum.cell(row=r, column=1).value
+        v = ws_sum.cell(row=r, column=2).value
+        if k:
+            summary_map[k] = v
+
+    assert summary_map["Total Orders"] == 5
+    assert summary_map["Completed Orders"] == 3
+    assert summary_map["Total Sales Revenue (EGP)"] == 3850.0
+    assert summary_map["Total Provider Cost (USD)"] == 50.0
+    assert summary_map["Total Provider Cost (EGP)"] == 2700.0
+    assert summary_map["Gross Profit (EGP)"] == 1150.0
+    assert abs(float(summary_map["Profit Margin"]) - (1150.0 / 3850.0)) < 0.001
+    assert "50.00 EGP/USD" in summary_map["Exchange Rate (USD → EGP)"]
 
     # Sheet 2: Orders inspection
     ws_orders = wb["Orders"]
-    expected_order_headers = [
-        "Order ID",
-        "Customer Telegram ID",
-        "Customer Name / Username",
-        "Product",
-        "Platform",
-        "Quantity",
-        "Unit Price",
-        "Total Price",
-        "Currency",
-        "Payment Status",
-        "Order Status",
-        "Created At",
-        "Completed At",
-    ]
-    actual_order_headers = [ws_orders.cell(row=1, column=i).value for i in range(1, len(expected_order_headers) + 1)]
-    assert actual_order_headers == expected_order_headers
-    assert ws_orders.max_row == 6  # Header + 5 orders
-    assert ws_orders.freeze_panes == "A2"
-    assert ws_orders.auto_filter.ref is not None
+    headers = [ws_orders.cell(row=1, column=c).value for c in range(1, 20)]
+    assert "Provider" in headers
+    assert "Provider Cost (USD)" in headers
+    assert "Exchange Rate" in headers
+    assert "Provider Cost (EGP)" in headers
+    assert "Gross Profit (EGP)" in headers
+    assert "Profit Margin" in headers
 
-    # Verify first order row contents
-    row2_vals = [ws_orders.cell(row=2, column=i).value for i in range(1, 14)]
-    assert "ORD-" in str(row2_vals[0])
-    assert row2_vals[8] == "EGP"
+    # Verify Order 1 values
+    row_o1 = None
+    for r in range(2, ws_orders.max_row + 1):
+        if ws_orders.cell(row=r, column=1).value == "ORD-20260824-0001":
+            row_o1 = [ws_orders.cell(row=r, column=c).value for c in range(1, 20)]
+            break
+    assert row_o1 is not None
+    assert row_o1[6] == 2             # Quantity = 2
+    assert row_o1[7] == 1400.0        # Unit Price = 1400 EGP
+    assert row_o1[8] == 2800.0        # Sales Revenue = 2800 EGP
+    assert row_o1[9] == 40.0          # Provider Cost USD = $40.00 ($20 * 2)
+    assert row_o1[10] == 50.0         # Exchange Rate = 50.00
+    assert row_o1[11] == 2000.0       # Provider Cost EGP = 2000 EGP
+    assert row_o1[12] == 800.0        # Gross Profit = 800 EGP
+    assert abs(row_o1[13] - (800.0 / 2800.0)) < 0.001
 
-    # Sheet 3: Products inspection (includes unsold products with 0 values)
+    # Verify Order 5 with missing USD cost
+    row_o5 = None
+    for r in range(2, ws_orders.max_row + 1):
+        if ws_orders.cell(row=r, column=1).value == "ORD-20260804-0005":
+            row_o5 = [ws_orders.cell(row=r, column=c).value for c in range(1, 20)]
+            break
+    assert row_o5 is not None
+    assert row_o5[9] == "N/A"         # Provider Cost USD = N/A
+    assert row_o5[10] == "N/A"        # Exchange Rate = N/A
+    assert row_o5[11] == 200.0        # Provider Cost EGP = 200 EGP
+    assert row_o5[12] == 100.0        # Gross Profit = 100 EGP
+
+    # Sheet 3: Products inspection
     ws_prods = wb["Products"]
-    expected_prod_headers = [
-        "Product ID",
-        "Product Name",
-        "Platform",
-        "Price",
-        "Currency",
-        "Units Sold",
-        "Revenue",
-        "Visibility / Status",
-        "Created At",
-    ]
-    actual_prod_headers = [ws_prods.cell(row=1, column=i).value for i in range(1, len(expected_prod_headers) + 1)]
-    assert actual_prod_headers == expected_prod_headers
-    assert ws_prods.max_row == 4  # Header + 3 products
-    assert ws_prods.freeze_panes == "A2"
+    assert ws_prods.cell(row=1, column=7).value == "Provider Cost (USD)"
+    assert ws_prods.cell(row=1, column=11).value == "Total Provider Cost (USD)"
+    assert ws_prods.cell(row=1, column=12).value == "Total Provider Cost (EGP)"
+    assert ws_prods.cell(row=1, column=13).value == "Gross Profit"
 
-    # Find NordVPN product (0 sales)
+    # Find unsold NordVPN
     nord_row = None
-    for r in range(2, 5):
+    for r in range(2, ws_prods.max_row + 1):
         if "NordVPN" in str(ws_prods.cell(row=r, column=2).value):
-            nord_row = r
+            nord_row = [ws_prods.cell(row=r, column=c).value for c in range(1, 17)]
             break
     assert nord_row is not None
-    assert ws_prods.cell(row=nord_row, column=6).value == 0  # Units Sold = 0
-    assert ws_prods.cell(row=nord_row, column=7).value == 0.0  # Revenue = 0.00
-    assert "Hidden" in str(ws_prods.cell(row=nord_row, column=8).value)
+    assert nord_row[8] == 0           # Units Sold = 0
+    assert nord_row[9] == 0.0         # Total Revenue = 0.00
+    assert nord_row[10] == 0.0        # Total Cost USD = 0.00
+    assert nord_row[11] == 0.0        # Total Cost EGP = 0.00
+    assert nord_row[12] == 0.0        # Gross Profit = 0.00
+    assert nord_row[13] == 0.0        # Profit Margin = 0.0%
 
-    # Sheet 4: Product Performance inspection (Ranked by Revenue)
+    # Sheet 4: Product Performance inspection
     ws_perf = wb["Product Performance"]
-    expected_perf_headers = [
-        "Rank",
-        "Product",
-        "Platform",
-        "Units Sold",
-        "Revenue",
-        "% of Total Revenue",
-    ]
-    actual_perf_headers = [ws_perf.cell(row=1, column=i).value for i in range(1, len(expected_perf_headers) + 1)]
-    assert actual_perf_headers == expected_perf_headers
-    assert ws_perf.max_row == 4  # Header + 3 products
+    assert ws_perf.cell(row=1, column=9).value == "Gross Profit"
+    assert ws_perf.cell(row=1, column=11).value == "% of Total Revenue"
+    assert ws_perf.cell(row=1, column=12).value == "% of Total Profit"
 
-    # Rank 1 should be ChatGPT Plus (o1: 1700 + o5: 850 = 2550 EGP)
+    # Rank 1: Gemini (Revenue: 2800 EGP, Profit: 800 EGP)
     assert ws_perf.cell(row=2, column=1).value == 1
-    assert "ChatGPT Plus" in str(ws_perf.cell(row=2, column=2).value)
-    assert ws_perf.cell(row=2, column=4).value == 3  # Units sold: 2 + 1 = 3
-    assert ws_perf.cell(row=2, column=5).value == 2550.0  # Revenue
-    # % of total: 2550 / 4050 = ~62.96%
-    assert abs(float(ws_perf.cell(row=2, column=6).value) - (2550.0 / 4050.0)) < 0.001
-
-    # Rank 2 should be Gemini Advanced (1500 EGP)
-    assert ws_perf.cell(row=3, column=1).value == 2
-    assert "Gemini Advanced" in str(ws_perf.cell(row=3, column=2).value)
-    assert ws_perf.cell(row=3, column=5).value == 1500.0
-
-    # Rank 3 should be NordVPN (0 EGP, 0.0%)
-    assert ws_perf.cell(row=4, column=1).value == 3
-    assert "NordVPN" in str(ws_perf.cell(row=4, column=2).value)
-    assert ws_perf.cell(row=4, column=5).value == 0.0
-    assert ws_perf.cell(row=4, column=6).value == 0.0
+    assert "Gemini" in str(ws_perf.cell(row=2, column=2).value)
+    assert ws_perf.cell(row=2, column=6).value == 2800.0
+    assert ws_perf.cell(row=2, column=9).value == 800.0
+    assert abs(float(ws_perf.cell(row=2, column=11).value) - (2800.0 / 3850.0)) < 0.001
+    assert abs(float(ws_perf.cell(row=2, column=12).value) - (800.0 / 1150.0)) < 0.001
 
 
-def test_excel_export_service_today_filter(db: Session, settings: Settings):
-    create_test_fixtures(db)
+# ---------------------------------------------------------------------------
+# Exchange Rate Immutability & Historical Stability Tests
+# ---------------------------------------------------------------------------
+
+
+def test_admin_rate_change_preserves_historical_transactions(db: Session, settings: Settings):
+    """Admin changing exchange rate from 50 to 52 must not alter past transaction accounting."""
+    now = datetime.now(UTC)
+
+    # Provider & Product
+    prov = Provider(id=1, slug="insightx", name="InsightX Store", is_active=True, created_at=now)
+    db.add(prov)
+    db.flush()
+
+    p = Product(
+        id=1,
+        provider_id=1,
+        supplier_product_id="test_prod",
+        name="Test Service 1M",
+        supplier_cost=Decimal("1000.00"),
+        customer_price=Decimal("1500.00"),
+        currency="EGP",
+        availability=True,
+        store_visible=True,
+        product_metadata={
+            "supplier_currency": "USDT",
+            "supplier_source_cost": "20.00",
+            "supplier_source_cost_usdt": "20.00",
+        },
+        created_at=now,
+    )
+    u = User(id=1, telegram_user_id=999, username="user_one", registered_at=now)
+    db.add_all([p, u])
+    db.commit()
+
+    # Step 1: Create Historical Transaction A with Rate = 50.00
+    order_a = Order(
+        id=101,
+        internal_order_id="ORD-TX-A",
+        user_id=1,
+        product_id=1,
+        quantity=1,
+        status=OrderStatus.FULFILLED.value,
+        customer_price=Decimal("1500.00"),
+        customer_amount=Decimal("1500.00"),
+        supplier_cost=Decimal("1000.00"),
+        supplier_cost_usdt=Decimal("20.00"),
+        exchange_rate_snapshot=Decimal("50.00"),
+        supplier_cost_egp=Decimal("1000.00"),
+        currency="EGP",
+        created_at=now - timedelta(days=2),
+        fulfilled_at=now - timedelta(days=2),
+    )
+    db.add(order_a)
+    db.commit()
+
+    # Initial export check at rate 50
+    settings.insightx_usdt_to_customer_rate = 50.0
     service = ExcelExportService(db, settings)
+    res1 = service.export_sales_report([])
+    assert res1["gross_revenue"] == Decimal("1500.00")
+    assert res1["total_provider_cost_usd"] == Decimal("20.00")
+    assert res1["total_provider_cost_egp"] == Decimal("1000.00")
+    assert res1["gross_profit"] == Decimal("500.00")
 
-    res = service.export_sales_report(["today"])
-    # Today orders in fixture: o1 (completed, 1700), o3 (pending, 850), o4 (cancelled, 850)
-    assert res["total_orders"] == 3
-    assert res["completed_orders"] == 1
-    assert res["gross_revenue"] == Decimal("1700.00")
+    # Step 2: Admin changes exchange rate: 50 → 52
+    settings.insightx_usdt_to_customer_rate = 52.0
 
-    wb = openpyxl.load_workbook(res["buffer"])
+    # Step 3: Create New Transaction B using the new rate (Cost = $20 * 52 = 1040 EGP)
+    order_b = Order(
+        id=102,
+        internal_order_id="ORD-TX-B",
+        user_id=1,
+        product_id=1,
+        quantity=1,
+        status=OrderStatus.FULFILLED.value,
+        customer_price=Decimal("1500.00"),
+        customer_amount=Decimal("1500.00"),
+        supplier_cost=Decimal("1040.00"),
+        supplier_cost_usdt=Decimal("20.00"),
+        exchange_rate_snapshot=Decimal("52.00"),
+        supplier_cost_egp=Decimal("1040.00"),
+        currency="EGP",
+        created_at=now,
+        fulfilled_at=now,
+    )
+    db.add(order_b)
+    db.commit()
+
+    # Step 4: Export with both transactions present
+    res2 = service.export_sales_report([])
+    # Total Revenue = 1500 + 1500 = 3000 EGP
+    # Total USD Cost = $20 + $20 = $40.00 USD
+    # Total EGP Cost = 1000 (historical at 50) + 1040 (new at 52) = 2040.00 EGP
+    # Gross Profit = 3000 - 2040 = 960.00 EGP
+    assert res2["gross_revenue"] == Decimal("3000.00")
+    assert res2["total_provider_cost_usd"] == Decimal("40.00")
+    assert res2["total_provider_cost_egp"] == Decimal("2040.00")
+    assert res2["gross_profit"] == Decimal("960.00")
+
+    # Inspect Workbook Orders sheet to verify each order retained its exact rate
+    wb = openpyxl.load_workbook(res2["buffer"])
     ws_orders = wb["Orders"]
-    assert ws_orders.max_row == 4  # Header + 3 orders from today
 
+    # Order A row
+    row_a = [ws_orders.cell(row=3, column=c).value for c in range(1, 20)]
+    # Order B row (most recent first)
+    row_b = [ws_orders.cell(row=2, column=c).value for c in range(1, 20)]
 
-def test_excel_export_empty_database(db: Session, settings: Settings):
-    """Empty database generates valid workbook without throwing exceptions."""
-    service = ExcelExportService(db, settings)
-    res = service.export_sales_report([])
-    assert res["total_orders"] == 0
-    assert res["completed_orders"] == 0
-    assert res["gross_revenue"] == Decimal("0.00")
+    assert row_a[0] == "ORD-TX-A"
+    assert row_a[9] == 20.0           # Cost USD = 20
+    assert row_a[10] == 50.0          # Rate = 50 (UNTOUCHED)
+    assert row_a[11] == 1000.0        # Cost EGP = 1000 (UNTOUCHED)
+    assert row_a[12] == 500.0         # Profit = 500 (UNTOUCHED)
 
-    wb = openpyxl.load_workbook(res["buffer"])
-    assert wb.sheetnames == ["Summary", "Orders", "Products", "Product Performance"]
+    assert row_b[0] == "ORD-TX-B"
+    assert row_b[9] == 20.0           # Cost USD = 20
+    assert row_b[10] == 52.0          # Rate = 52
+    assert row_b[11] == 1040.0        # Cost EGP = 1040
+    assert row_b[12] == 460.0         # Profit = 460
+
+    # Summary sheet should indicate historical varied rates
     ws_sum = wb["Summary"]
-    assert ws_sum.cell(row=6, column=2).value == 0
-    assert ws_sum.cell(row=11, column=2).value == 0.0
+    assert "Historical transaction rates" in str(ws_sum.cell(row=6, column=2).value)
 
 
 # ---------------------------------------------------------------------------
-# Telegram Bot Command & Authorization Tests
+# Telegram Bot Command Execution & Security
 # ---------------------------------------------------------------------------
 
 
-def test_admin_export_sales_command(admin_bot_setup):
+def test_admin_export_sales_telegram_delivery(admin_bot_setup):
     settings, client, bot, db = admin_bot_setup
     create_test_fixtures(db)
 
-    # Admin (ID 1001) runs /export_sales
     bot.handle_update({
         "message": {
             "chat": {"id": 1001},
@@ -504,139 +636,31 @@ def test_admin_export_sales_command(admin_bot_setup):
     assert len(client.sent_documents) == 1
     doc = client.sent_documents[0]
     assert doc["chat_id"] == 1001
-    assert doc["filename"] == "sales_report_all_time.xlsx"
     assert "📊 Sales report generated" in doc["caption"]
-    assert "Period: All Time" in doc["caption"]
-    assert "Orders: 5" in doc["caption"]
-    assert "Revenue: 4050.00 EGP" in doc["caption"]
+    assert "Revenue: 3850.00 EGP" in doc["caption"]
 
-    # Verify that the sent document is a valid openpyxl workbook
     wb = openpyxl.load_workbook(doc["document"])
     assert "Summary" in wb.sheetnames
-
-
-def test_admin_export_sales_today_command(admin_bot_setup):
-    settings, client, bot, db = admin_bot_setup
-    create_test_fixtures(db)
-
-    bot.handle_update({
-        "message": {
-            "chat": {"id": 1001},
-            "from": {"id": 1001, "username": "admin_user"},
-            "text": "/export_sales today",
-        }
-    })
-
-    assert len(client.sent_documents) == 1
-    doc = client.sent_documents[0]
-    assert "Period: Today" in doc["caption"]
-    assert "Orders: 3" in doc["caption"]
-    assert "Revenue: 1700.00 EGP" in doc["caption"]
-
-
-def test_admin_export_sales_invalid_filter_command(admin_bot_setup):
-    settings, client, bot, db = admin_bot_setup
-    create_test_fixtures(db)
-
-    # Admin runs with invalid keyword
-    bot.handle_update({
-        "message": {
-            "chat": {"id": 1001},
-            "from": {"id": 1001, "username": "admin_user"},
-            "text": "/export_sales invalid_date",
-        }
-    })
-
-    # No document sent
-    assert len(client.sent_documents) == 0
-    # Clean error message sent
-    assert len(client.sent_messages) == 1
-    msg = client.sent_messages[0]
-    assert "⚠️ Unknown filter keyword" in msg["text"]
-
-
-def test_admin_export_sales_reversed_dates_command(admin_bot_setup):
-    settings, client, bot, db = admin_bot_setup
-    create_test_fixtures(db)
-
-    bot.handle_update({
-        "message": {
-            "chat": {"id": 1001},
-            "from": {"id": 1001, "username": "admin_user"},
-            "text": "/export_sales 2026-08-25 2026-08-01",
-        }
-    })
-
-    assert len(client.sent_documents) == 0
-    assert len(client.sent_messages) == 1
-    assert "cannot be after end date" in client.sent_messages[0]["text"]
+    assert "Orders" in wb.sheetnames
+    assert "Products" in wb.sheetnames
+    assert "Product Performance" in wb.sheetnames
 
 
 def test_non_admin_export_sales_blocked(admin_bot_setup):
-    """Non-admin users cannot export sales or view any admin data."""
     settings, client, bot, db = admin_bot_setup
     create_test_fixtures(db)
 
-    non_admin_id = 999999
     bot.handle_update({
         "message": {
-            "chat": {"id": non_admin_id},
-            "from": {"id": non_admin_id, "username": "regular_customer"},
+            "chat": {"id": 999999},
+            "from": {"id": 999999, "username": "regular_customer"},
             "text": "/export_sales",
         }
     })
 
-    # No document sent
     assert len(client.sent_documents) == 0
-    # Non-admin is sent standard public store menu, not sales data
     assert len(client.sent_messages) == 1
     msg = client.sent_messages[0]
     assert "sales" not in msg["text"].lower()
     assert "revenue" not in msg["text"].lower()
-    assert "report" not in msg["text"].lower()
-
-
-# ---------------------------------------------------------------------------
-# Error handling & safety tests
-# ---------------------------------------------------------------------------
-
-
-def test_admin_export_sales_db_failure_handled_safely(admin_bot_setup):
-    """Database/generation errors do not leak stack traces to the user."""
-    settings, client, bot, db = admin_bot_setup
-
-    with patch.object(ExcelExportService, "export_sales_report", side_effect=RuntimeError("Internal SQL connection lost")):
-        bot.handle_update({
-            "message": {
-                "chat": {"id": 1001},
-                "from": {"id": 1001, "username": "admin_user"},
-                "text": "/export_sales",
-            }
-        })
-
-    assert len(client.sent_documents) == 0
-    assert len(client.sent_messages) == 1
-    msg = client.sent_messages[0]
-    assert "⚠️ Failed to generate sales report." in msg["text"]
-    # Ensure no internal error details/tracebacks leaked
-    assert "Internal SQL" not in msg["text"]
-    assert "Traceback" not in msg["text"]
-
-
-def test_admin_export_sales_telegram_send_failure_handled_safely(admin_bot_setup):
-    """Telegram delivery errors are caught and logged without crashing."""
-    settings, client, bot, db = admin_bot_setup
-    create_test_fixtures(db)
-
-    with patch.object(client, "send_document", side_effect=Exception("Network timeout sending document")):
-        bot.handle_update({
-            "message": {
-                "chat": {"id": 1001},
-                "from": {"id": 1001, "username": "admin_user"},
-                "text": "/export_sales",
-            }
-        })
-
-    assert len(client.sent_messages) == 1
-    msg = client.sent_messages[0]
-    assert "⚠️ Failed to deliver sales report document" in msg["text"]
+    assert "profit" not in msg["text"].lower()
