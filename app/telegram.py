@@ -741,8 +741,128 @@ class TelegramBot:
                 text = "\n".join(lines)
 
             self.client.send_message(chat_id, text)
+        # ── TEMPORARY DIAGNOSTIC — remove after audit ──────────────────────
+        elif cmd == "/catalog_audit" and self._is_admin(uid):
+            self._cmd_catalog_audit(chat_id, db)
+        # ── END TEMPORARY DIAGNOSTIC ────────────────────────────────────────
         else:
             self._show_store(chat_id, db)
+
+    # ── TEMPORARY DIAGNOSTIC METHOD — remove after audit ───────────────────
+    def _cmd_catalog_audit(self, chat_id: int, db) -> None:
+        """Admin-only read-only catalog diagnostic. SELECT only — no mutations.
+
+        TEMPORARY: added for Phase 5A production audit. Remove this method and
+        its elif dispatch entry in _handle_command once the audit is complete.
+        """
+        from sqlalchemy import func, text as sa_text
+        from .models import Provider as ProviderModel
+
+        lines: list[str] = ["📊 CATALOG AUDIT (READ-ONLY)\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━"]
+
+        # ── Section 1: Provider counts ──────────────────────────────────────
+        providers = list(db.scalars(select(ProviderModel).order_by(ProviderModel.id)))
+        lines.append("\n[1] Provider counts")
+        for prov in providers:
+            prods = list(db.scalars(select(Product).where(Product.provider_id == prov.id)))
+            total = len(prods)
+            vis   = sum(1 for p in prods if p.store_visible)
+            avail = sum(1 for p in prods if p.availability)
+            cust  = sum(1 for p in prods if p.is_active and p.availability and p.store_visible)
+            lines.append(
+                f"  {prov.slug} (id={prov.id}): total={total} "
+                f"visible={vis} avail={avail} customer_visible={cust}"
+            )
+
+        # ── Section 2: All Reseller products (safe fields only) ─────────────
+        reseller_prov = next((p for p in providers if p.slug == "reseller"), None)
+        lines.append("\n[2] Reseller products (no credentials / no customer data)")
+        if reseller_prov is None:
+            lines.append("  ERROR: reseller provider row not found in supplier_providers")
+        else:
+            r_prods = list(
+                db.scalars(
+                    select(Product)
+                    .where(Product.provider_id == reseller_prov.id)
+                    .order_by(Product.id)
+                )
+            )
+            if not r_prods:
+                lines.append("  No Reseller products in DB.")
+            for p in r_prods:
+                meta = p.product_metadata or {}
+                raw  = meta.get("supplier_raw") or {}
+                ptype = raw.get("reseller_product_type") or "unknown"
+                rate  = meta.get("exchange_rate_at_sync")
+                scost = meta.get("supplier_source_cost")
+                synced = p.last_synced_at.strftime("%Y-%m-%d %H:%M UTC") if p.last_synced_at else "never"
+                lines.append(
+                    f"  [{p.id}] {p.name}\n"
+                    f"    supplier_id={p.supplier_product_id} type={ptype}\n"
+                    f"    price={p.customer_price} {p.currency} "
+                    f"avail={p.availability} visible={p.store_visible} active={p.is_active}\n"
+                    f"    supplier_cost={scost} rate_at_sync={rate} synced={synced}"
+                )
+
+        # ── Section 3: Product type breakdown ───────────────────────────────
+        lines.append("\n[3] Reseller product_type breakdown")
+        if reseller_prov:
+            type_counts: dict[str, int] = {}
+            for p in r_prods:  # type: ignore[possibly-undefined]
+                meta = p.product_metadata or {}
+                raw  = meta.get("supplier_raw") or {}
+                pt   = str(raw.get("reseller_product_type") or "unknown").lower()
+                type_counts[pt] = type_counts.get(pt, 0) + 1
+            for pt, cnt in sorted(type_counts.items()):
+                lines.append(f"  {pt}: {cnt}")
+
+        # ── Section 4: Unavailable reseller product(s) ──────────────────────
+        lines.append("\n[4] Unavailable Reseller products")
+        if reseller_prov:
+            unavail = [p for p in r_prods if not p.availability]  # type: ignore[possibly-undefined]
+            if not unavail:
+                lines.append("  None — all Reseller products are available.")
+            for p in unavail:
+                meta  = p.product_metadata or {}
+                raw   = meta.get("supplier_raw") or {}
+                rate  = meta.get("exchange_rate_at_sync")
+                fee   = meta.get("gateway_fee_type_at_sync")
+                ptype = raw.get("reseller_product_type") or "unknown"
+                lines.append(
+                    f"  [{p.id}] {p.name}\n"
+                    f"    type={ptype} active={p.is_active} visible={p.store_visible}\n"
+                    f"    rate_at_sync={rate} gateway_fee_type={fee}\n"
+                    f"    price={p.customer_price} {p.currency}"
+                )
+
+        # ── Section 5: Store query verification ─────────────────────────────
+        lines.append("\n[5] Store query (list_products) — verified from code")
+        store_prods = list(db.scalars(
+            select(Product)
+            .where(
+                Product.is_active.is_(True),
+                Product.availability.is_(True),
+                Product.store_visible.is_(True),
+            )
+            .order_by(Product.display_order.asc(), Product.id.asc())
+        ))
+        provider_split: dict[str, int] = {}
+        for p in store_prods:
+            prov_row = next((pv for pv in providers if pv.id == p.provider_id), None)
+            slug = prov_row.slug if prov_row else "unknown"
+            provider_split[slug] = provider_split.get(slug, 0) + 1
+        lines.append(f"  Total customer-visible: {len(store_prods)}")
+        for slug, cnt in sorted(provider_split.items()):
+            lines.append(f"    {slug}: {cnt}")
+        lines.append("  Filter: is_active=T AND availability=T AND store_visible=T")
+        lines.append("  Provider filter: NONE — all providers included equally")
+
+        # ── Send in chunks (Telegram 4096-char limit) ────────────────────────
+        full = "\n".join(lines)
+        chunk_size = 3800
+        for i in range(0, len(full), chunk_size):
+            self.client.send_message(chat_id, full[i : i + chunk_size])
+    # ── END TEMPORARY DIAGNOSTIC METHOD ────────────────────────────────────
 
     def _show_admin_menu(self, chat_id: int, message_id: int | None = None) -> None:
         """Render the top-level admin control panel with buttons for every admin action."""
