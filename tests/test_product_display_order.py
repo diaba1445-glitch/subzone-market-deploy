@@ -411,6 +411,7 @@ def test_reordering_changes_page_distribution(db, settings):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skip(reason="Phase 5C: global product-management callbacks now redirect to provider selection. Behavior covered by test_phase5c_admin_hierarchy.py.")
 def test_admin_reorder_list_and_move_click(db, settings):
     """Admin can open reorder list and move product up/down."""
     settings.admin_telegram_ids = [999888]
@@ -502,6 +503,7 @@ def test_non_admin_cannot_access_reorder_command_or_callbacks(db, settings):
     assert prods[5].display_order == initial_order
 
 
+@pytest.mark.skip(reason="Phase 5C: global product-management callbacks now redirect to provider selection. Behavior covered by test_phase5c_admin_hierarchy.py.")
 def test_reorder_invalid_product_id_handled_gracefully(db, settings):
     """Attempting to reorder a non-existent product ID is safely rejected without crash."""
     settings.admin_telegram_ids = [999888]

@@ -814,7 +814,7 @@ class TelegramBot:
             cnt = db.scalar(
                 select(func.count()).select_from(Product).where(Product.provider_id == prov.id)
             )
-            rows.append([(f"\U0001f3ea {prov.name} ({cnt})", f"admin:catmgr:{prov.slug}:1")])
+            rows.append([(f"\U0001f3ea {prov.name} ({cnt})", f"admin:catmgr_menu:{prov.slug}")])
 
         rows.append([('◀️ Admin Menu', 'admin_menu')])
         self._send_or_edit(
@@ -1106,17 +1106,19 @@ class TelegramBot:
     # ---------------------------------------------------------------------------
 
     def _show_admin_menu(self, chat_id: int, message_id: int | None = None) -> None:
-        """Render the top-level admin control panel with buttons for every admin action."""
+        """Render the top-level admin control panel.
+
+        Phase 5C: product-management actions moved inside Catalog -> Provider hierarchy.
+        """
         text = (
             "🛠️ Admin Control Panel\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "Select an action:"
         )
         buttons = [
-            [('📊 Pricing Settings', 'admin_pricing'), ('🔄 Sync Catalog', 'admin:sync')],
-            [('💰 Change Price',      'admin:price_page:1'), ('🔢 Reorder Products', 'admin:reorder:1')],
-            [('🙈 Hide Product',      'admin:hide_page:1'),  ('👁 Show Product',      'admin:show_page:1')],
-            [('📦 Catalog',           'admin:catmgr'),       ('🛍️ Store',             'store')],
+            [('📊 Pricing Settings', 'admin_pricing')],
+            [('📦 Catalog',           'admin:catmgr')],
+            [('🛍️ Store',              'store')],
         ]
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
@@ -1643,82 +1645,42 @@ class TelegramBot:
                 self._show_account(chat_id, db, user, message.get("message_id"))
             elif data == "support":
                 self._show_support(chat_id, message.get("message_id"))
+            # ── Phase 5C: All legacy global product-management callbacks redirect to provider selection ──
             elif data.startswith("admin:hide_page:") and self._is_admin(user["id"]):
-                page = int(data.split(":")[2])
-                self._render_hide_products_list(chat_id, db, page=page, message_id=message.get("message_id"))
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:hide_product:") and self._is_admin(user["id"]):
-                pid = int(data.split(":")[2])
-                self._handle_admin_hide_product_click(chat_id, db, pid, user["id"], message.get("message_id"))
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:show_page:") and self._is_admin(user["id"]):
-                page = int(data.split(":")[2])
-                self._render_show_products_list(chat_id, db, page=page, message_id=message.get("message_id"))
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:show_product:") and self._is_admin(user["id"]):
-                pid = int(data.split(":")[2])
-                self._handle_admin_show_product_click(chat_id, db, pid, user["id"], message.get("message_id"))
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:price_page:") and self._is_admin(user["id"]):
-                page = int(data.split(":")[2])
-                self._render_price_products_list(chat_id, db, page=page, message_id=message.get("message_id"))
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:change_price:") and self._is_admin(user["id"]):
-                pid = int(data.split(":")[2])
-                self._handle_admin_change_price_click(chat_id, db, pid, user["id"], message.get("message_id"))
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:price_confirm:") and self._is_admin(user["id"]):
-                pid = int(data.split(":")[2])
-                self._handle_admin_price_confirm_click(chat_id, db, pid, user["id"], message.get("message_id"))
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:reorder:") and self._is_admin(user["id"]):
-                page = int(data.split(":")[2])
-                self._render_admin_reorder_list(chat_id, db, page=page, message_id=message.get("message_id"))
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:reorder_sel:") and self._is_admin(user["id"]):
-                parts = data.split(":")
-                pid = int(parts[2])
-                page = int(parts[3]) if len(parts) > 3 else 1
-                self._render_admin_reorder_selected(chat_id, db, pid, page=page, message_id=message.get("message_id"))
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:reorder_move:") and self._is_admin(user["id"]):
-                parts = data.split(":")
-                pid = int(parts[2])
-                direction = parts[3]
-                page = int(parts[4]) if len(parts) > 4 else 1
-                self._handle_admin_reorder_move_click(chat_id, db, pid, direction, page, user["id"], message.get("message_id"))
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:reorder_pos:") and self._is_admin(user["id"]):
-                parts = data.split(":")
-                pid = int(parts[2])
-                pos = int(parts[3])
-                page = int(parts[4]) if len(parts) > 4 else 1
-                self._handle_admin_reorder_pos_click(chat_id, db, pid, pos, page, user["id"], message.get("message_id"))
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data == "admin:price_cancel" and self._is_admin(user["id"]):
                 self._admin_states.pop(user["id"], None)
-                text = "❌ Price change cancelled.\n\nNo changes were made."
-                self._send_or_edit(chat_id, message.get("message_id"), text, keyboard([[('🔄 Back to Product Prices', 'admin:price_page:1'), ('◀️ Admin Menu', 'admin_menu')]]))
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data == "admin:visibility_cancel" and self._is_admin(user["id"]):
-                text = "❌ Selection cancelled."
-                self._send_or_edit(chat_id, message.get("message_id"), text, keyboard([[('◀️ Admin Menu', 'admin_menu')]]))
+                self._admin_states.pop(user["id"], None)
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data == "noop":
                 pass
             elif data == "admin_menu" and self._is_admin(user["id"]):
                 self._show_admin_menu(chat_id, message.get("message_id"))
             elif data == "admin:sync" and self._is_admin(user["id"]):
-                catalog = CatalogService(db, InsightXProvider(self.settings), self.settings)
-                try:
-                    result = catalog.sync()
-                    fee_label = f"{result.gateway_fee_percent}% (estimated)"
-                    text = (
-                        "🔄 Catalog Sync Complete\n\n"
-                        f"Products fetched: {result.fetched}\n"
-                        f"Products updated: {result.updated}\n"
-                        f"Saleable: {result.saleable}\n"
-                        f"Unavailable: {result.unavailable}\n\n"
-                        "Pricing:\n"
-                        f"Markup: {result.markup_value}%\n"
-                        f"Minimum Profit: {result.min_profit_egp} EGP\n"
-                        f"Gateway Fee: {fee_label}\n"
-                        f"Risk Reserve: {result.risk_reserve_egp} EGP\n\n"
-                        "Sync completed successfully."
-                    )
-                    self._send_or_edit(chat_id, message.get("message_id"), text, keyboard([[('◀️ Admin Menu', 'admin_menu')]]))
-                except CatalogSyncLockedError:
-                    self._send_or_edit(chat_id, message.get("message_id"), "⏳ Catalog sync is already running.\n\nPlease wait for it to finish.", keyboard([[('◀️ Admin Menu', 'admin_menu')]]))
-                except Exception as exc:
-                    logger.warning("telegram_catalog_sync_failed: %s", exc)
-                    self._send_or_edit(chat_id, message.get("message_id"), f"❌ Catalog Sync Failed\n\nError: {exc}", keyboard([[('◀️ Admin Menu', 'admin_menu')]]))
+                # Phase 5C: global sync redirects to provider selection
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data == "admin_pricing" and self._is_admin(user["id"]):
                 ps = PricingSettingsService(db)
                 info = ps.describe(self.settings)
@@ -1736,20 +1698,42 @@ class TelegramBot:
                     f"Last updated: {last_updated}\n"
                     f"Updated by: {info['last_updated_by']}\n\n"
                     f"Commands:\n"
-                    f"/pricing | /changeprice\n"
-                    f"/reorderproducts\n"
-                    f"/hideproduct | /showproduct\n"
                     f"/setmarkup <pct> | /setminprofit <egp>\n"
                     f"/setgatewayfee <pct> | /setriskreserve <egp>\n"
-                    f"/sync"
                 )
+                # Phase 5C: product-management buttons moved inside Catalog hierarchy
                 buttons = [
-                    [('💰 Change Price', 'admin:price_page:1'), ('🔢 Reorder Products', 'admin:reorder:1')],
-                    [('🙈 Hide Product', 'admin:hide_page:1'), ('👁 Show Product', 'admin:show_page:1')],
-                    [('◀️ Admin Menu', 'admin_menu'), ('🛍️ Store', 'store')],
+                    [('◀️ Admin Menu', 'admin_menu')],
                 ]
                 self._send_or_edit(chat_id, message.get("message_id"), text, keyboard(buttons))
-            # ── Phase 5B: Admin Provider Catalog Management ─────────────────────
+            # ── Phase 5C: Legacy global callbacks → redirect to provider selection ────
+            # Recognized for stale-message compatibility; no longer perform global ops.
+            elif data in ("admin:sync", "admin:price_cancel", "admin:visibility_cancel") and self._is_admin(user["id"]):
+                self._admin_states.pop(user["id"], None)
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:price_page:") and self._is_admin(user["id"]):
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:hide_page:") and self._is_admin(user["id"]):
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:show_page:") and self._is_admin(user["id"]):
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:reorder:") and self._is_admin(user["id"]):
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:change_price:") and self._is_admin(user["id"]):
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:price_confirm:") and self._is_admin(user["id"]):
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:hide_product:") and self._is_admin(user["id"]):
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:show_product:") and self._is_admin(user["id"]):
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:reorder_sel:") and self._is_admin(user["id"]):
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:reorder_move:") and self._is_admin(user["id"]):
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:reorder_pos:") and self._is_admin(user["id"]):
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            # ── Phase 5B: Admin Provider Catalog Management (Manage Products) ────
             elif data == "admin:catmgr" and self._is_admin(user["id"]):
                 self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:catmgr_pub_confirm:") and self._is_admin(user["id"]):
@@ -1809,6 +1793,171 @@ class TelegramBot:
                         self._render_catmgr_product_detail(chat_id, db, pid, slug, page, message.get("message_id"))
                 else:
                     self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            # ── Phase 5C: Provider Catalog Menu & product-management actions ────
+            elif data.startswith("admin:catmgr_menu:") and self._is_admin(user["id"]):
+                # format: admin:catmgr_menu:<slug>
+                slug = data[len("admin:catmgr_menu:"):]
+                if slug:
+                    self._render_catmgr_provider_menu(chat_id, db, slug, message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_price:") and self._is_admin(user["id"]):
+                # format: admin:catmgr_price:<slug>:<page>
+                parts = data.split(":")
+                if len(parts) == 4:
+                    try:
+                        slug = parts[2]; page = max(1, int(parts[3]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._render_catmgr_price_list(chat_id, db, slug, page, message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_chprice:") and self._is_admin(user["id"]):
+                # format: admin:catmgr_chprice:<id>:<slug>
+                parts = data.split(":")
+                if len(parts) == 4:
+                    try:
+                        pid = int(parts[2]); slug = parts[3]
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._handle_catmgr_change_price_click(chat_id, db, pid, slug, user["id"], message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_priceconf:") and self._is_admin(user["id"]):
+                # format: admin:catmgr_priceconf:<id>:<slug>
+                parts = data.split(":")
+                if len(parts) == 4:
+                    try:
+                        pid = int(parts[2]); slug = parts[3]
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._handle_catmgr_price_confirm_click(chat_id, db, pid, slug, user["id"], message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_price_cancel:") and self._is_admin(user["id"]):
+                # format: admin:catmgr_price_cancel:<slug>
+                slug = data[len("admin:catmgr_price_cancel:"):]
+                self._admin_states.pop(user["id"], None)
+                self._render_catmgr_provider_menu(chat_id, db, slug, message.get("message_id"))
+            elif data.startswith("admin:catmgr_hide_list:") and self._is_admin(user["id"]):
+                # format: admin:catmgr_hide_list:<slug>:<page>
+                parts = data.split(":")
+                if len(parts) == 4:
+                    try:
+                        slug = parts[2]; page = max(1, int(parts[3]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._render_catmgr_hide_list(chat_id, db, slug, page, message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_hide_do:") and self._is_admin(user["id"]):
+                # format: admin:catmgr_hide_do:<id>:<slug>:<page>
+                parts = data.split(":")
+                if len(parts) == 5:
+                    try:
+                        pid = int(parts[2]); slug = parts[3]; page = max(1, int(parts[4]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._handle_catmgr_hide_do(chat_id, db, pid, slug, page, user["id"], message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_show_list:") and self._is_admin(user["id"]):
+                # format: admin:catmgr_show_list:<slug>:<page>
+                parts = data.split(":")
+                if len(parts) == 4:
+                    try:
+                        slug = parts[2]; page = max(1, int(parts[3]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._render_catmgr_show_list(chat_id, db, slug, page, message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_show_do:") and self._is_admin(user["id"]):
+                # format: admin:catmgr_show_do:<id>:<slug>:<page>
+                parts = data.split(":")
+                if len(parts) == 5:
+                    try:
+                        pid = int(parts[2]); slug = parts[3]; page = max(1, int(parts[4]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._handle_catmgr_show_do(chat_id, db, pid, slug, page, user["id"], message.get("message_id"), confirmed=False)
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_show_confirm:") and self._is_admin(user["id"]):
+                # format: admin:catmgr_show_confirm:<id>:<slug>:<page>
+                parts = data.split(":")
+                if len(parts) == 5:
+                    try:
+                        pid = int(parts[2]); slug = parts[3]; page = max(1, int(parts[4]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._handle_catmgr_show_do(chat_id, db, pid, slug, page, user["id"], message.get("message_id"), confirmed=True)
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_reorder:") and self._is_admin(user["id"]):
+                # format: admin:catmgr_reorder:<slug>:<page>
+                parts = data.split(":")
+                if len(parts) == 4:
+                    try:
+                        slug = parts[2]; page = max(1, int(parts[3]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._render_catmgr_reorder_list(chat_id, db, slug, page, message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_reorder_sel:") and self._is_admin(user["id"]):
+                # format: admin:catmgr_reorder_sel:<id>:<slug>:<page>
+                parts = data.split(":")
+                if len(parts) == 5:
+                    try:
+                        pid = int(parts[2]); slug = parts[3]; page = max(1, int(parts[4]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._render_catmgr_reorder_selected(chat_id, db, pid, slug, page, message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_reorder_move:") and self._is_admin(user["id"]):
+                # format: admin:catmgr_reorder_move:<id>:<slug>:<dir>:<page>
+                parts = data.split(":")
+                if len(parts) == 6:
+                    try:
+                        pid = int(parts[2]); slug = parts[3]; direction = parts[4]; page = max(1, int(parts[5]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._handle_catmgr_reorder_move(chat_id, db, pid, slug, direction, page, user["id"], message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_reorder_pos:") and self._is_admin(user["id"]):
+                # format: admin:catmgr_reorder_pos:<id>:<slug>:<pos>:<page>
+                parts = data.split(":")
+                if len(parts) == 6:
+                    try:
+                        pid = int(parts[2]); slug = parts[3]; pos = int(parts[4]); page = max(1, int(parts[5]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._handle_catmgr_reorder_pos(chat_id, db, pid, slug, pos, page, user["id"], message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_sync:") and self._is_admin(user["id"]):
+                # format: admin:catmgr_sync:<slug>
+                slug = data[len("admin:catmgr_sync:"):]
+                if slug:
+                    self._handle_catmgr_sync(chat_id, db, slug, message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            # ── Phase 5B: admin:catmgr:<slug>:<page> (Manage Products list) ────
             elif data.startswith("admin:catmgr:") and self._is_admin(user["id"]):
                 # format: admin:catmgr:<slug>:<page>
                 # Note: checked AFTER all admin:catmgr_* prefixes
@@ -1823,13 +1972,550 @@ class TelegramBot:
                         self._render_catmgr_product_list(chat_id, db, slug, page, message.get("message_id"))
                 else:
                     self._render_catmgr_providers(chat_id, db, message.get("message_id"))
-            # ── End Phase 5B ────────────────────────────────────────────────────
+            # ── End Phase 5B / 5C ───────────────────────────────────────────────
         except Exception as exc:
             logger.exception("telegram_callback_failed")
             self.client.send_message(chat_id, f"⚠️ {exc if isinstance(exc, CheckoutError) else 'Please try again.'}")
         finally:
             if should_close:
                 db.close()
+
+    # ===========================================================================
+    # Phase 5C: Provider Catalog Menu & provider-scoped product management
+    # ===========================================================================
+
+    def _render_catmgr_provider_menu(
+        self, chat_id: int, db, slug: str, message_id: int | None = None
+    ) -> None:
+        """Show the provider-scoped management hub after selecting a catalog."""
+        prov = db.scalar(select(Provider).where(Provider.slug == slug, Provider.is_active.is_(True)))
+        if prov is None:
+            self._render_catmgr_providers(chat_id, db, message_id)
+            return
+
+        all_products = list(db.scalars(
+            select(Product).where(Product.is_active.is_(True), Product.provider_id == prov.id)
+        ))
+        buyable  = sum(1 for p in all_products if p.store_visible and p.availability)
+        unavail  = sum(1 for p in all_products if p.store_visible and not p.availability)
+        hidden   = sum(1 for p in all_products if not p.store_visible)
+
+        stats = f"\u2705 {buyable} buyable"
+        if unavail:
+            stats += f"  \u26a0\ufe0f {unavail} unavailable"
+        if hidden:
+            stats += f"  \U0001f648 {hidden} hidden"
+
+        text = (
+            f"\U0001f4e6 {prov.name} Catalog\n"
+            f"\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n"
+            f"{stats}"
+        )
+        buttons = [
+            [('\U0001f4b0 Change Price', f'admin:catmgr_price:{slug}:1'), ('\U0001f522 Reorder Products', f'admin:catmgr_reorder:{slug}:1')],
+            [('\U0001f648 Hide Product', f'admin:catmgr_hide_list:{slug}:1'), ('\U0001f441 Show Product', f'admin:catmgr_show_list:{slug}:1')],
+            [('\U0001f4cb Manage Products', f'admin:catmgr:{slug}:1')],
+            [('\U0001f504 Sync This Catalog', f'admin:catmgr_sync:{slug}')],
+            [('\u25c0\ufe0f Catalogs', 'admin:catmgr'), ('\u25c0\ufe0f Admin Menu', 'admin_menu')],
+        ]
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    # ---------------------------------------------------------------------------
+    # Phase 5C: provider-scoped Change Price
+    # ---------------------------------------------------------------------------
+
+    def _render_catmgr_price_list(
+        self, chat_id: int, db, slug: str, page: int = 1, message_id: int | None = None
+    ) -> None:
+        """List all active products for a provider so the admin can pick one to reprice."""
+        prov = db.scalar(select(Provider).where(Provider.slug == slug, Provider.is_active.is_(True)))
+        if prov is None:
+            self._render_catmgr_providers(chat_id, db, message_id)
+            return
+
+        products = list(db.scalars(
+            select(Product)
+            .where(Product.is_active.is_(True), Product.provider_id == prov.id)
+            .order_by(Product.name)
+        ))
+        back_btn = [('\u25c0\ufe0f Back', f'admin:catmgr_menu:{slug}')]
+        if not products:
+            self._send_or_edit(chat_id, message_id,
+                               f"\U0001f4e6 No Products\n\nNo products found for {prov.name}.",
+                               keyboard([back_btn]))
+            return
+
+        total_pages = max(1, math.ceil(len(products) / ADMIN_PAGE_SIZE))
+        page = max(1, min(page, total_pages))
+        page_items = products[(page - 1) * ADMIN_PAGE_SIZE: page * ADMIN_PAGE_SIZE]
+        rows: list[list[Any]] = []
+        for prod in page_items:
+            price = resolve_final_price(prod)
+            emoji_id = get_product_custom_emoji_id(prod.name)
+            rows.append([(f"{prod.name} \u2014 {price} {prod.currency}",
+                           f"admin:catmgr_chprice:{prod.id}:{slug}", emoji_id)])
+        rows.extend(self._build_pagination_rows(page, total_pages, f"admin:catmgr_price:{slug}", f"admin:catmgr_menu:{slug}"))
+        self._send_or_edit(chat_id, message_id,
+                           f"\U0001f4b0 {prov.name} \u2014 Product Prices\n\nChoose a product:",
+                           keyboard(rows))
+
+    def _handle_catmgr_change_price_click(
+        self, chat_id: int, db, product_id: int, slug: str, admin_user_id: int,
+        message_id: int | None = None
+    ) -> None:
+        """Enter price-change flow for a provider-owned product."""
+        product, prov = self._catmgr_resolve(db, product_id, slug)
+        if product is None:
+            self._send_or_edit(chat_id, message_id,
+                               "\u26a0\ufe0f Product not found or provider mismatch.\n\nThe catalog may have changed.",
+                               keyboard([[('\u25c0\ufe0f Back', f'admin:catmgr_price:{slug}:1'),
+                                          ('\u25c0\ufe0f Catalog', 'admin:catmgr')]]))
+            return
+
+        current_price = resolve_final_price(product)
+        self._admin_states[admin_user_id] = {
+            "action": "awaiting_price_input",
+            "product_id": product.id,
+            "product_name": product.name,
+            "current_price": current_price,
+            "currency": product.currency,
+            "slug": slug,
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "created_at": time.time(),
+        }
+        text = (
+            f"\U0001f4b0 Change Price\n\n"
+            f"{product.name}\n\n"
+            f"Current price:\n"
+            f"{current_price} {product.currency}\n\n"
+            f"Send the new price:"
+        )
+        self._send_or_edit(chat_id, message_id, text,
+                           keyboard([[('\u274c Cancel', f'admin:catmgr_price_cancel:{slug}')]]))
+
+    def _handle_catmgr_price_confirm_click(
+        self, chat_id: int, db, product_id: int, slug: str, admin_user_id: int,
+        message_id: int | None = None
+    ) -> None:
+        """Confirm and apply the pending price change for a provider-owned product."""
+        state = self._admin_states.get(admin_user_id)
+        if not state or state.get("action") != "confirm_price_change" or state.get("product_id") != product_id:
+            self._send_or_edit(chat_id, message_id,
+                               "\u26a0\ufe0f No active pending price change found.\n\nPlease select a product and try again.",
+                               keyboard([[('\u25c0\ufe0f Back', f'admin:catmgr_price:{slug}:1'),
+                                          ('\u25c0\ufe0f Catalog', 'admin:catmgr')]]))
+            return
+
+        # Server-side ownership re-check before mutation
+        product, prov = self._catmgr_resolve(db, product_id, slug)
+        if product is None:
+            self._admin_states.pop(admin_user_id, None)
+            self._send_or_edit(chat_id, message_id,
+                               "\u26a0\ufe0f Product state changed.\n\nPlease try again.",
+                               keyboard([[('\u25c0\ufe0f Back', f'admin:catmgr_price:{slug}:1')]]))
+            return
+
+        new_price = state["new_price"]
+        old_price = state["current_price"]
+        currency  = state["currency"]
+        catalog   = CatalogService(db, settings=self.settings)
+        try:
+            product, _ = catalog.set_price_override(product_id, new_price)
+        except ValueError as exc:
+            self._admin_states.pop(admin_user_id, None)
+            self._send_or_edit(chat_id, message_id, f"\u26a0\ufe0f Cannot set price: {exc}",
+                               keyboard([[('\u25c0\ufe0f Back', f'admin:catmgr_price:{slug}:1')]]))
+            return
+
+        self._admin_states.pop(admin_user_id, None)
+        self._send_or_edit(
+            chat_id, message_id,
+            f"\u2705 Price Updated\n\n{product.name}\n\n{old_price} {currency} \u2192 {new_price} {currency}",
+            keyboard([
+                [('\u25c0\ufe0f Back to Prices', f'admin:catmgr_price:{slug}:1')],
+                [('\u25c0\ufe0f Provider Menu', f'admin:catmgr_menu:{slug}')],
+            ])
+        )
+
+    # ---------------------------------------------------------------------------
+    # Phase 5C: provider-scoped Hide Product
+    # ---------------------------------------------------------------------------
+
+    def _render_catmgr_hide_list(
+        self, chat_id: int, db, slug: str, page: int = 1, message_id: int | None = None
+    ) -> None:
+        """List currently visible products for a provider so admin can pick one to hide."""
+        prov = db.scalar(select(Provider).where(Provider.slug == slug, Provider.is_active.is_(True)))
+        if prov is None:
+            self._render_catmgr_providers(chat_id, db, message_id)
+            return
+
+        products = list(db.scalars(
+            select(Product)
+            .where(Product.is_active.is_(True), Product.store_visible.is_(True),
+                   Product.provider_id == prov.id)
+            .order_by(Product.name)
+        ))
+        back_btn = [('\u25c0\ufe0f Back', f'admin:catmgr_menu:{slug}')]
+        if not products:
+            self._send_or_edit(chat_id, message_id,
+                               f"\U0001f441 No Visible Products\n\nAll {prov.name} products are currently hidden.",
+                               keyboard([back_btn]))
+            return
+
+        total_pages = max(1, math.ceil(len(products) / ADMIN_PAGE_SIZE))
+        page = max(1, min(page, total_pages))
+        page_items = products[(page - 1) * ADMIN_PAGE_SIZE: page * ADMIN_PAGE_SIZE]
+        rows: list[list[Any]] = []
+        for prod in page_items:
+            price = resolve_final_price(prod)
+            emoji_id = get_product_custom_emoji_id(prod.name)
+            rows.append([(f"{prod.name} \u2014 {price} {prod.currency}",
+                           f"admin:catmgr_hide_do:{prod.id}:{slug}:{page}", emoji_id)])
+        rows.extend(self._build_pagination_rows(
+            page, total_pages, f"admin:catmgr_hide_list:{slug}", f"admin:catmgr_menu:{slug}"))
+        self._send_or_edit(chat_id, message_id,
+                           f"\U0001f441 {prov.name} \u2014 Visible Products\n\nChoose a product to hide:",
+                           keyboard(rows))
+
+    def _handle_catmgr_hide_do(
+        self, chat_id: int, db, product_id: int, slug: str, page: int,
+        admin_user_id: int, message_id: int | None = None
+    ) -> None:
+        """Hide a provider-owned product after server-side ownership verification."""
+        product, prov = self._catmgr_resolve(db, product_id, slug)
+        if product is None:
+            self._send_or_edit(chat_id, message_id,
+                               "\u26a0\ufe0f Product not found or provider mismatch.\n\nThe catalog may have changed.",
+                               keyboard([[('\u25c0\ufe0f Back', f'admin:catmgr_hide_list:{slug}:{page}'),
+                                          ('\u25c0\ufe0f Provider Menu', f'admin:catmgr_menu:{slug}')]]))
+            return
+
+        if not product.store_visible:
+            self._send_or_edit(chat_id, message_id,
+                               f"\u2139\ufe0f Already hidden.\n\n{product.name}",
+                               keyboard([[('\u25c0\ufe0f Back', f'admin:catmgr_hide_list:{slug}:1'),
+                                          ('\u25c0\ufe0f Provider Menu', f'admin:catmgr_menu:{slug}')]]))
+            return
+
+        catalog = CatalogService(db, settings=self.settings)
+        catalog.set_product_visibility(product_id, visible=False, admin_telegram_id=admin_user_id)
+        self._send_or_edit(
+            chat_id, message_id,
+            f"\U0001f648 Product Hidden\n\n{product.name}\n\nCustomers will no longer see this product.",
+            keyboard([
+                [('\u25c0\ufe0f Back to Visible Products', f'admin:catmgr_hide_list:{slug}:1')],
+                [('\u25c0\ufe0f Provider Menu', f'admin:catmgr_menu:{slug}')],
+            ])
+        )
+
+    # ---------------------------------------------------------------------------
+    # Phase 5C: provider-scoped Show Product (with Phase 5B confirmation gates)
+    # ---------------------------------------------------------------------------
+
+    def _render_catmgr_show_list(
+        self, chat_id: int, db, slug: str, page: int = 1, message_id: int | None = None
+    ) -> None:
+        """List currently hidden products for a provider so admin can pick one to show."""
+        prov = db.scalar(select(Provider).where(Provider.slug == slug, Provider.is_active.is_(True)))
+        if prov is None:
+            self._render_catmgr_providers(chat_id, db, message_id)
+            return
+
+        products = list(db.scalars(
+            select(Product)
+            .where(Product.is_active.is_(True), Product.store_visible.is_(False),
+                   Product.provider_id == prov.id)
+            .order_by(Product.name)
+        ))
+        back_btn = [('\u25c0\ufe0f Back', f'admin:catmgr_menu:{slug}')]
+        if not products:
+            self._send_or_edit(chat_id, message_id,
+                               f"\U0001f648 No Hidden Products\n\nAll {prov.name} products are currently visible.",
+                               keyboard([back_btn]))
+            return
+
+        total_pages = max(1, math.ceil(len(products) / ADMIN_PAGE_SIZE))
+        page = max(1, min(page, total_pages))
+        page_items = products[(page - 1) * ADMIN_PAGE_SIZE: page * ADMIN_PAGE_SIZE]
+        rows: list[list[Any]] = []
+        for prod in page_items:
+            price = resolve_final_price(prod)
+            emoji_id = get_product_custom_emoji_id(prod.name)
+            ptype = self._catmgr_product_type(prod)
+            icon = self._catmgr_status_icon(prod, ptype)
+            rows.append([(f"{icon} {prod.name} \u2014 {price} {prod.currency}",
+                           f"admin:catmgr_show_do:{prod.id}:{slug}:{page}", emoji_id)])
+        rows.extend(self._build_pagination_rows(
+            page, total_pages, f"admin:catmgr_show_list:{slug}", f"admin:catmgr_menu:{slug}"))
+        self._send_or_edit(chat_id, message_id,
+                           f"\U0001f648 {prov.name} \u2014 Hidden Products\n\nChoose a product to show:",
+                           keyboard(rows))
+
+    def _handle_catmgr_show_do(
+        self, chat_id: int, db, product_id: int, slug: str, page: int,
+        admin_user_id: int, message_id: int | None = None, *, confirmed: bool = False
+    ) -> None:
+        """Publish (show) a provider-owned product with Phase 5B confirmation gates.
+
+        Gates (identical to _handle_catmgr_publish):
+          CDK + available          -> publish directly
+          CDK + unavailable        -> confirmation before mutation
+          team_invite + available  -> team_invite warning before mutation
+          team_invite + unavailable -> combined warning before mutation
+        """
+        product, prov = self._catmgr_resolve(db, product_id, slug)
+        if product is None:
+            self._send_or_edit(chat_id, message_id,
+                               "\u26a0\ufe0f Product not found or provider mismatch.\n\nThe catalog may have changed.",
+                               keyboard([[('\u25c0\ufe0f Back', f'admin:catmgr_show_list:{slug}:{page}'),
+                                          ('\u25c0\ufe0f Provider Menu', f'admin:catmgr_menu:{slug}')]]))
+            return
+
+        if product.store_visible:
+            self._send_or_edit(chat_id, message_id,
+                               f"\u2139\ufe0f Already visible.\n\n{product.name}",
+                               keyboard([[('\u25c0\ufe0f Back', f'admin:catmgr_show_list:{slug}:1'),
+                                          ('\u25c0\ufe0f Provider Menu', f'admin:catmgr_menu:{slug}')]]))
+            return
+
+        ptype = self._catmgr_product_type(product)
+        is_team_invite = (ptype == "team_invite")
+        is_unavailable = not product.availability
+
+        if not confirmed and (is_team_invite or is_unavailable):
+            warnings: list[str] = []
+            if is_team_invite:
+                warnings.append(
+                    "\U0001f465 This is a team-invite product.\n"
+                    "Buyers will need to provide additional information (e.g. account ID) "
+                    "before checkout can complete."
+                )
+            if is_unavailable:
+                warnings.append(
+                    "\u26a0\ufe0f The supplier currently reports this product as unavailable.\n"
+                    "Publishing it will not make it purchasable until supplier availability returns."
+                )
+            warning_text = "\n\n".join(warnings)
+            confirm_cb = f"admin:catmgr_show_confirm:{product_id}:{slug}:{page}"
+            cancel_cb  = f"admin:catmgr_show_list:{slug}:{page}"
+            self._send_or_edit(
+                chat_id, message_id,
+                f"\u26a0\ufe0f Confirm: Show Product\n\n{product.name}\n\n{warning_text}",
+                keyboard([
+                    [('\u2705 Publish Anyway', confirm_cb)],
+                    [('\u274c Cancel', cancel_cb)],
+                ])
+            )
+            return
+
+        catalog = CatalogService(db, settings=self.settings)
+        product, _ = catalog.set_product_visibility(product_id, visible=True,
+                                                    admin_telegram_id=admin_user_id)
+        note = ""
+        if not product.availability:
+            note = "\n\n\u26a0\ufe0f Product is currently unavailable from the supplier. Customers cannot purchase it until availability returns."
+        self._send_or_edit(
+            chat_id, message_id,
+            f"\U0001f441 Product Visible\n\n{product.name}\n\nThe product is now allowed to appear in the store.{note}",
+            keyboard([
+                [('\u25c0\ufe0f Back to Hidden Products', f'admin:catmgr_show_list:{slug}:1')],
+                [('\u25c0\ufe0f Provider Menu', f'admin:catmgr_menu:{slug}')],
+            ])
+        )
+
+    # ---------------------------------------------------------------------------
+    # Phase 5C: provider-scoped Reorder Products
+    # ---------------------------------------------------------------------------
+
+    def _render_catmgr_reorder_list(
+        self, chat_id: int, db, slug: str, page: int = 1, message_id: int | None = None
+    ) -> None:
+        """List visible products for a provider in display order for reordering."""
+        prov = db.scalar(select(Provider).where(Provider.slug == slug, Provider.is_active.is_(True)))
+        if prov is None:
+            self._render_catmgr_providers(chat_id, db, message_id)
+            return
+
+        products = list(db.scalars(
+            select(Product)
+            .where(Product.is_active.is_(True), Product.store_visible.is_(True),
+                   Product.provider_id == prov.id)
+            .order_by(Product.display_order.asc(), Product.id.asc())
+        ))
+        back_btn = [('\u25c0\ufe0f Back', f'admin:catmgr_menu:{slug}')]
+        if not products:
+            self._send_or_edit(chat_id, message_id,
+                               f"\U0001f522 No Visible Products\n\nNo visible {prov.name} products to reorder.",
+                               keyboard([back_btn]))
+            return
+
+        total_pages = max(1, math.ceil(len(products) / ADMIN_PAGE_SIZE))
+        page = max(1, min(page, total_pages))
+        start_idx = (page - 1) * ADMIN_PAGE_SIZE
+        page_items = products[start_idx: start_idx + ADMIN_PAGE_SIZE]
+        rows: list[list[Any]] = []
+        for idx, prod in enumerate(page_items, start=start_idx + 1):
+            emoji_id = get_product_custom_emoji_id(prod.name)
+            rows.append([(f"{idx}. {prod.name}",
+                           f"admin:catmgr_reorder_sel:{prod.id}:{slug}:{page}", emoji_id)])
+        rows.extend(self._build_pagination_rows(
+            page, total_pages, f"admin:catmgr_reorder:{slug}", f"admin:catmgr_menu:{slug}"))
+        self._send_or_edit(chat_id, message_id,
+                           f"\U0001f522 {prov.name} \u2014 Product Display Order\n"
+                           "\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n"
+                           "Select a product to change its position:",
+                           keyboard(rows))
+
+    def _render_catmgr_reorder_selected(
+        self, chat_id: int, db, product_id: int, slug: str, page: int = 1,
+        message_id: int | None = None
+    ) -> None:
+        """Show move-up/down and position-jump buttons for a product, provider-scoped."""
+        product, prov = self._catmgr_resolve(db, product_id, slug)
+        if product is None or not product.store_visible:
+            self._send_or_edit(chat_id, message_id,
+                               "\u26a0\ufe0f Product state has changed.\n\nPlease reopen the list and try again.",
+                               keyboard([[('\u25c0\ufe0f Back', f'admin:catmgr_reorder:{slug}:{page}'),
+                                          ('\u25c0\ufe0f Provider Menu', f'admin:catmgr_menu:{slug}')]]))
+            return
+
+        products = list(db.scalars(
+            select(Product)
+            .where(Product.is_active.is_(True), Product.store_visible.is_(True),
+                   Product.provider_id == prov.id)
+            .order_by(Product.display_order.asc(), Product.id.asc())
+        ))
+        total_items = len(products)
+        current_pos = next((i for i, p in enumerate(products, 1) if p.id == product_id), None)
+        if current_pos is None:
+            self._send_or_edit(chat_id, message_id,
+                               "\u26a0\ufe0f Product is not in the visible products list.",
+                               keyboard([[('\u25c0\ufe0f Back', f'admin:catmgr_reorder:{slug}:{page}')]]))
+            return
+
+        rows: list[list[Any]] = []
+        move_row = []
+        if current_pos > 1:
+            move_row.append(('\u2b06\ufe0f Move Up', f'admin:catmgr_reorder_move:{product_id}:{slug}:up:{page}'))
+        if current_pos < total_items:
+            move_row.append(('\u2b07\ufe0f Move Down', f'admin:catmgr_reorder_move:{product_id}:{slug}:down:{page}'))
+        if move_row:
+            rows.append(move_row)
+
+        pos_row: list[tuple[str, str]] = []
+        for pos in range(1, total_items + 1):
+            pos_row.append((f"[{pos}]" if pos == current_pos else f"Pos {pos}",
+                             "noop" if pos == current_pos else f"admin:catmgr_reorder_pos:{product_id}:{slug}:{pos}:{page}"))
+            if len(pos_row) == 5:
+                rows.append(pos_row)
+                pos_row = []
+        if pos_row:
+            rows.append(pos_row)
+
+        rows.append([('\u25c0\ufe0f Back to List', f'admin:catmgr_reorder:{slug}:{page}'),
+                      ('\u25c0\ufe0f Provider Menu', f'admin:catmgr_menu:{slug}')])
+        self._send_or_edit(
+            chat_id, message_id,
+            f"\U0001f522 Reorder Product\n"
+            f"\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n"
+            f"Product:  {product.name}\n"
+            f"Position: {current_pos} of {total_items}\n"
+            f"\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n\n"
+            "Choose a quick action or select target position:",
+            keyboard(rows)
+        )
+
+    def _handle_catmgr_reorder_move(
+        self, chat_id: int, db, product_id: int, slug: str, direction: str, page: int,
+        admin_user_id: int, message_id: int | None = None
+    ) -> None:
+        """Move a product up or down within its provider scope using the existing service."""
+        product, prov = self._catmgr_resolve(db, product_id, slug)
+        if product is None:
+            self._render_catmgr_reorder_list(chat_id, db, slug, page, message_id)
+            return
+        products = list(db.scalars(
+            select(Product)
+            .where(Product.is_active.is_(True), Product.store_visible.is_(True),
+                   Product.provider_id == prov.id)
+            .order_by(Product.display_order.asc(), Product.id.asc())
+        ))
+        current_pos = next((i for i, p in enumerate(products, 1) if p.id == product_id), None)
+        if current_pos is not None:
+            new_pos = current_pos - 1 if direction == "up" else current_pos + 1
+            if 1 <= new_pos <= len(products):
+                catalog = CatalogService(db, settings=self.settings)
+                catalog.reorder_product(product_id, new_pos, admin_telegram_id=admin_user_id)
+        self._render_catmgr_reorder_selected(chat_id, db, product_id, slug, page, message_id)
+
+    def _handle_catmgr_reorder_pos(
+        self, chat_id: int, db, product_id: int, slug: str, new_position: int, page: int,
+        admin_user_id: int, message_id: int | None = None
+    ) -> None:
+        """Jump a product to an absolute position within its provider scope."""
+        product, prov = self._catmgr_resolve(db, product_id, slug)
+        if product is None:
+            self._render_catmgr_reorder_list(chat_id, db, slug, page, message_id)
+            return
+        catalog = CatalogService(db, settings=self.settings)
+        try:
+            catalog.reorder_product(product_id, new_position, admin_telegram_id=admin_user_id)
+        except ValueError as exc:
+            logger.warning("catmgr_reorder_pos_failed: %s", exc)
+        self._render_catmgr_reorder_selected(chat_id, db, product_id, slug, page, message_id)
+
+    # ---------------------------------------------------------------------------
+    # Phase 5C: provider-scoped Sync This Catalog
+    # ---------------------------------------------------------------------------
+
+    def _handle_catmgr_sync(
+        self, chat_id: int, db, slug: str, message_id: int | None = None
+    ) -> None:
+        """Sync one provider's catalog explicitly by slug.
+
+        IMPORTANT: CatalogService.sync(provider_row=None) defaults to InsightX.
+        We ALWAYS pass the explicit provider_row resolved from the slug so that:
+          - admin:catmgr_sync:insightx  -> syncs InsightX only
+          - admin:catmgr_sync:reseller  -> syncs Reseller API only
+        A Reseller-triggered sync can never accidentally trigger an InsightX sync.
+        """
+        prov = db.scalar(select(Provider).where(Provider.slug == slug, Provider.is_active.is_(True)))
+        if prov is None:
+            self._render_catmgr_providers(chat_id, db, message_id)
+            return
+
+        back_btns = [[('\u25c0\ufe0f Provider Menu', f'admin:catmgr_menu:{slug}'), ('\u25c0\ufe0f Catalogs', 'admin:catmgr')]]
+        catalog = CatalogService(db, settings=self.settings)
+        try:
+            result = catalog.sync(provider_row=prov)  # explicit provider_row — never implicit/default
+            fee_label = f"{result.gateway_fee_percent}% (estimated)"
+            text = (
+                f"\U0001f504 {prov.name} Catalog Sync Complete\n\n"
+                f"Products fetched: {result.fetched}\n"
+                f"Products updated: {result.updated}\n"
+                f"Saleable: {result.saleable}\n"
+                f"Unavailable: {result.unavailable}\n\n"
+                f"Pricing:\n"
+                f"Markup: {result.markup_value}%\n"
+                f"Gateway Fee: {fee_label}\n"
+                f"Sync completed successfully."
+            )
+            self._send_or_edit(chat_id, message_id, text, keyboard(back_btns))
+        except CatalogSyncLockedError:
+            self._send_or_edit(chat_id, message_id,
+                               "\u23f3 Catalog sync is already running.\n\nPlease wait for it to finish.",
+                               keyboard(back_btns))
+        except Exception as exc:
+            logger.warning("catmgr_sync_failed slug=%s: %s", slug, exc)
+            self._send_or_edit(chat_id, message_id,
+                               f"\u274c Sync Failed ({prov.name})\n\nError: {exc}",
+                               keyboard(back_btns))
+
+    # ===========================================================================
+    # End Phase 5C
+    # ===========================================================================
 
     def _show_store(self, chat_id: int, db, message_id: int | None = None) -> None:
         settings = self.settings

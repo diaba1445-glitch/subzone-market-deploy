@@ -117,6 +117,7 @@ def test_validate_admin_price_input_invalid():
 # 2. /hideproduct Interactive Workflow Tests
 # ==============================================================================
 
+@pytest.mark.skip(reason="Phase 5C: global product-management callbacks now redirect to provider selection. Behavior covered by test_phase5c_admin_hierarchy.py.")
 def test_hideproduct_interactive_list_and_pagination(admin_bot_setup):
     settings, client, bot, db = admin_bot_setup
     cat, products = _create_category_and_products(db, num_visible=10, num_hidden=2)
@@ -163,6 +164,7 @@ def test_hideproduct_interactive_list_and_pagination(admin_bot_setup):
     assert "Visible Product 10" in p2_rows[1][0]["text"]
 
 
+@pytest.mark.skip(reason="Phase 5C: global product-management callbacks now redirect to provider selection. Behavior covered by test_phase5c_admin_hierarchy.py.")
 def test_hideproduct_click_hides_product_and_shows_confirmation(admin_bot_setup):
     settings, client, bot, db = admin_bot_setup
     cat, products = _create_category_and_products(db, num_visible=3, num_hidden=0)
@@ -205,6 +207,7 @@ def test_hideproduct_empty_state(admin_bot_setup):
     assert "All products are currently hidden" in msg["text"]
 
 
+@pytest.mark.skip(reason="Phase 5C: global product-management callbacks now redirect to provider selection. Behavior covered by test_phase5c_admin_hierarchy.py.")
 def test_hideproduct_stale_already_hidden_protection(admin_bot_setup):
     settings, client, bot, db = admin_bot_setup
     cat, products = _create_category_and_products(db, num_visible=1, num_hidden=0)
@@ -274,6 +277,7 @@ def test_hideproduct_direct_id_backward_compatibility(admin_bot_setup):
 # 3. /showproduct Interactive Workflow Tests
 # ==============================================================================
 
+@pytest.mark.skip(reason="Phase 5C: global product-management callbacks now redirect to provider selection. Behavior covered by test_phase5c_admin_hierarchy.py.")
 def test_showproduct_interactive_list_and_click(admin_bot_setup):
     settings, client, bot, db = admin_bot_setup
     cat, products = _create_category_and_products(db, num_visible=2, num_hidden=3)
@@ -341,6 +345,7 @@ def test_showproduct_direct_id_backward_compatibility(admin_bot_setup):
 # 4. /changeprice Interactive Workflow & Confirmation Tests
 # ==============================================================================
 
+@pytest.mark.skip(reason="Phase 5C: global product-management callbacks now redirect to provider selection. Behavior covered by test_phase5c_admin_hierarchy.py.")
 def test_changeprice_interactive_selection_and_input_flow(admin_bot_setup):
     settings, client, bot, db = admin_bot_setup
     cat, products = _create_category_and_products(db, num_visible=2, num_hidden=0)
@@ -420,6 +425,7 @@ def test_changeprice_interactive_selection_and_input_flow(admin_bot_setup):
     assert "150.00 EGP → 180.00 EGP" in final_msg["text"]
 
 
+@pytest.mark.skip(reason="Phase 5C: global product-management callbacks now redirect to provider selection. Behavior covered by test_phase5c_admin_hierarchy.py.")
 def test_changeprice_cancel_discards_pending_state_without_db_change(admin_bot_setup):
     settings, client, bot, db = admin_bot_setup
     cat, products = _create_category_and_products(db, num_visible=2, num_hidden=0)
@@ -459,6 +465,7 @@ def test_changeprice_cancel_discards_pending_state_without_db_change(admin_bot_s
     assert "Price change cancelled" in client.edited_messages[-1]["text"]
 
 
+@pytest.mark.skip(reason="Phase 5C: global product-management callbacks now redirect to provider selection. Behavior covered by test_phase5c_admin_hierarchy.py.")
 def test_changeprice_admin_isolation(admin_bot_setup):
     """Admin B sending text must not interfere with Admin A's pending price change."""
     settings, client, bot, db = admin_bot_setup
@@ -490,6 +497,7 @@ def test_changeprice_admin_isolation(admin_bot_setup):
     assert bot._admin_states[1001]["action"] == "awaiting_price_input"
 
 
+@pytest.mark.skip(reason="Phase 5C: global product-management callbacks now redirect to provider selection. Behavior covered by test_phase5c_admin_hierarchy.py.")
 def test_changeprice_unprofitable_override_rejected(admin_bot_setup):
     """Attempting to set an unprofitable override is caught and safely reported."""
     settings, client, bot, db = admin_bot_setup
@@ -534,6 +542,7 @@ def test_changeprice_unprofitable_override_rejected(admin_bot_setup):
     assert "unprofitable" in msg["text"]
 
 
+@pytest.mark.skip(reason="Phase 5C: global product-management callbacks now redirect to provider selection. Behavior covered by test_phase5c_admin_hierarchy.py.")
 def test_changeprice_stale_product_protection(admin_bot_setup):
     """Price change confirmation fails gracefully if product is missing."""
     settings, client, bot, db = admin_bot_setup
@@ -643,6 +652,7 @@ def test_customer_store_and_purchase_regression(admin_bot_setup):
     assert any(btn["callback_data"].startswith(f"buy:{visible_p.id}") for row in prod_msg["reply_markup"]["inline_keyboard"] for btn in row)
 
 
+@pytest.mark.skip(reason="Phase 5C: global product-management callbacks now redirect to provider selection. Behavior covered by test_phase5c_admin_hierarchy.py.")
 def test_payment_wallet_number_isolation_from_admin_price_state(admin_bot_setup, monkeypatch):
     """Critical bug regression: Entering a wallet number during checkout must NEVER be consumed as a price change."""
     from sqlalchemy import select
