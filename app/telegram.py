@@ -386,6 +386,10 @@ class TelegramBot:
         # --- Admin commands ---
         elif cmd == "/admin" and self._is_admin(uid):
             self._show_admin_menu(chat_id)
+        elif cmd in {"/catmgr", "/catalogs", "/catalog"} and self._is_admin(uid):
+            self._render_catmgr_providers(chat_id, db)
+        elif cmd == "/reorder" and self._is_admin(uid):
+            self._render_admin_reorder_list(chat_id, db, 1)
 
         # --- Admin pricing and catalog commands ---
         elif cmd == "/pricing" and self._is_admin(uid):
@@ -792,29 +796,30 @@ class TelegramBot:
         return product, prov
 
     def _render_catmgr_providers(self, chat_id: int, db, message_id: int | None = None) -> None:
-        """Provider selection screen — shows every active provider with product count."""
+        """Provider selection screen — shows every active provider with product count and global store reorder."""
         providers = list(
             db.scalars(select(Provider).where(Provider.is_active.is_(True)).order_by(Provider.id))
         )
         if not providers:
             self._send_or_edit(
                 chat_id, message_id,
-                "📦 Provider Catalog\n\n⚠️ No active providers found.",
+                "📦 Catalog Manager\n\n⚠️ No active providers found.",
                 keyboard([[('◀️ Admin Menu', 'admin_menu')]])
             )
             return
 
         rows: list[list[Any]] = []
+        rows.append([('🔢 Reorder Store Catalog (Mixed)', 'admin:reorder:1')])
         for prov in providers:
             cnt = db.scalar(
                 select(func.count()).select_from(Product).where(Product.provider_id == prov.id)
             )
-            rows.append([(f"\U0001f3ea {prov.name} ({cnt})", f"admin:catmgr_menu:{prov.slug}")])
+            rows.append([(f"🏪 {prov.name} ({cnt} prods)", f"admin:catmgr_menu:{prov.slug}")])
 
         rows.append([('◀️ Admin Menu', 'admin_menu')])
         self._send_or_edit(
             chat_id, message_id,
-            "📦 Provider Catalog\n━━━━━━━━━━━━━━━━━━━━\nChoose a provider to manage:",
+            "📦 Catalog Manager\n━━━━━━━━━━━━━━━━━━━━\nReorder the mixed store catalog or manage by provider:",
             keyboard(rows)
         )
 
@@ -1838,7 +1843,9 @@ class TelegramBot:
             elif data.startswith("admin:show_page:") and self._is_admin(user["id"]):
                 self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:reorder:") and self._is_admin(user["id"]):
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                page_str = data[len("admin:reorder:"):]
+                page = int(page_str) if page_str.isdigit() else 1
+                self._render_admin_reorder_list(chat_id, db, page, message.get("message_id"))
             elif data.startswith("admin:change_price:") and self._is_admin(user["id"]):
                 self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:price_confirm:") and self._is_admin(user["id"]):
@@ -1848,11 +1855,22 @@ class TelegramBot:
             elif data.startswith("admin:show_product:") and self._is_admin(user["id"]):
                 self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:reorder_sel:") and self._is_admin(user["id"]):
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                parts = data.split(":")
+                pid = int(parts[2]) if len(parts) > 2 else 0
+                page = int(parts[3]) if len(parts) > 3 else 1
+                self._render_admin_reorder_selected(chat_id, db, pid, page, message.get("message_id"))
             elif data.startswith("admin:reorder_move:") and self._is_admin(user["id"]):
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                parts = data.split(":")
+                pid = int(parts[2]) if len(parts) > 2 else 0
+                direction = parts[3] if len(parts) > 3 else "up"
+                page = int(parts[4]) if len(parts) > 4 else 1
+                self._handle_admin_reorder_move_click(chat_id, db, pid, direction, page, user["id"], message.get("message_id"))
             elif data.startswith("admin:reorder_pos:") and self._is_admin(user["id"]):
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                parts = data.split(":")
+                pid = int(parts[2]) if len(parts) > 2 else 0
+                new_pos = int(parts[3]) if len(parts) > 3 else 1
+                page = int(parts[4]) if len(parts) > 4 else 1
+                self._handle_admin_reorder_pos_click(chat_id, db, pid, new_pos, page, user["id"], message.get("message_id"))
             # ── Phase 5B: Admin Provider Catalog Management (Manage Products) ────
             elif data == "admin:catmgr" and self._is_admin(user["id"]):
                 self._render_catmgr_providers(chat_id, db, message.get("message_id"))
@@ -2553,7 +2571,7 @@ class TelegramBot:
     ) -> None:
         """Move a product up or down within its provider scope using the existing service."""
         product, prov = self._catmgr_resolve(db, product_id, slug)
-        if product is None:
+        if product is None or prov is None:
             self._render_catmgr_reorder_list(chat_id, db, slug, page, message_id)
             return
         products = list(db.scalars(
@@ -2567,7 +2585,7 @@ class TelegramBot:
             new_pos = current_pos - 1 if direction == "up" else current_pos + 1
             if 1 <= new_pos <= len(products):
                 catalog = CatalogService(db, settings=self.settings)
-                catalog.reorder_product(product_id, new_pos, admin_telegram_id=admin_user_id)
+                catalog.reorder_product(product_id, new_pos, admin_telegram_id=admin_user_id, provider_id=prov.id)
         self._render_catmgr_reorder_selected(chat_id, db, product_id, slug, page, message_id)
 
     def _handle_catmgr_reorder_pos(
@@ -2576,12 +2594,12 @@ class TelegramBot:
     ) -> None:
         """Jump a product to an absolute position within its provider scope."""
         product, prov = self._catmgr_resolve(db, product_id, slug)
-        if product is None:
+        if product is None or prov is None:
             self._render_catmgr_reorder_list(chat_id, db, slug, page, message_id)
             return
         catalog = CatalogService(db, settings=self.settings)
         try:
-            catalog.reorder_product(product_id, new_position, admin_telegram_id=admin_user_id)
+            catalog.reorder_product(product_id, new_position, admin_telegram_id=admin_user_id, provider_id=prov.id)
         except ValueError as exc:
             logger.warning("catmgr_reorder_pos_failed: %s", exc)
         self._render_catmgr_reorder_selected(chat_id, db, product_id, slug, page, message_id)
@@ -3357,8 +3375,8 @@ class TelegramBot:
         catalog = CatalogService(db, settings=self.settings)
         products = catalog.list_reorderable_products()
         if not products:
-            text = "🔢 Product Display Order\n\nNo visible products found."
-            self._send_or_edit(chat_id, message_id, text, keyboard([[('◀️ Admin Menu', 'admin_pricing')]]))
+            text = "🔢 Store Catalog Display Order\n\nNo visible products found in the store."
+            self._send_or_edit(chat_id, message_id, text, keyboard([[('◀️ Catalogs', 'admin:catmgr'), ('◀️ Admin Menu', 'admin_menu')]]))
             return
 
         total_items = len(products)
@@ -3373,11 +3391,17 @@ class TelegramBot:
             emoji_id = get_product_custom_emoji_id(prod.name)
             rows.append([(f"{idx}. {prod.name}", f"admin:reorder_sel:{prod.id}:{page}", emoji_id)])
 
-        rows.extend(self._build_pagination_rows(page, total_pages, "admin:reorder", "admin:visibility_cancel"))
+        if total_pages > 1:
+            prev_btn = ('◀️', f'admin:reorder:{page - 1}') if page > 1 else (' ', 'noop')
+            page_btn = (f'{page} / {total_pages}', 'noop')
+            next_btn = ('▶️', f'admin:reorder:{page + 1}') if page < total_pages else (' ', 'noop')
+            rows.append([prev_btn, page_btn, next_btn])
+
+        rows.append([('◀️ Catalogs', 'admin:catmgr'), ('◀️ Admin Menu', 'admin_menu')])
         text = (
-            "🔢 Product Display Order\n"
+            "🔢 Store Catalog Display Order (Mixed)\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "Select a product to change its position:"
+            "Select a product from any provider to change its position in the store:"
         )
         self._send_or_edit(chat_id, message_id, text, keyboard(rows))
 
@@ -3390,7 +3414,7 @@ class TelegramBot:
                 chat_id,
                 message_id,
                 "⚠️ Product state has changed.\n\nPlease reopen the list and try again.",
-                keyboard([[('🔄 Back to Products', f'admin:reorder:{page}'), ('◀️ Admin Menu', 'admin_pricing')]])
+                keyboard([[('🔄 Back to Products', f'admin:reorder:{page}'), ('◀️ Catalogs', 'admin:catmgr')]])
             )
             return
 
@@ -3409,7 +3433,7 @@ class TelegramBot:
                 chat_id,
                 message_id,
                 "⚠️ Product is not in the visible products list.",
-                keyboard([[('🔄 Back to Products', f'admin:reorder:{page}'), ('◀️ Admin Menu', 'admin_pricing')]])
+                keyboard([[('🔄 Back to Products', f'admin:reorder:{page}'), ('◀️ Catalogs', 'admin:catmgr')]])
             )
             return
 
@@ -3436,7 +3460,7 @@ class TelegramBot:
         if pos_row:
             rows.append(pos_row)
 
-        rows.append([('◀️ Back to List', f'admin:reorder:{page}'), ('◀️ Admin Menu', 'admin_pricing')])
+        rows.append([('◀️ Back to List', f'admin:reorder:{page}'), ('◀️ Catalogs', 'admin:catmgr')])
 
         text = (
             f"🔢 Reorder Product\n"

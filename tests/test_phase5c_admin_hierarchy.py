@@ -260,14 +260,10 @@ class TestLegacyCallbackRedirects:
         "admin:price_page:1",
         "admin:hide_page:1",
         "admin:show_page:1",
-        "admin:reorder:1",
         "admin:change_price:42",
         "admin:price_confirm:42",
         "admin:hide_product:42",
         "admin:show_product:42",
-        "admin:reorder_sel:42",
-        "admin:reorder_move:42:up",
-        "admin:reorder_pos:42:1",
     ]
 
     @pytest.mark.parametrize("cb", LEGACY_CALLBACKS)
@@ -329,6 +325,17 @@ class TestCatmgrProviderList:
         assert "InsightX" in content
         assert "Reseller API" in content
 
+    def test_catmgr_has_reorder_mixed_button(self, bot_setup):
+        """admin:catmgr must contain a button to reorder the mixed store catalog."""
+        _, client, bot, db = bot_setup
+        _make_provider(db, "insightx", "InsightX", 1)
+        db.commit()
+        _callback(bot, ADMIN, "admin:catmgr")
+        cbs = _all_button_callbacks(client)
+        assert "admin:reorder:1" in cbs
+        content = _msg_content(client)
+        assert "Reorder Store Catalog" in content
+
     def test_catmgr_buttons_link_to_provider_menu(self, bot_setup):
         """Provider buttons must link to admin:catmgr_menu:<slug>."""
         _, client, bot, db = bot_setup
@@ -347,7 +354,7 @@ class TestCatmgrProviderList:
         after = len(client.sent_messages) + len(client.edited_messages)
         if after > before:
             content = _msg_content(client)
-            assert "Provider Catalog" not in content
+            assert "Catalog Manager" not in content
 
 
 # ---------------------------------------------------------------------------
@@ -705,6 +712,49 @@ class TestCatmgrReorderList:
         db.refresh(rs_prod)
         # display_order of RS product must not change
         assert rs_prod.display_order == orig_order
+
+    def test_reorder_pos_multi_provider_can_select_any_position_in_provider_scope(self, bot_setup):
+        """In a multi-provider setup, admin can move any product to any position (e.g. 10 of 11) within that provider."""
+        _, client, bot, db = bot_setup
+        ix = _make_provider(db, "insightx", "InsightX", 1)
+        rs = _make_provider(db, "reseller", "Reseller API", 2)
+
+        # Provider 1 has 3 products (display orders 10, 20, 30)
+        ix_prods = [_make_product(db, ix, name=f"IX Prod {i}", supplier_id=f"ix-prod-{i}", visible=True) for i in range(1, 4)]
+        for i, p in enumerate(ix_prods):
+            p.display_order = (i + 1) * 10
+
+        # Provider 2 has 11 products (display orders 40 .. 140)
+        rs_prods = [_make_product(db, rs, name=f"RS Prod {i}", supplier_id=f"rs-prod-{i}", visible=True) for i in range(1, 12)]
+        for i, p in enumerate(rs_prods):
+            p.display_order = 40 + (i * 10)
+        db.commit()
+
+        # Product 3 of Reseller (currently at pos 3, display_order 60)
+        p3 = rs_prods[2]
+        assert p3.name == "RS Prod 3"
+
+        # Reorder p3 to position 10 of 11 in Reseller
+        _callback(bot, ADMIN, f"admin:catmgr_reorder_pos:{p3.id}:reseller:10:1")
+
+        # Refresh and verify reseller product order
+        reseller_visible = list(db.scalars(
+            select(Product)
+            .where(Product.provider_id == rs.id, Product.store_visible.is_(True))
+            .order_by(Product.display_order.asc(), Product.id.asc())
+        ))
+        reseller_names = [p.name for p in reseller_visible]
+        assert reseller_names[9] == "RS Prod 3"  # 10th item (index 9)
+        assert len(reseller_visible) == 11
+
+        # Verify InsightX products were untouched
+        ix_visible = list(db.scalars(
+            select(Product)
+            .where(Product.provider_id == ix.id, Product.store_visible.is_(True))
+            .order_by(Product.display_order.asc(), Product.id.asc())
+        ))
+        assert [p.name for p in ix_visible] == ["IX Prod 1", "IX Prod 2", "IX Prod 3"]
+        assert [p.display_order for p in ix_visible] == [10, 20, 30]
 
 
 # ---------------------------------------------------------------------------

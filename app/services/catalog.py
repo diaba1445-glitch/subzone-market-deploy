@@ -136,9 +136,17 @@ class CatalogService:
         return list(self.db.scalars(query))
 
     def reorder_product(
-        self, product_id: int, new_position: int, admin_telegram_id: int | None = None
+        self,
+        product_id: int,
+        new_position: int,
+        admin_telegram_id: int | None = None,
+        provider_id: int | None = None,
     ) -> tuple[Product, list[Product]]:
-        """Move a product to 1-based `new_position` among visible products and renumber with gap=10.
+        """Move a product to 1-based `new_position` among visible products.
+
+        If `provider_id` is specified, reordering is scoped to products of that provider,
+        preserving the relative display order slots of that provider.
+        If `provider_id` is None, all visible products are reordered globally with gap=10.
 
         Returns (target_product, updated_products_list).
         """
@@ -149,12 +157,17 @@ class CatalogService:
         if not target.store_visible or not target.is_active:
             raise ValueError("Only visible products can be reordered")
 
-        # Load all visible products in current display order
+        # Load visible products in current display order (optionally scoped to provider_id)
+        query = (
+            select(Product)
+            .where(Product.is_active.is_(True), Product.store_visible.is_(True))
+        )
+        if provider_id is not None:
+            query = query.where(Product.provider_id == provider_id)
+
         products = list(
             self.db.scalars(
-                select(Product)
-                .where(Product.is_active.is_(True), Product.store_visible.is_(True))
-                .order_by(Product.display_order.asc(), Product.id.asc())
+                query.order_by(Product.display_order.asc(), Product.id.asc())
             )
         )
 
@@ -174,9 +187,27 @@ class CatalogService:
         target_idx = max(0, min(len(products), new_position - 1))
         products.insert(target_idx, target)
 
-        # Renumber all visible products with gap of 10
-        for idx, prod in enumerate(products):
-            prod.display_order = (idx + 1) * 10
+        if provider_id is None:
+            # Global reordering: Renumber all visible products with gap of 10
+            for idx, prod in enumerate(products):
+                prod.display_order = (idx + 1) * 10
+        else:
+            # Provider-scoped reordering:
+            # Check if existing orders are distinct and sorted
+            existing_orders = [p.display_order for p in products]
+            distinct_orders = sorted(set(existing_orders))
+            if len(distinct_orders) == len(products):
+                for idx, prod in enumerate(products):
+                    prod.display_order = distinct_orders[idx]
+            else:
+                # Re-space this provider's display orders with gap of 10
+                min_order = min((p.display_order for p in products if p.display_order > 0), default=0)
+                if min_order <= 0:
+                    base = (provider_id or 1) * 1000
+                else:
+                    base = min_order
+                for idx, prod in enumerate(products):
+                    prod.display_order = base + ((idx + 1) * 10)
 
         audit = AuditLog(
             actor_type="admin",
@@ -185,6 +216,7 @@ class CatalogService:
             details={
                 "product_id": target.id,
                 "product_name": target.name,
+                "provider_id": provider_id,
                 "old_position": old_idx + 1,
                 "new_position": target_idx + 1,
                 "total_visible_products": len(products),
