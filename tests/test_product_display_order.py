@@ -483,7 +483,7 @@ def test_visual_status_and_custom_emoji_in_buttons(db, settings):
 
     # First button (Gemini Pro - available)
     btn_0 = kb[0][0]
-    assert "🟢 Gemini Pro 18 Months — 200.00 EGP" in btn_0["text"]
+    assert "🟢 (10) Gemini Pro 18 Months — 200.00 EGP" in btn_0["text"]
     assert "icon_custom_emoji_id" in btn_0
     assert btn_0["callback_data"] == f"prod:{zeta.id}:1"
 

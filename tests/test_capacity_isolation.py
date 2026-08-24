@@ -148,22 +148,17 @@ class TestCacheIsolation:
         # Reseller slot must be empty
         assert "reseller" not in SupplierCapacityService._cached_snapshots
 
-    def test_reseller_snapshot_always_none(self, db):
-        """Reseller preflight is explicitly disabled -- get_capacity_snapshot returns None."""
-        settings = _settings()
-        svc = SupplierCapacityService(db, settings)
-        snap = svc.get_capacity_snapshot(provider_slug="reseller")
-        assert snap is None
-
-    def test_reseller_snapshot_none_even_with_force_refresh(self, db):
+    def test_reseller_snapshot_fetches_reseller_balance(self, db):
+        """Reseller preflight fetches and caches Reseller API balance."""
         settings = _settings()
         mock_provider = MagicMock()
         mock_provider.get_balance.return_value = {"balance": "999"}
+        mock_provider.get_products.return_value = []
         svc = SupplierCapacityService(db, settings, supplier_provider=mock_provider)
         snap = svc.get_capacity_snapshot(force_refresh=True, provider_slug="reseller")
-        assert snap is None
-        # Provider should NOT have been called for Reseller
-        mock_provider.get_balance.assert_not_called()
+        assert snap is not None
+        assert snap.balance_usdt == Decimal("999")
+        mock_provider.get_balance.assert_called_once()
 
 
 class TestResetCacheIsolation:
@@ -209,21 +204,53 @@ class TestIsResellerProduct:
 
 
 class TestGetProductCapacityProvider:
-    def test_reseller_product_capacity_not_constrained_by_local_check(self, db):
-        """Reseller capacity should not call InsightX balance; product should appear purchasable."""
+    def test_reseller_product_capacity_zero_balance_is_out_of_stock(self, db):
+        """Reseller product with 0 balance must have available_quantity=0 and is_purchasable=False."""
         product = _reseller_product(db)
         settings = _settings()
 
         mock_provider = MagicMock()
-        # If InsightX IS called, return balance=0 (would make is_purchasable=False)
-        mock_provider.get_balance.return_value = {"balance": "0"}
-        mock_provider.get_products.return_value = []
+        mock_provider.get_balance.return_value = {"balance": "0.00"}
+        mock_provider.get_products.return_value = [
+            {
+                "supplier_product_id": "RS-1",
+                "stock": 10,
+                "availability": True,
+                "your_unit_price": "8.00",
+            }
+        ]
 
         svc = SupplierCapacityService(db, settings, supplier_provider=mock_provider)
-        cap = svc.get_product_capacity(product)
+        cap = svc.get_product_capacity(product, live=True)
 
-        # InsightX should NOT have been called for a Reseller product
-        mock_provider.get_balance.assert_not_called()
+        mock_provider.get_balance.assert_called_once()
+        assert cap.available_quantity == 0
+        assert cap.is_purchasable is False
+        assert "zero" in (cap.reason or "").lower() or "cannot cover" in (cap.reason or "").lower()
+
+    def test_reseller_product_capacity_positive_balance_is_purchasable(self, db):
+        """Reseller product with sufficient balance calculates available quantity."""
+        product = _reseller_product(db)
+        settings = _settings()
+
+        mock_provider = MagicMock()
+        # Balance = 80, Unit cost = 8 -> balance capacity = 10; stock = 5 -> available = 5
+        mock_provider.get_balance.return_value = {"balance": "80.00"}
+        mock_provider.get_products.return_value = [
+            {
+                "supplier_product_id": "RS-1",
+                "stock": 5,
+                "availability": True,
+                "your_unit_price": "8.00",
+            }
+        ]
+
+        svc = SupplierCapacityService(db, settings, supplier_provider=mock_provider)
+        cap = svc.get_product_capacity(product, live=True)
+
+        mock_provider.get_balance.assert_called_once()
+        assert cap.available_quantity == 5
+        assert cap.is_purchasable is True
 
     def test_insightx_product_capacity_uses_insightx_balance(self, db):
         product = _insightx_product(db)

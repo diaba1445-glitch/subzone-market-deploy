@@ -104,7 +104,7 @@ def calculate_product_capacity(
 
 
 class SupplierCapacityService:
-    # Per-provider snapshot cache keyed by provider slug (e.g. "insightx").
+    # Per-provider snapshot cache keyed by provider slug (e.g. "insightx", "reseller").
     # Each provider gets its own cache entry so that InsightX balance can never
     # contaminate Reseller capacity checks and vice versa.
     _cached_snapshots: dict[str, CapacitySnapshot] = {}
@@ -113,10 +113,7 @@ class SupplierCapacityService:
 
     # Provider slug constant for InsightX (source of truth for existing products)
     _INSIGHTX_SLUG = "insightx"
-    # Provider slugs for which local capacity preflight is explicitly DISABLED.
-    # Reseller API returns insufficient_balance on create_order; local balance
-    # check deferred until currency semantics are established (Phase 4).
-    _PREFLIGHT_DISABLED_SLUGS = {"reseller"}
+    _RESELLER_SLUG = "reseller"
 
     @classmethod
     def reset_cache(cls, provider_slug: str | None = None) -> None:
@@ -149,27 +146,38 @@ class SupplierCapacityService:
             meta.get("reseller_product_type")
             or meta.get("reseller_slug")
             or meta.get("reseller_raw_unit_price")
+            or (product.provider and getattr(product.provider, "slug", "") == "reseller")
         )
 
-    def _get_provider(self) -> SupplierProvider | None:
-        """Return the InsightX provider instance, or None if not configured."""
+    def _get_provider(self, *args, **kwargs) -> SupplierProvider | None:
+        """Return the provider adapter instance for the given provider slug."""
         if self.supplier_provider is not None:
             return self.supplier_provider
-        if not self.settings.supplier_is_configured():
-            return None
-        from ..providers.insightx import InsightXProvider
-
-        # In automated test runs where InsightX is not mocked/passed, avoid real network requests
-        if os.environ.get("PYTEST_CURRENT_TEST"):
-            if getattr(InsightXProvider.get_balance, "__qualname__", "") == "InsightXProvider.get_balance":
+        provider_slug = args[0] if args else kwargs.get("provider_slug", self._INSIGHTX_SLUG)
+        if provider_slug == self._INSIGHTX_SLUG:
+            if not self.settings.supplier_is_configured():
                 return None
-        return InsightXProvider(self.settings)
+            from ..providers.insightx import InsightXProvider
+            if os.environ.get("PYTEST_CURRENT_TEST"):
+                if getattr(InsightXProvider.get_balance, "__qualname__", "") == "InsightXProvider.get_balance":
+                    return None
+            return InsightXProvider(self.settings)
+        elif provider_slug == self._RESELLER_SLUG:
+            if not self.settings.reseller_is_configured():
+                return None
+            from ..providers.reseller import ResellerAPIProvider
+            if os.environ.get("PYTEST_CURRENT_TEST"):
+                if getattr(ResellerAPIProvider.get_balance, "__qualname__", "") == "ResellerAPIProvider.get_balance":
+                    return None
+            return ResellerAPIProvider(self.settings)
+        return None
 
-    # Alias kept for callers that explicitly name the InsightX context.
+    # Aliases kept for callers that explicitly name the InsightX context or slug.
     _get_insightx_provider = _get_provider
+    _get_provider_for_slug = _get_provider
 
     def extract_supplier_cost_usdt(self, product: Product) -> Decimal | None:
-        """Extract the unit supplier acquisition cost in USDT."""
+        """Extract the unit supplier acquisition cost in USDT (InsightX)."""
         meta = product.product_metadata or {}
         if meta.get("supplier_currency") == "USDT" and meta.get("supplier_source_cost"):
             try:
@@ -195,25 +203,37 @@ class SupplierCapacityService:
                 pass
         return None
 
+    def extract_supplier_cost(self, product: Product) -> Decimal | None:
+        """Extract the unit supplier acquisition cost in the supplier's native currency."""
+        meta = product.product_metadata or {}
+        if self._is_reseller_product(product):
+            raw_cost = (
+                meta.get("reseller_raw_unit_price")
+                or meta.get("supplier_source_cost")
+            )
+            if raw_cost is not None:
+                try:
+                    return money(Decimal(str(raw_cost)))
+                except (ValueError, TypeError):
+                    pass
+            raw = meta.get("supplier_raw") or {}
+            raw_cost = raw.get("your_unit_price") or raw.get("supplier_cost") or raw.get("price")
+            if raw_cost is not None:
+                try:
+                    return money(Decimal(str(raw_cost)))
+                except (ValueError, TypeError):
+                    pass
+            return money(product.supplier_cost)
+
+        return self.extract_supplier_cost_usdt(product)
+
     def get_capacity_snapshot(
         self,
         force_refresh: bool = False,
         ttl_seconds: int = DEFAULT_CACHE_TTL_SECONDS,
         provider_slug: str = _INSIGHTX_SLUG,
     ) -> CapacitySnapshot | None:
-        """Fetch or return a cached snapshot for the given provider.
-
-        Cache is keyed by provider_slug so InsightX and Reseller never share
-        a snapshot. Provider B (Reseller) preflight is explicitly bypassed:
-        calling this for a Reseller product returns None immediately, which
-        causes _compute_product_capacity_from_snapshot to use local fallback
-        values (stock from DB, balance_usdt=999999 — unlimited from our side).
-        The Reseller API itself enforces balance limits on create_order.
-        """
-        # Explicit bypass for providers with disabled preflight
-        if provider_slug in self._PREFLIGHT_DISABLED_SLUGS:
-            return None
-
+        """Fetch or return a cached snapshot for the given provider slug."""
         now = time.time()
 
         # Fast path: check per-provider cache entry without lock if valid
@@ -229,13 +249,21 @@ class SupplierCapacityService:
                 if (now - cached.timestamp) < ttl_seconds:
                     return cached
 
-            provider = self._get_provider()
+            try:
+                if provider_slug == self._INSIGHTX_SLUG:
+                    provider = self._get_provider()
+                else:
+                    provider = self._get_provider(provider_slug)
+            except TypeError:
+                provider = self._get_provider()
+
             if provider is None:
                 return SupplierCapacityService._cached_snapshots.get(provider_slug)
 
             try:
                 balance_info = provider.get_balance()
-                balance_usdt = Decimal(str(balance_info.get("balance") or balance_info.get("balance_usdt") or 0))
+                balance_raw = balance_info.get("balance") or balance_info.get("balance_usdt") or 0
+                balance_val = Decimal(str(balance_raw))
 
                 product_map: dict[str, dict[str, Any]] = {}
                 if hasattr(provider, "get_products"):
@@ -244,16 +272,24 @@ class SupplierCapacityService:
                         for p in products_raw:
                             pid = str(p.get("supplier_product_id") or p.get("id") or p.get("product_id") or "")
                             if pid:
+                                raw_price = (
+                                    p.get("your_unit_price")
+                                    or p.get("price_usdt")
+                                    or p.get("base_price_usdt")
+                                    or p.get("price")
+                                    or p.get("supplier_cost")
+                                    or 0
+                                )
                                 product_map[pid] = {
                                     "stock": int(p.get("stock", 0)) if p.get("stock") is not None else 0,
                                     "available": bool(p.get("availability", p.get("available", True))),
-                                    "price_usdt": Decimal(str(p.get("price_usdt") or p.get("base_price_usdt") or p.get("price") or 0)),
+                                    "price_native": Decimal(str(raw_price)),
                                 }
                     except Exception:
                         pass
 
                 snapshot = CapacitySnapshot(
-                    balance_usdt=balance_usdt,
+                    balance_usdt=balance_val,
                     supplier_products=product_map,
                     timestamp=now,
                 )
@@ -264,35 +300,35 @@ class SupplierCapacityService:
                 return SupplierCapacityService._cached_snapshots.get(provider_slug)
 
     def _compute_product_capacity_from_snapshot(self, product: Product, snapshot: CapacitySnapshot | None) -> ProductCapacity:
-        cost_usdt = self.extract_supplier_cost_usdt(product)
+        cost = self.extract_supplier_cost(product)
         if snapshot is not None and product.supplier_product_id in snapshot.supplier_products:
             supp_data = snapshot.supplier_products[product.supplier_product_id]
             stock = supp_data["stock"]
             supp_available = supp_data["available"]
-            if supp_data["price_usdt"] > Decimal("0"):
-                cost_usdt = supp_data["price_usdt"]
-            balance_usdt = snapshot.balance_usdt
+            if supp_data.get("price_native") and supp_data["price_native"] > Decimal("0"):
+                cost = supp_data["price_native"]
+            balance = snapshot.balance_usdt
         elif snapshot is not None:
             # Fallback to product model metadata when item is not in supplier product catalog
             meta = product.product_metadata or {}
             raw = meta.get("supplier_raw") or {}
             stock = int(meta.get("supplier_stock", raw.get("stock", 10))) if (meta.get("supplier_stock") is not None or raw.get("stock") is not None) else 10
             supp_available = bool(product.availability and product.is_active)
-            balance_usdt = snapshot.balance_usdt
+            balance = snapshot.balance_usdt
         else:
             # Supplier not configured or unmocked test mode — fallback to local DB metadata
             meta = product.product_metadata or {}
             raw = meta.get("supplier_raw") or {}
             stock = int(meta.get("supplier_stock", raw.get("stock", 10))) if (meta.get("supplier_stock") is not None or raw.get("stock") is not None) else 10
             supp_available = bool(product.availability and product.is_active)
-            balance_usdt = Decimal("999999")
+            balance = Decimal("999999")
 
         # Admin store visibility overrides supplier availability
         if not product.store_visible or not product.is_active:
             supp_available = False
 
-        balance_cap = int(balance_usdt // cost_usdt) if (cost_usdt and cost_usdt > 0 and balance_usdt > 0) else 0
-        avail_qty = calculate_product_capacity(balance_usdt, cost_usdt, stock, supp_available)
+        balance_cap = int(balance // cost) if (cost and cost > 0 and balance > 0) else 0
+        avail_qty = calculate_product_capacity(balance, cost, stock, supp_available)
 
         is_purchasable = (avail_qty > 0) and product.store_visible and product.is_active
         reason = None
@@ -301,21 +337,21 @@ class SupplierCapacityService:
                 reason = "Supplier reports product unavailable"
             elif stock <= 0:
                 reason = "Supplier stock is empty (stock=0)"
-            elif balance_usdt <= 0:
+            elif balance <= 0:
                 reason = "Supplier account balance is zero"
             elif balance_cap <= 0:
                 reason = "Supplier account balance cannot cover single unit cost"
-            elif cost_usdt is None or cost_usdt <= 0:
+            elif cost is None or cost <= 0:
                 reason = "Missing or invalid supplier acquisition cost"
 
         cap = ProductCapacity(
             product_id=product.id,
             product_name=product.name,
             supplier_product_id=product.supplier_product_id,
-            supplier_cost_usdt=cost_usdt,
+            supplier_cost_usdt=cost,
             supplier_stock=stock,
             supplier_available=supp_available,
-            balance_usdt=balance_usdt,
+            balance_usdt=balance,
             balance_capacity=balance_cap,
             available_quantity=avail_qty,
             is_purchasable=is_purchasable,
@@ -325,17 +361,17 @@ class SupplierCapacityService:
         # Embed all values directly in the message string — Railway's log viewer
         # shows only the JSON "message" key, not the other top-level JSON fields,
         # so structured extra={"fields": ...} is invisible there.
-        cost_str = str(cost_usdt) if cost_usdt is not None else "None"
+        cost_str = str(cost) if cost is not None else "None"
         reason_str = reason or "ok"
         logger.info(
-            'PRODUCT_CAPACITY product="%s" supplier_id="%s" cost_usdt=%s '
-            "balance_usdt=%s stock=%s supplier_available=%s "
+            'PRODUCT_CAPACITY product="%s" supplier_id="%s" cost=%s '
+            "balance=%s stock=%s supplier_available=%s "
             "balance_capacity=%s available_quantity=%s purchasable=%s "
             'reason="%s"',
             product.name,
             product.supplier_product_id,
             cost_str,
-            str(balance_usdt),
+            str(balance),
             stock,
             supp_available,
             balance_cap,
@@ -346,31 +382,27 @@ class SupplierCapacityService:
         return cap
 
     def get_product_capacity(self, product: Product, live: bool = False) -> ProductCapacity:
-        """Calculate capacity for a single product.
-
-        For Reseller products (provider B): preflight explicitly disabled.
-        Returns snapshot=None which causes unlimited local capacity (API enforces limits).
-        """
-        if self._is_reseller_product(product):
-            # Reseller preflight disabled in Phase 3. See module docstring.
-            return self._compute_product_capacity_from_snapshot(product, None)
-        snapshot = self.get_capacity_snapshot(force_refresh=live, provider_slug=self._INSIGHTX_SLUG)
+        """Calculate capacity for a single product using its provider's balance and stock."""
+        slug = self._RESELLER_SLUG if self._is_reseller_product(product) else self._INSIGHTX_SLUG
+        snapshot = self.get_capacity_snapshot(force_refresh=live, provider_slug=slug)
         return self._compute_product_capacity_from_snapshot(product, snapshot)
 
     def get_category_capacities(self, products: list[Product]) -> dict[int, ProductCapacity]:
-        """Fetch snapshot once and compute capacity for every product in the list.
+        """Fetch snapshot once per provider and compute capacity for every product in the list."""
+        insightx_snapshot = None
+        reseller_snapshot = None
+        has_insightx = any(not self._is_reseller_product(p) for p in products)
+        has_reseller = any(self._is_reseller_product(p) for p in products)
 
-        InsightX products use the InsightX snapshot.
-        Reseller products use local fallback (preflight disabled).
-        """
-        insightx_snapshot = self.get_capacity_snapshot(force_refresh=False, provider_slug=self._INSIGHTX_SLUG)
+        if has_insightx:
+            insightx_snapshot = self.get_capacity_snapshot(force_refresh=False, provider_slug=self._INSIGHTX_SLUG)
+        if has_reseller:
+            reseller_snapshot = self.get_capacity_snapshot(force_refresh=False, provider_slug=self._RESELLER_SLUG)
+
         capacities: dict[int, ProductCapacity] = {}
         for p in products:
-            if self._is_reseller_product(p):
-                # Reseller: no preflight; use local metadata fallback
-                capacities[p.id] = self._compute_product_capacity_from_snapshot(p, None)
-            else:
-                capacities[p.id] = self._compute_product_capacity_from_snapshot(p, insightx_snapshot)
+            snap = reseller_snapshot if self._is_reseller_product(p) else insightx_snapshot
+            capacities[p.id] = self._compute_product_capacity_from_snapshot(p, snap)
 
         balance_usdt = insightx_snapshot.balance_usdt if insightx_snapshot else Decimal("0")
         with_stock = sum(1 for c in capacities.values() if c.supplier_stock > 0)

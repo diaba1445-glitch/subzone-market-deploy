@@ -2602,7 +2602,7 @@ class TelegramBot:
             avail_qty = cap.available_quantity if cap else 0
 
             if avail_qty > 0 and product.store_visible and product.is_active and product.availability:
-                button_text = f"🟢 {product.name} — {price} {product.currency}"
+                button_text = f"🟢 ({avail_qty}) {product.name} — {price} {product.currency}"
             else:
                 button_text = f"❌ {product.name} — OUT OF STOCK"
 

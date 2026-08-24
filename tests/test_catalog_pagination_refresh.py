@@ -212,7 +212,7 @@ def test_catalog_refresh_recalculates_supplier_capacity_and_out_of_stock(db, set
         # 1. Render initial catalog
         bot._show_category(user.telegram_user_id, db, cat.id, page=1, force_refresh=False)
         kb1 = mock_client.send_message.call_args[0][2]
-        assert "🟢 Product 01 — 150.00 EGP" in kb1["inline_keyboard"][0][0]["text"]
+        assert "🟢 (5) Product 01 — 150.00 EGP" in kb1["inline_keyboard"][0][0]["text"]
 
         # 2. Balance drops to 0.00 USDT
         supplier.balance_usdt = Decimal("0.00")

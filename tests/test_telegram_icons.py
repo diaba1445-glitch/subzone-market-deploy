@@ -292,6 +292,8 @@ def test_representative_products_catalog_rendering(db, settings):
     for row in keyboard_rows[:5]:
         button = row[0]
         clean_text = button["text"].replace("🟢 ", "").replace("❌ ", "")
+        if clean_text.startswith("(") and ") " in clean_text:
+            clean_text = clean_text.split(") ", 1)[1]
         name_part = clean_text.split(" — ")[0]
         price_and_avail = clean_text.split(" — ")[1]
         price_part = price_and_avail.split(" EGP")[0].strip()
