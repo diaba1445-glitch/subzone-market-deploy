@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from .config import Settings
 from .db import SessionLocal
@@ -741,128 +741,369 @@ class TelegramBot:
                 text = "\n".join(lines)
 
             self.client.send_message(chat_id, text)
-        # ── TEMPORARY DIAGNOSTIC — remove after audit ──────────────────────
-        elif cmd == "/catalog_audit" and self._is_admin(uid):
-            self._cmd_catalog_audit(chat_id, db)
-        # ── END TEMPORARY DIAGNOSTIC ────────────────────────────────────────
         else:
             self._show_store(chat_id, db)
 
-    # ── TEMPORARY DIAGNOSTIC METHOD — remove after audit ───────────────────
-    def _cmd_catalog_audit(self, chat_id: int, db) -> None:
-        """Admin-only read-only catalog diagnostic. SELECT only — no mutations.
+    # ---------------------------------------------------------------------------
+    # Phase 5B — Admin Provider Catalog Management
+    # ---------------------------------------------------------------------------
 
-        TEMPORARY: added for Phase 5A production audit. Remove this method and
-        its elif dispatch entry in _handle_command once the audit is complete.
+    @staticmethod
+    def _catmgr_product_type(product: Product) -> str:
+        """Extract product type string safely from product_metadata.
+
+        Returns 'team_invite', 'cdk', 'supplier_api', or 'unknown'.
+        Never accesses credentials or raw supplier secrets.
         """
-        from sqlalchemy import func, text as sa_text
-        from .models import Provider as ProviderModel
+        meta = product.product_metadata or {}
+        raw  = meta.get("supplier_raw") or {}
+        return str(raw.get("reseller_product_type") or "cdk").lower()
 
-        lines: list[str] = ["📊 CATALOG AUDIT (READ-ONLY)\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━"]
+    @staticmethod
+    def _catmgr_status_icon(product: Product, ptype: str) -> str:
+        """Return a compact status indicator for admin product list rows.
 
-        # ── Section 1: Provider counts ──────────────────────────────────────
-        providers = list(db.scalars(select(ProviderModel).order_by(ProviderModel.id)))
-        lines.append("\n[1] Provider counts")
+        Combines visibility, availability, and type so no state is hidden:
+          hidden + team_invite + unavailable  -> 🔒⚠️
+          hidden + team_invite + available    -> 🔒
+          hidden + other      + unavailable   -> 🙈⚠️
+          hidden + other      + available     -> 🙈
+          visible + unavailable (any type)    -> ⚠️
+          visible + available  (any type)     -> ✅
+        """
+        if not product.store_visible:
+            base = "🔒" if ptype == "team_invite" else "🙈"
+            return base + "⚠️" if not product.availability else base
+        if not product.availability:
+            return "⚠️"
+        return "✅"
+
+    def _catmgr_resolve(self, db, product_id: int, slug: str) -> tuple["Product | None", "Provider | None"]:
+        """Load product and verify server-side that it belongs to the provider
+        identified by `slug`.  The slug from the callback is NEVER trusted as
+        authorisation alone — the product's actual provider_id is always checked.
+
+        Returns (None, None) on any failure (unknown slug, unknown product, or
+        ownership mismatch).  Caller must treat None as a stale/forged callback.
+        """
+        prov = db.scalar(
+            select(Provider).where(Provider.slug == slug, Provider.is_active.is_(True))
+        )
+        if prov is None:
+            return None, None
+        product = db.get(Product, product_id)
+        if product is None or product.provider_id != prov.id:
+            return None, None
+        return product, prov
+
+    def _render_catmgr_providers(self, chat_id: int, db, message_id: int | None = None) -> None:
+        """Provider selection screen — shows every active provider with product count."""
+        providers = list(
+            db.scalars(select(Provider).where(Provider.is_active.is_(True)).order_by(Provider.id))
+        )
+        if not providers:
+            self._send_or_edit(
+                chat_id, message_id,
+                "📦 Provider Catalog\n\n⚠️ No active providers found.",
+                keyboard([[('◀️ Admin Menu', 'admin_menu')]])
+            )
+            return
+
+        rows: list[list[Any]] = []
         for prov in providers:
-            prods = list(db.scalars(select(Product).where(Product.provider_id == prov.id)))
-            total = len(prods)
-            vis   = sum(1 for p in prods if p.store_visible)
-            avail = sum(1 for p in prods if p.availability)
-            cust  = sum(1 for p in prods if p.is_active and p.availability and p.store_visible)
-            lines.append(
-                f"  {prov.slug} (id={prov.id}): total={total} "
-                f"visible={vis} avail={avail} customer_visible={cust}"
+            cnt = db.scalar(
+                select(func.count()).select_from(Product).where(Product.provider_id == prov.id)
             )
+            rows.append([(f"\U0001f3ea {prov.name} ({cnt})", f"admin:catmgr:{prov.slug}:1")])
 
-        # ── Section 2: All Reseller products (safe fields only) ─────────────
-        reseller_prov = next((p for p in providers if p.slug == "reseller"), None)
-        lines.append("\n[2] Reseller products (no credentials / no customer data)")
-        if reseller_prov is None:
-            lines.append("  ERROR: reseller provider row not found in supplier_providers")
+        rows.append([('◀️ Admin Menu', 'admin_menu')])
+        self._send_or_edit(
+            chat_id, message_id,
+            "📦 Provider Catalog\n━━━━━━━━━━━━━━━━━━━━\nChoose a provider to manage:",
+            keyboard(rows)
+        )
+
+    def _render_catmgr_product_list(
+        self,
+        chat_id: int,
+        db,
+        slug: str,
+        page: int = 1,
+        message_id: int | None = None,
+    ) -> None:
+        """Paginated product list for one provider — includes all products
+        (visible, hidden, unavailable).  Does NOT filter by store_visible or
+        availability so the admin sees the complete provider catalog.
+        """
+        prov = db.scalar(
+            select(Provider).where(Provider.slug == slug, Provider.is_active.is_(True))
+        )
+        if prov is None:
+            self._send_or_edit(
+                chat_id, message_id,
+                "⚠️ Unknown or inactive provider.\n\nPlease choose a valid provider.",
+                keyboard([[('◀️ Catalog', 'admin:catmgr'), ('◀️ Admin Menu', 'admin_menu')]])
+            )
+            return
+
+        # Load ALL products for this provider — one query, no N+1.
+        # Order: visible first (for UX), then by name for deterministic paging.
+        all_products = list(
+            db.scalars(
+                select(Product)
+                .where(Product.provider_id == prov.id, Product.is_active.is_(True))
+                .order_by(Product.store_visible.desc(), Product.name.asc())
+            )
+        )
+
+        if not all_products:
+            self._send_or_edit(
+                chat_id, message_id,
+                f"📦 {prov.name}\n\nNo products found for this provider.",
+                keyboard([[('◀️ Catalog', 'admin:catmgr'), ('◀️ Admin Menu', 'admin_menu')]])
+            )
+            return
+
+        total_items  = len(all_products)
+        total_pages  = max(1, math.ceil(total_items / ADMIN_PAGE_SIZE))
+        page         = max(1, min(page, total_pages))
+        page_items   = all_products[(page - 1) * ADMIN_PAGE_SIZE : page * ADMIN_PAGE_SIZE]
+
+        rows: list[list[Any]] = []
+        for prod in page_items:
+            ptype  = self._catmgr_product_type(prod)
+            icon   = self._catmgr_status_icon(prod, ptype)
+            price  = resolve_final_price(prod)
+            label  = f"{icon} {prod.name} — {price} {prod.currency}"
+            rows.append([(label, f"admin:catmgr_prod:{prod.id}:{slug}:{page}")])
+
+        # Pagination row
+        if total_pages > 1:
+            prev_btn = ('◀️', f'admin:catmgr:{slug}:{page - 1}') if page > 1 else (' ', 'noop')
+            page_btn = (f'{page} / {total_pages}', 'noop')
+            next_btn = ('▶️', f'admin:catmgr:{slug}:{page + 1}') if page < total_pages else (' ', 'noop')
+            rows.append([prev_btn, page_btn, next_btn])
+
+        rows.append([('◀️ Catalog', 'admin:catmgr'), ('◀️ Admin Menu', 'admin_menu')])
+
+        visible_count   = sum(1 for p in all_products if p.store_visible and p.availability)
+        hidden_count    = sum(1 for p in all_products if not p.store_visible)
+        unavail_count   = sum(1 for p in all_products if p.store_visible and not p.availability)
+        legend = (
+            f"📦 {prov.name}\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"✅ {visible_count} buyable  "
+            f"⚠️ {unavail_count} unavailable  "
+            f"🙈/🔒 {hidden_count} hidden\n\n"
+            f"Tap a product to manage:"
+        )
+        self._send_or_edit(chat_id, message_id, legend, keyboard(rows))
+
+    def _render_catmgr_product_detail(
+        self,
+        chat_id: int,
+        db,
+        product_id: int,
+        slug: str,
+        page: int,
+        message_id: int | None = None,
+    ) -> None:
+        """Product detail screen with publish/unpublish action button.
+
+        Only displays safe product fields — no API keys, no customer data,
+        no raw supplier payloads.
+        """
+        product, prov = self._catmgr_resolve(db, product_id, slug)
+        if product is None:
+            self._send_or_edit(
+                chat_id, message_id,
+                "⚠️ Product not found or provider mismatch.\n\nThe catalog may have changed. Please go back and try again.",
+                keyboard([[('◀️ Back', f'admin:catmgr:{slug}:{page}'), ('◀️ Catalog', 'admin:catmgr')]])
+            )
+            return
+
+        ptype   = self._catmgr_product_type(product)
+        icon    = self._catmgr_status_icon(product, ptype)
+        price   = resolve_final_price(product)
+        synced  = (
+            product.last_synced_at.strftime("%Y-%m-%d %H:%M UTC")
+            if product.last_synced_at else "never"
+        )
+        avail_label   = "✅ Yes" if product.availability else "⚠️ No (supplier unavailable)"
+        visible_label = "✅ Published" if product.store_visible else "🙈 Hidden"
+        type_display  = ptype
+        if ptype == "team_invite":
+            type_display = "team_invite 🔒 (requires buyer inputs)"
+
+        text = (
+            f"📦 Product Detail\n"
+            f"━━━━━━━━━━━━━━━━\n"
+            f"Name:       {product.name}\n"
+            f"Provider:   {prov.name}\n"
+            f"Type:       {type_display}\n"
+            f"Price:      {price} {product.currency}\n"
+            f"Avail:      {avail_label}\n"
+            f"Visible:    {visible_label}\n"
+            f"Synced:     {synced}"
+        )
+
+        action_rows: list[list[Any]] = []
+        if not product.store_visible:
+            action_rows.append([('👁 Publish to Store', f'admin:catmgr_pub:{product.id}:{slug}:{page}')])
         else:
-            r_prods = list(
-                db.scalars(
-                    select(Product)
-                    .where(Product.provider_id == reseller_prov.id)
-                    .order_by(Product.id)
-                )
+            action_rows.append([('🙈 Remove from Store', f'admin:catmgr_hide:{product.id}:{slug}:{page}')])
+        action_rows.append([('◀️ Back', f'admin:catmgr:{slug}:{page}'), ('◀️ Admin Menu', 'admin_menu')])
+
+        self._send_or_edit(chat_id, message_id, text, keyboard(action_rows))
+
+    def _handle_catmgr_publish(
+        self,
+        chat_id: int,
+        db,
+        product_id: int,
+        slug: str,
+        page: int,
+        admin_user_id: int,
+        message_id: int | None = None,
+        confirmed: bool = False,
+    ) -> None:
+        """Publish a product to the customer Store.
+
+        Safety gates (ALL pre-mutation — no DB write before confirmation):
+        - Product ownership is verified server-side before any action.
+        - Any product that is a team_invite OR currently unavailable requires
+          explicit admin confirmation (confirmed=True) before mutation.
+        - CDK + available products publish directly without a confirmation screen.
+        - set_product_visibility() is the ONLY mutation path — never direct.
+        - AuditLog is written by the service layer on every successful publish.
+
+        Confirmation matrix:
+          CDK        + available   → publish directly
+          CDK        + unavailable → unavailability confirmation screen
+          team_invite + available   → team_invite confirmation screen
+          team_invite + unavailable → combined confirmation screen (both warnings)
+        """
+        product, prov = self._catmgr_resolve(db, product_id, slug)
+        if product is None:
+            self._send_or_edit(
+                chat_id, message_id,
+                "⚠️ Product not found or provider mismatch.\n\nThe catalog may have changed.",
+                keyboard([[('◀️ Back', f'admin:catmgr:{slug}:{page}'), ('◀️ Catalog', 'admin:catmgr')]])
             )
-            if not r_prods:
-                lines.append("  No Reseller products in DB.")
-            for p in r_prods:
-                meta = p.product_metadata or {}
-                raw  = meta.get("supplier_raw") or {}
-                ptype = raw.get("reseller_product_type") or "unknown"
-                rate  = meta.get("exchange_rate_at_sync")
-                scost = meta.get("supplier_source_cost")
-                synced = p.last_synced_at.strftime("%Y-%m-%d %H:%M UTC") if p.last_synced_at else "never"
-                lines.append(
-                    f"  [{p.id}] {p.name}\n"
-                    f"    supplier_id={p.supplier_product_id} type={ptype}\n"
-                    f"    price={p.customer_price} {p.currency} "
-                    f"avail={p.availability} visible={p.store_visible} active={p.is_active}\n"
-                    f"    supplier_cost={scost} rate_at_sync={rate} synced={synced}"
+            return
+
+        if product.store_visible:
+            # Already published — idempotent, show detail
+            self._render_catmgr_product_detail(chat_id, db, product_id, slug, page, message_id)
+            return
+
+        ptype        = self._catmgr_product_type(product)
+        is_ti        = ptype == "team_invite"
+        is_unavail   = not product.availability
+
+        # ── Pre-mutation confirmation gates ──────────────────────────────────────
+        if not confirmed and (is_ti or is_unavail):
+            if is_ti and is_unavail:
+                # Combined warning: both team_invite inputs AND supplier unavailability
+                warn = (
+                    f"⚠️ Publish Warning — {product.name}\n"
+                    f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                    f"🔒 Buyer inputs required: This product requires buyer information "
+                    f"(email / username / invite code) during checkout.\n\n"
+                    f"⚠️ Supplier unavailable: The supplier currently reports this product "
+                    f"as unavailable. Publishing it will NOT make it purchasable until "
+                    f"supplier availability returns."
                 )
-
-        # ── Section 3: Product type breakdown ───────────────────────────────
-        lines.append("\n[3] Reseller product_type breakdown")
-        if reseller_prov:
-            type_counts: dict[str, int] = {}
-            for p in r_prods:  # type: ignore[possibly-undefined]
-                meta = p.product_metadata or {}
-                raw  = meta.get("supplier_raw") or {}
-                pt   = str(raw.get("reseller_product_type") or "unknown").lower()
-                type_counts[pt] = type_counts.get(pt, 0) + 1
-            for pt, cnt in sorted(type_counts.items()):
-                lines.append(f"  {pt}: {cnt}")
-
-        # ── Section 4: Unavailable reseller product(s) ──────────────────────
-        lines.append("\n[4] Unavailable Reseller products")
-        if reseller_prov:
-            unavail = [p for p in r_prods if not p.availability]  # type: ignore[possibly-undefined]
-            if not unavail:
-                lines.append("  None — all Reseller products are available.")
-            for p in unavail:
-                meta  = p.product_metadata or {}
-                raw   = meta.get("supplier_raw") or {}
-                rate  = meta.get("exchange_rate_at_sync")
-                fee   = meta.get("gateway_fee_type_at_sync")
-                ptype = raw.get("reseller_product_type") or "unknown"
-                lines.append(
-                    f"  [{p.id}] {p.name}\n"
-                    f"    type={ptype} active={p.is_active} visible={p.store_visible}\n"
-                    f"    rate_at_sync={rate} gateway_fee_type={fee}\n"
-                    f"    price={p.customer_price} {p.currency}"
+            elif is_ti:
+                # team_invite only
+                warn = (
+                    f"⚠️ Publish team_invite Product?\n"
+                    f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                    f"{product.name}\n\n"
+                    f"🔒 This product requires buyer inputs (email / username / invite code) "
+                    f"during checkout.\n\n"
+                    f"Ensure the checkout flow has been tested before publishing."
                 )
-
-        # ── Section 5: Store query verification ─────────────────────────────
-        lines.append("\n[5] Store query (list_products) — verified from code")
-        store_prods = list(db.scalars(
-            select(Product)
-            .where(
-                Product.is_active.is_(True),
-                Product.availability.is_(True),
-                Product.store_visible.is_(True),
+            else:
+                # Unavailable only
+                warn = (
+                    f"⚠️ Publish Unavailable Product?\n"
+                    f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                    f"{product.name}\n\n"
+                    f"The supplier currently reports this product as unavailable. "
+                    f"Publishing it will make it visible in the Store but customers will "
+                    f"NOT be able to complete checkout until supplier availability returns."
+                )
+            self._send_or_edit(
+                chat_id, message_id, warn,
+                keyboard([
+                    [('✅ Publish Anyway', f'admin:catmgr_pub_confirm:{product.id}:{slug}:{page}')],
+                    [('❌ Cancel', f'admin:catmgr:{slug}:{page}')],
+                ])
             )
-            .order_by(Product.display_order.asc(), Product.id.asc())
-        ))
-        provider_split: dict[str, int] = {}
-        for p in store_prods:
-            prov_row = next((pv for pv in providers if pv.id == p.provider_id), None)
-            slug = prov_row.slug if prov_row else "unknown"
-            provider_split[slug] = provider_split.get(slug, 0) + 1
-        lines.append(f"  Total customer-visible: {len(store_prods)}")
-        for slug, cnt in sorted(provider_split.items()):
-            lines.append(f"    {slug}: {cnt}")
-        lines.append("  Filter: is_active=T AND availability=T AND store_visible=T")
-        lines.append("  Provider filter: NONE — all providers included equally")
+            return
 
-        # ── Send in chunks (Telegram 4096-char limit) ────────────────────────
-        full = "\n".join(lines)
-        chunk_size = 3800
-        for i in range(0, len(full), chunk_size):
-            self.client.send_message(chat_id, full[i : i + chunk_size])
-    # ── END TEMPORARY DIAGNOSTIC METHOD ────────────────────────────────────
+        # ── All gates passed (confirmed=True or CDK+available) — execute mutation ─
+        catalog = CatalogService(db, settings=self.settings)
+        product, _ = catalog.set_product_visibility(product_id, visible=True, admin_telegram_id=admin_user_id)
+
+        text = (
+            f"👁 Product Published\n\n"
+            f"{product.name}\n\n"
+            f"The product is now visible in the customer Store."
+        )
+        self._send_or_edit(
+            chat_id, message_id, text,
+            keyboard([[('◀️ Back', f'admin:catmgr:{slug}:{page}'), ('◀️ Catalog', 'admin:catmgr')]])
+        )
+
+    def _handle_catmgr_hide(
+        self,
+        chat_id: int,
+        db,
+        product_id: int,
+        slug: str,
+        page: int,
+        admin_user_id: int,
+        message_id: int | None = None,
+    ) -> None:
+        """Remove a product from the customer Store (set store_visible=False).
+
+        Safety:
+        - Product ownership verified server-side before any mutation.
+        - Calls CatalogService.set_product_visibility — never directly mutates model.
+        - Does NOT affect availability or provider configuration.
+        """
+        product, prov = self._catmgr_resolve(db, product_id, slug)
+        if product is None:
+            self._send_or_edit(
+                chat_id, message_id,
+                "⚠️ Product not found or provider mismatch.\n\nThe catalog may have changed.",
+                keyboard([[('◀️ Back', f'admin:catmgr:{slug}:{page}'), ('◀️ Catalog', 'admin:catmgr')]])
+            )
+            return
+
+        if not product.store_visible:
+            # Already hidden — idempotent
+            self._render_catmgr_product_detail(chat_id, db, product_id, slug, page, message_id)
+            return
+
+        catalog = CatalogService(db, settings=self.settings)
+        product, _ = catalog.set_product_visibility(product_id, visible=False, admin_telegram_id=admin_user_id)
+
+        text = (
+            f"🙈 Product Removed from Store\n\n"
+            f"{product.name}\n\n"
+            f"Customers will no longer see this product in the Store."
+        )
+        self._send_or_edit(
+            chat_id, message_id, text,
+            keyboard([[('◀️ Back', f'admin:catmgr:{slug}:{page}'), ('◀️ Catalog', 'admin:catmgr')]])
+        )
+
+    # ---------------------------------------------------------------------------
+    # End Phase 5B
+    # ---------------------------------------------------------------------------
 
     def _show_admin_menu(self, chat_id: int, message_id: int | None = None) -> None:
         """Render the top-level admin control panel with buttons for every admin action."""
@@ -875,7 +1116,7 @@ class TelegramBot:
             [('📊 Pricing Settings', 'admin_pricing'), ('🔄 Sync Catalog', 'admin:sync')],
             [('💰 Change Price',      'admin:price_page:1'), ('🔢 Reorder Products', 'admin:reorder:1')],
             [('🙈 Hide Product',      'admin:hide_page:1'),  ('👁 Show Product',      'admin:show_page:1')],
-            [('🛍️ Store',             'store')],
+            [('📦 Catalog',           'admin:catmgr'),       ('🛍️ Store',             'store')],
         ]
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
@@ -1508,6 +1749,81 @@ class TelegramBot:
                     [('◀️ Admin Menu', 'admin_menu'), ('🛍️ Store', 'store')],
                 ]
                 self._send_or_edit(chat_id, message.get("message_id"), text, keyboard(buttons))
+            # ── Phase 5B: Admin Provider Catalog Management ─────────────────────
+            elif data == "admin:catmgr" and self._is_admin(user["id"]):
+                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_pub_confirm:") and self._is_admin(user["id"]):
+                # MUST be checked before admin:catmgr_pub: to avoid prefix collision
+                parts = data.split(":")
+                # format: admin:catmgr_pub_confirm:<id>:<slug>:<page>
+                if len(parts) == 5:
+                    try:
+                        pid  = int(parts[2])
+                        slug = parts[3]
+                        page = max(1, int(parts[4]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._handle_catmgr_publish(chat_id, db, pid, slug, page, user["id"], message.get("message_id"), confirmed=True)
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_pub:") and self._is_admin(user["id"]):
+                parts = data.split(":")
+                # format: admin:catmgr_pub:<id>:<slug>:<page>
+                if len(parts) == 5:
+                    try:
+                        pid  = int(parts[2])
+                        slug = parts[3]
+                        page = max(1, int(parts[4]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._handle_catmgr_publish(chat_id, db, pid, slug, page, user["id"], message.get("message_id"), confirmed=False)
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_hide:") and self._is_admin(user["id"]):
+                parts = data.split(":")
+                # format: admin:catmgr_hide:<id>:<slug>:<page>
+                if len(parts) == 5:
+                    try:
+                        pid  = int(parts[2])
+                        slug = parts[3]
+                        page = max(1, int(parts[4]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._handle_catmgr_hide(chat_id, db, pid, slug, page, user["id"], message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_prod:") and self._is_admin(user["id"]):
+                parts = data.split(":")
+                # format: admin:catmgr_prod:<id>:<slug>:<page>
+                if len(parts) == 5:
+                    try:
+                        pid  = int(parts[2])
+                        slug = parts[3]
+                        page = max(1, int(parts[4]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._render_catmgr_product_detail(chat_id, db, pid, slug, page, message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr:") and self._is_admin(user["id"]):
+                # format: admin:catmgr:<slug>:<page>
+                # Note: checked AFTER all admin:catmgr_* prefixes
+                parts = data.split(":")
+                if len(parts) == 4:
+                    try:
+                        slug = parts[2]
+                        page = max(1, int(parts[3]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._render_catmgr_product_list(chat_id, db, slug, page, message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            # ── End Phase 5B ────────────────────────────────────────────────────
         except Exception as exc:
             logger.exception("telegram_callback_failed")
             self.client.send_message(chat_id, f"⚠️ {exc if isinstance(exc, CheckoutError) else 'Please try again.'}")
