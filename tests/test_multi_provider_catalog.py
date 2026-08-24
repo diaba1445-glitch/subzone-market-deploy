@@ -309,7 +309,31 @@ class TestTeamInviteProducts:
         # Re-sync — should not flip visibility
         CatalogService(db, FakeResellerSupplier([team_product]), settings).sync(provider_row=prov_b)
         db.refresh(product)
-        assert product.store_visible is False, "Re-sync must not reveal team_invite product"
+        assert product.store_visible is False, "Re-sync must not reveal un-published team_invite product"
+
+    def test_team_invite_published_by_admin_persists_across_resync(self, db):
+        """When admin publishes a team_invite product (store_visible=True), subsequent syncs must NOT re-hide it."""
+        settings = _make_settings(reseller_api_unit_price_egp_rate=55.0)
+
+        prov_a = _seed_provider(db, "insightx", "InsightX Store", 1)
+        prov_b = _seed_provider(db, "reseller", "Reseller API", 2)
+
+        team_product = _reseller_product("team-3", "Claude Team", "30.00", "team_invite", hidden=True)
+        catalog = CatalogService(db, FakeResellerSupplier([team_product]), settings)
+        catalog.sync(provider_row=prov_b)
+
+        product = db.query(Product).filter(Product.provider_id == prov_b.id).one()
+        assert product.store_visible is False
+
+        # Admin explicitly publishes product
+        catalog.set_product_visibility(product.id, visible=True, admin_telegram_id=999)
+        db.refresh(product)
+        assert product.store_visible is True
+
+        # Re-sync from supplier — must preserve store_visible=True
+        catalog.sync(provider_row=prov_b)
+        db.refresh(product)
+        assert product.store_visible is True, "Re-sync must not clobber admin's publish decision"
 
 
 # ---------------------------------------------------------------------------

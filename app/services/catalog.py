@@ -383,6 +383,7 @@ class CatalogService:
                 )
                 if product is None:
                     max_order = self.db.scalar(select(func.max(Product.display_order))) or 0
+                    init_visible = not bool(raw.get("hidden_from_store"))
                     product = Product(
                         provider_id=prov.id,
                         supplier_product_id=supplier_id,
@@ -392,6 +393,7 @@ class CatalogService:
                         currency=self.settings.default_currency,
                         category=category,
                         display_order=max_order + 10,
+                        store_visible=init_visible,
                     )
                     self.db.add(product)
                     self.db.flush()
@@ -463,13 +465,9 @@ class CatalogService:
                 product.is_active = bool(raw.get("is_active", True))
                 product.last_synced_at = datetime.now(UTC)
 
-                # --- team_invite products: always hidden from customer store ---
-                # team_invite products require buyer inputs (email, username)
-                # and async fulfillment. They are not purchasable via the standard
-                # checkout flow. Set store_visible=False and never override it
-                # here. The admin can explicitly show them once Phase 3 is ready.
-                if raw.get("hidden_from_store"):
-                    product.store_visible = False
+                # Note: store_visible is admin-controlled. Initial value is set on product creation
+                # (hidden_from_store=True -> store_visible=False). Subsequent syncs preserve the
+                # admin's publish/hide decision and do not clobber store_visible.
 
                 updated_count += 1
                 if product.is_active and product.availability:

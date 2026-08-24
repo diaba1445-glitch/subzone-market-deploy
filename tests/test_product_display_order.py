@@ -407,68 +407,8 @@ def test_reordering_changes_page_distribution(db, settings):
 
 
 # ---------------------------------------------------------------------------
-# Part C: Admin Interactive Reordering Security & Handlers
+# Part C: Non-Admin Reorder Command Security
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.skip(reason="Phase 5C: global product-management callbacks now redirect to provider selection. Behavior covered by test_phase5c_admin_hierarchy.py.")
-def test_admin_reorder_list_and_move_click(db, settings):
-    """Admin can open reorder list and move product up/down."""
-    settings.admin_telegram_ids = [999888]
-    cat, prods, _ = _seed_ordered_catalog(db)
-    admin_user = {"id": 999888, "first_name": "AdminBoss"}
-
-    mock_client = MockTelegramClient()
-    bot = TelegramBot(settings, mock_client, db_factory=lambda: db)
-
-    # 1. Admin runs /reorderproducts
-    bot.handle_update({
-        "update_id": 301,
-        "message": {"message_id": 1, "chat": {"id": 999888}, "from": admin_user, "text": "/reorderproducts"},
-    })
-    msg = mock_client.sent_messages[-1]
-    assert "🔢 Product Display Order" in msg["text"]
-    assert "Select a product to change its position:" in msg["text"]
-
-    # 2. Select product Omega AI (pos 6, prod id prods[5].id)
-    bot.handle_update({
-        "update_id": 302,
-        "callback_query": {
-            "id": "cb_sel",
-            "from": admin_user,
-            "message": {"message_id": 2, "chat": {"id": 999888}},
-            "data": f"admin:reorder_sel:{prods[5].id}:1",
-        },
-    })
-    msg_sel = mock_client.edited_messages[-1]
-    assert "Product:  Omega AI" in msg_sel["text"]
-    assert "Position: 6 of 6" in msg_sel["text"]
-
-    # 3. Click Move Up (admin:reorder_move:<pid>:up:1)
-    bot.handle_update({
-        "update_id": 303,
-        "callback_query": {
-            "id": "cb_move",
-            "from": admin_user,
-            "message": {"message_id": 2, "chat": {"id": 999888}},
-            "data": f"admin:reorder_move:{prods[5].id}:up:1",
-        },
-    })
-    msg_up = mock_client.edited_messages[-1]
-    assert "Position: 5 of 6" in msg_up["text"]
-
-    # 4. Click Pos 1 (admin:reorder_pos:<pid>:1:1)
-    bot.handle_update({
-        "update_id": 304,
-        "callback_query": {
-            "id": "cb_pos",
-            "from": admin_user,
-            "message": {"message_id": 2, "chat": {"id": 999888}},
-            "data": f"admin:reorder_pos:{prods[5].id}:1:1",
-        },
-    })
-    msg_pos1 = mock_client.edited_messages[-1]
-    assert "Position: 1 of 6" in msg_pos1["text"]
 
 
 def test_non_admin_cannot_access_reorder_command_or_callbacks(db, settings):
@@ -501,29 +441,6 @@ def test_non_admin_cannot_access_reorder_command_or_callbacks(db, settings):
     })
     db.refresh(prods[5])
     assert prods[5].display_order == initial_order
-
-
-@pytest.mark.skip(reason="Phase 5C: global product-management callbacks now redirect to provider selection. Behavior covered by test_phase5c_admin_hierarchy.py.")
-def test_reorder_invalid_product_id_handled_gracefully(db, settings):
-    """Attempting to reorder a non-existent product ID is safely rejected without crash."""
-    settings.admin_telegram_ids = [999888]
-    cat, prods, _ = _seed_ordered_catalog(db)
-    admin_user = {"id": 999888, "first_name": "AdminBoss"}
-
-    mock_client = MockTelegramClient()
-    bot = TelegramBot(settings, mock_client, db_factory=lambda: db)
-
-    bot.handle_update({
-        "update_id": 501,
-        "callback_query": {
-            "id": "cb_invalid",
-            "from": admin_user,
-            "message": {"message_id": 2, "chat": {"id": 999888}},
-            "data": "admin:reorder_sel:99999:1",
-        },
-    })
-    msg = mock_client.edited_messages[-1]
-    assert "⚠️ Product state has changed." in msg["text"]
 
 
 # ---------------------------------------------------------------------------
