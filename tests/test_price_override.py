@@ -85,7 +85,7 @@ class FakePaymentProvider:
 
 
 class FakeSupplier:
-    def create_order(self, product_id, quantity, idempotency_key):
+    def create_order(self, product_id, quantity, idempotency_key, **kwargs):
         return SupplierOrderResult("sup-1", "COMPLETED", {"codes": ["CODE-X"], "code_count": 1}, {})
 
     def get_order(self, order_id):

@@ -549,7 +549,7 @@ def test_visual_status_and_custom_emoji_in_buttons(db, settings):
     bot = TelegramBot(settings, mock_client, db_factory=lambda: db)
 
     with MagicMock() as _:
-        SupplierCapacityService._cached_snapshot = CapacitySnapshot(
+        SupplierCapacityService._cached_snapshots["insightx"] = CapacitySnapshot(
             balance_usdt=Decimal("20.00"),
             supplier_products={
                 "SUPP_Z": {"stock": 10, "available": True, "price_usdt": Decimal("2.00")},

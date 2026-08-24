@@ -2,13 +2,23 @@
 Real-Time Supplier Capacity & Availability Service.
 
 Calculates real-time purchasing capacity based on:
-1. Current InsightX USDT wallet balance.
+1. Current InsightX USDT wallet balance (Provider A only).
 2. Current InsightX product stock and availability flag.
 3. Real supplier acquisition cost in USDT.
 
-Formula:
+Provider B (Reseller API) preflight is EXPLICITLY DISABLED in Phase 3.
+  - Currency semantics are not yet fully established.
+  - The Reseller API itself returns insufficient_balance on order creation.
+  - Capacity is therefore unlimited from the local service's perspective for
+    Reseller products; the API acts as the safety gate.
+
+Formula (InsightX only):
   balance_capacity = floor(current_insightx_balance_usdt / supplier_unit_cost_usdt)
   available_quantity = min(balance_capacity, supplier_stock)
+
+Cache isolation:
+  Each provider gets its own cache entry keyed by provider slug.
+  InsightX balance NEVER contaminates Reseller capacity (or vice versa).
 """
 
 from __future__ import annotations
@@ -94,14 +104,28 @@ def calculate_product_capacity(
 
 
 class SupplierCapacityService:
-    _cached_snapshot: CapacitySnapshot | None = None
+    # Per-provider snapshot cache keyed by provider slug (e.g. "insightx").
+    # Each provider gets its own cache entry so that InsightX balance can never
+    # contaminate Reseller capacity checks and vice versa.
+    _cached_snapshots: dict[str, CapacitySnapshot] = {}
     _cache_lock = threading.Lock()
     DEFAULT_CACHE_TTL_SECONDS = 30
 
+    # Provider slug constant for InsightX (source of truth for existing products)
+    _INSIGHTX_SLUG = "insightx"
+    # Provider slugs for which local capacity preflight is explicitly DISABLED.
+    # Reseller API returns insufficient_balance on create_order; local balance
+    # check deferred until currency semantics are established (Phase 4).
+    _PREFLIGHT_DISABLED_SLUGS = {"reseller"}
+
     @classmethod
-    def reset_cache(cls) -> None:
+    def reset_cache(cls, provider_slug: str | None = None) -> None:
+        """Clear the capacity cache for a specific provider or all providers."""
         with cls._cache_lock:
-            cls._cached_snapshot = None
+            if provider_slug is not None:
+                cls._cached_snapshots.pop(provider_slug, None)
+            else:
+                cls._cached_snapshots.clear()
 
     def __init__(
         self,
@@ -113,7 +137,22 @@ class SupplierCapacityService:
         self.settings = settings
         self.supplier_provider = supplier_provider
 
+    def _is_reseller_product(self, product: Product) -> bool:
+        """Return True if this product belongs to Provider B (Reseller API).
+
+        Checked by reading product_metadata["reseller_product_type"] which is
+        set by ResellerAPIProvider._normalize_product() during catalog sync.
+        Avoids any DB join or extra query.
+        """
+        meta = product.product_metadata or {}
+        return bool(
+            meta.get("reseller_product_type")
+            or meta.get("reseller_slug")
+            or meta.get("reseller_raw_unit_price")
+        )
+
     def _get_provider(self) -> SupplierProvider | None:
+        """Return the InsightX provider instance, or None if not configured."""
         if self.supplier_provider is not None:
             return self.supplier_provider
         if not self.settings.supplier_is_configured():
@@ -125,6 +164,9 @@ class SupplierCapacityService:
             if getattr(InsightXProvider.get_balance, "__qualname__", "") == "InsightXProvider.get_balance":
                 return None
         return InsightXProvider(self.settings)
+
+    # Alias kept for callers that explicitly name the InsightX context.
+    _get_insightx_provider = _get_provider
 
     def extract_supplier_cost_usdt(self, product: Product) -> Decimal | None:
         """Extract the unit supplier acquisition cost in USDT."""
@@ -153,25 +195,43 @@ class SupplierCapacityService:
                 pass
         return None
 
-    def get_capacity_snapshot(self, force_refresh: bool = False, ttl_seconds: int = DEFAULT_CACHE_TTL_SECONDS) -> CapacitySnapshot | None:
-        """Fetch or return cached snapshot of supplier balance and product availability."""
+    def get_capacity_snapshot(
+        self,
+        force_refresh: bool = False,
+        ttl_seconds: int = DEFAULT_CACHE_TTL_SECONDS,
+        provider_slug: str = _INSIGHTX_SLUG,
+    ) -> CapacitySnapshot | None:
+        """Fetch or return a cached snapshot for the given provider.
+
+        Cache is keyed by provider_slug so InsightX and Reseller never share
+        a snapshot. Provider B (Reseller) preflight is explicitly bypassed:
+        calling this for a Reseller product returns None immediately, which
+        causes _compute_product_capacity_from_snapshot to use local fallback
+        values (stock from DB, balance_usdt=999999 — unlimited from our side).
+        The Reseller API itself enforces balance limits on create_order.
+        """
+        # Explicit bypass for providers with disabled preflight
+        if provider_slug in self._PREFLIGHT_DISABLED_SLUGS:
+            return None
+
         now = time.time()
 
-        # Fast path: check shared class cache without lock if valid
-        if not force_refresh and SupplierCapacityService._cached_snapshot is not None:
-            if (now - SupplierCapacityService._cached_snapshot.timestamp) < ttl_seconds:
-                return SupplierCapacityService._cached_snapshot
+        # Fast path: check per-provider cache entry without lock if valid
+        cached = SupplierCapacityService._cached_snapshots.get(provider_slug)
+        if not force_refresh and cached is not None:
+            if (now - cached.timestamp) < ttl_seconds:
+                return cached
 
         with SupplierCapacityService._cache_lock:
             now = time.time()
-            # Double-check inside lock
-            if not force_refresh and SupplierCapacityService._cached_snapshot is not None:
-                if (now - SupplierCapacityService._cached_snapshot.timestamp) < ttl_seconds:
-                    return SupplierCapacityService._cached_snapshot
+            cached = SupplierCapacityService._cached_snapshots.get(provider_slug)
+            if not force_refresh and cached is not None:
+                if (now - cached.timestamp) < ttl_seconds:
+                    return cached
 
             provider = self._get_provider()
             if provider is None:
-                return SupplierCapacityService._cached_snapshot
+                return SupplierCapacityService._cached_snapshots.get(provider_slug)
 
             try:
                 balance_info = provider.get_balance()
@@ -186,12 +246,6 @@ class SupplierCapacityService:
                             if pid:
                                 product_map[pid] = {
                                     "stock": int(p.get("stock", 0)) if p.get("stock") is not None else 0,
-                                    # Prefer "availability" (computed by InsightXProvider.get_products() from
-                                    # both the raw "available" flag AND stock > 0) over the raw "available"
-                                    # field alone. The raw field can be False even when stock is positive
-                                    # (supplier marks a product inactive but still has units), causing
-                                    # all products to show OUT OF STOCK when the snapshot builder
-                                    # reads only the raw field.
                                     "available": bool(p.get("availability", p.get("available", True))),
                                     "price_usdt": Decimal(str(p.get("price_usdt") or p.get("base_price_usdt") or p.get("price") or 0)),
                                 }
@@ -203,11 +257,11 @@ class SupplierCapacityService:
                     supplier_products=product_map,
                     timestamp=now,
                 )
-                SupplierCapacityService._cached_snapshot = snapshot
+                SupplierCapacityService._cached_snapshots[provider_slug] = snapshot
                 return snapshot
             except Exception as exc:
-                logger.warning("failed_to_fetch_capacity_snapshot", extra={"fields": {"error": str(exc)}})
-                return SupplierCapacityService._cached_snapshot
+                logger.warning("failed_to_fetch_capacity_snapshot", extra={"fields": {"error": str(exc), "provider": provider_slug}})
+                return SupplierCapacityService._cached_snapshots.get(provider_slug)
 
     def _compute_product_capacity_from_snapshot(self, product: Product, snapshot: CapacitySnapshot | None) -> ProductCapacity:
         cost_usdt = self.extract_supplier_cost_usdt(product)
@@ -292,22 +346,33 @@ class SupplierCapacityService:
         return cap
 
     def get_product_capacity(self, product: Product, live: bool = False) -> ProductCapacity:
-        """Calculate capacity for a single product using snapshot (or live query if live=True)."""
-        snapshot = self.get_capacity_snapshot(force_refresh=live)
+        """Calculate capacity for a single product.
+
+        For Reseller products (provider B): preflight explicitly disabled.
+        Returns snapshot=None which causes unlimited local capacity (API enforces limits).
+        """
+        if self._is_reseller_product(product):
+            # Reseller preflight disabled in Phase 3. See module docstring.
+            return self._compute_product_capacity_from_snapshot(product, None)
+        snapshot = self.get_capacity_snapshot(force_refresh=live, provider_slug=self._INSIGHTX_SLUG)
         return self._compute_product_capacity_from_snapshot(product, snapshot)
 
     def get_category_capacities(self, products: list[Product]) -> dict[int, ProductCapacity]:
         """Fetch snapshot once and compute capacity for every product in the list.
 
-        Logs one CATEGORY_CAPACITY_SUMMARY line after computing all products so
-        Railway shows an aggregated view without requiring per-product log parsing.
+        InsightX products use the InsightX snapshot.
+        Reseller products use local fallback (preflight disabled).
         """
-        snapshot = self.get_capacity_snapshot(force_refresh=False)
+        insightx_snapshot = self.get_capacity_snapshot(force_refresh=False, provider_slug=self._INSIGHTX_SLUG)
         capacities: dict[int, ProductCapacity] = {}
         for p in products:
-            capacities[p.id] = self._compute_product_capacity_from_snapshot(p, snapshot)
+            if self._is_reseller_product(p):
+                # Reseller: no preflight; use local metadata fallback
+                capacities[p.id] = self._compute_product_capacity_from_snapshot(p, None)
+            else:
+                capacities[p.id] = self._compute_product_capacity_from_snapshot(p, insightx_snapshot)
 
-        balance_usdt = snapshot.balance_usdt if snapshot else Decimal("0")
+        balance_usdt = insightx_snapshot.balance_usdt if insightx_snapshot else Decimal("0")
         with_stock = sum(1 for c in capacities.values() if c.supplier_stock > 0)
         without_stock = len(capacities) - with_stock
         n_available = sum(1 for c in capacities.values() if c.supplier_available)

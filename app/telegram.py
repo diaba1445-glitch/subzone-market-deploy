@@ -12,13 +12,18 @@ from sqlalchemy import select
 
 from .config import Settings
 from .db import SessionLocal
-from .models import Category, CheckoutSession, Order, Product, User
+from .models import Category, CheckoutSession, Order, Product, Provider, User
 from .pricing import money
 from .providers.insightx import InsightXProvider
 from .providers.payment_gateway import Sha7nawyPaymentProvider
+from .providers.reseller import ResellerAPIProvider
+from .providers.registry import get_supplier_provider
 from .services.capacity import SupplierCapacityService
 from .services.catalog import CatalogService, CatalogSyncLockedError, resolve_final_price
 from .providers.base import ProviderError
+from .services.fulfillment import FulfillmentService
+from .services.input_collector import InputCollectorService, InputSchemaError
+from .services.notifications import NotificationService
 from .services.orders import CheckoutError, OrderService
 
 from .services.pricing_settings_service import PricingSettingsService
@@ -347,7 +352,10 @@ class TelegramBot:
             self._admin_states.pop(uid, None)
 
         # --- Customer navigation commands ---
-        if cmd in {"/start", "/store", "/menu", "/home"}:
+        # Phase 4: /start, /store, /menu, /cancel must abandon any active input-collection
+        # checkout session so the customer starts fresh. No Order or Payment was created yet.
+        if cmd in {"/start", "/store", "/menu", "/home", "/cancel"}:
+            self._abandon_active_input_session(db, uid)
             self._show_store(chat_id, db)
         elif cmd in {"/orders", "/myorders"}:
             self._show_orders(chat_id, db, uid)
@@ -623,12 +631,91 @@ class TelegramBot:
             self._render_admin_reorder_list(chat_id, db, page=1)
             return
         elif cmd in {"/sync", "/syncall"} and self._is_admin(uid):
-            catalog = CatalogService(db, InsightXProvider(self.settings), self.settings)
-            try:
-                result = catalog.sync()
+            # Usage:
+            #   /sync            — sync all configured providers
+            #   /sync insightx   — sync InsightX (Provider A) only
+            #   /sync reseller   — sync Reseller API (Provider B) only
+            requested_slug = parts[1].lower() if len(parts) > 1 else None
+            if requested_slug and requested_slug not in {"insightx", "reseller"}:
+                self.client.send_message(
+                    chat_id,
+                    "⚠️ Unknown provider.\n\nUsage:\n/sync — all providers\n/sync insightx — Provider A\n/sync reseller — Provider B"
+                )
+                return
+
+            # Build list of (Provider row, supplier instance) to sync.
+            # Use the already-open db session (from db_factory) — this is
+            # critical for testability (in-memory SQLite) and avoids an
+            # extra connection.
+            providers_to_sync = []
+            from sqlalchemy import select as _select
+            _prov_query = _select(Provider).where(Provider.is_active.is_(True))
+            if requested_slug:
+                _prov_query = _prov_query.where(Provider.slug == requested_slug)
+            prov_rows = list(db.scalars(_prov_query))
+
+            for prov_row in prov_rows:
+                try:
+                    supplier_inst = get_supplier_provider(prov_row, self.settings)
+                    providers_to_sync.append((prov_row, supplier_inst))
+                except RuntimeError:
+                    # Not configured — skip silently for all-providers case.
+                    if requested_slug:
+                        self.client.send_message(
+                            chat_id,
+                            f"⚠️ Provider {prov_row.slug!r} is not configured.\n\n"
+                            "Set the required API key environment variable and restart."
+                        )
+                        return
+
+            if not providers_to_sync:
+                self.client.send_message(
+                    chat_id,
+                    "⚠️ No configured providers to sync.\n\n"
+                    "Set INSIGHTX_API_KEY or RESELLER_API_KEY to enable catalog sync."
+                )
+                return
+
+            # Run sync for each provider and collect results.
+            sync_results = []
+            sync_errors = []
+            locked = False
+            for prov_row, supplier_inst in providers_to_sync:
+                catalog = CatalogService(db, supplier_inst, self.settings)
+                try:
+                    result = catalog.sync(provider_row=prov_row)
+                    sync_results.append((prov_row.name, result))
+                except CatalogSyncLockedError:
+                    # A sync is already in progress — send the canonical message
+                    # and stop. Do not report partial results.
+                    locked = True
+                    break
+                except Exception as exc:
+                    logger.warning("telegram_catalog_sync_failed: provider=%s exc=%s", prov_row.slug, exc)
+                    sync_errors.append(f"[{prov_row.name}] {exc}")
+
+            if locked:
+                self.client.send_message(
+                    chat_id,
+                    "⏳ Catalog sync is already running.\n\nPlease wait for it to finish."
+                )
+                return
+
+            if not sync_results and sync_errors:
+                # All syncs failed
+                self.client.send_message(
+                    chat_id,
+                    f"❌ Catalog Sync Failed\n\n"
+                    + "\n".join(sync_errors)
+                )
+                return
+
+            # Build success message — keep single-provider format for backward compat.
+            if len(sync_results) == 1:
+                prov_name, result = sync_results[0]
                 fee_label = f"{result.gateway_fee_percent}% (estimated)"
                 text = (
-                    "🔄 Catalog Sync Complete\n\n"
+                    f"🔄 Catalog Sync Complete [{prov_name}]\n\n"
                     f"Products fetched: {result.fetched}\n"
                     f"Products updated: {result.updated}\n"
                     f"Saleable: {result.saleable}\n"
@@ -640,21 +727,20 @@ class TelegramBot:
                     f"Risk Reserve: {result.risk_reserve_egp} EGP\n\n"
                     "Sync completed successfully."
                 )
-                self.client.send_message(chat_id, text)
-            except CatalogSyncLockedError:
-                self.client.send_message(
-                    chat_id,
-                    "⏳ Catalog sync is already running.\n\nPlease wait for it to finish."
-                )
-            except Exception as exc:
-                logger.warning("telegram_catalog_sync_failed: %s", exc)
-                self.client.send_message(
-                    chat_id,
-                    f"❌ Catalog Sync Failed\n\n"
-                    "The supplier catalog could not be refreshed.\n"
-                    "Existing catalog data was preserved.\n\n"
-                    f"Error: {exc}"
-                )
+            else:
+                lines = ["🔄 Catalog Sync Complete\n"]
+                for prov_name, result in sync_results:
+                    lines.append(
+                        f"[{prov_name}]\n"
+                        f"  Fetched: {result.fetched}  Saleable: {result.saleable}"
+                        f"  Unavailable: {result.unavailable}"
+                    )
+                if sync_errors:
+                    lines.append("\n⚠️ Errors:")
+                    lines.extend(sync_errors)
+                text = "\n".join(lines)
+
+            self.client.send_message(chat_id, text)
         else:
             self._show_store(chat_id, db)
 
@@ -677,12 +763,47 @@ class TelegramBot:
     def _handle_text(self, db, chat_id: int, user: dict, text: str) -> None:
         uid = user["id"]
 
-        # --- 1. Active checkout session (wallet number entry) takes ABSOLUTE PRIORITY ---
+        # -----------------------------------------------------------------------
+        # Priority 1: Active input collection
+        # A CheckoutSession is ACTIVE and has pending_input_field set, meaning the
+        # customer is partway through sequential field collection for a team_invite
+        # product. This takes the HIGHEST priority so free text cannot accidentally
+        # be treated as a wallet number or admin price input.
+        # -----------------------------------------------------------------------
         session = db.scalar(
             select(CheckoutSession)
             .where(CheckoutSession.telegram_user_id == uid, CheckoutSession.state == "ACTIVE")
             .order_by(CheckoutSession.created_at.desc())
         )
+        if session and session.pending_input_field and not session.wallet_method:
+            self._admin_states.pop(uid, None)
+            self._handle_input_field_text(db, chat_id, session, text)
+            return
+
+        # -----------------------------------------------------------------------
+        # Priority 2: Active input correction
+        # The customer has an order in FULFILLMENT_REVIEW with awaiting_input_correction=True.
+        # Their free text is the corrected buyer input.
+        # -----------------------------------------------------------------------
+        correcting_order = db.scalar(
+            select(Order)
+            .where(
+                Order.user.has(telegram_user_id=uid),
+                Order.awaiting_input_correction.is_(True),
+                Order.status == OrderStatus.FULFILLMENT_REVIEW.value,
+            )
+            .order_by(Order.created_at.desc())
+            .limit(1)
+        )
+        if correcting_order is not None:
+            self._admin_states.pop(uid, None)
+            self._handle_correction_text(db, chat_id, correcting_order, text)
+            return
+
+        # -----------------------------------------------------------------------
+        # Priority 3: Active checkout session (wallet number entry)
+        # The customer has chosen a wallet and must now send their phone number.
+        # -----------------------------------------------------------------------
         if session and session.wallet_method:
             # Clean up any lingering admin state immediately
             self._admin_states.pop(uid, None)
@@ -714,6 +835,15 @@ class TelegramBot:
                 "or_cash": "Orange Cash",
                 "et_cash": "Etisalat Cash",
             }.get(payment.wallet_method, payment.wallet_method)
+            # team_invite products deliver asynchronously — show appropriate message.
+            meta = (order.product.product_metadata or {}) if order.product else {}
+            supplier_raw = meta.get("supplier_raw") or {}
+            is_team_invite = str(supplier_raw.get("reseller_product_type") or "").lower() == "team_invite"
+            delivery_note = (
+                "⏳ Your product is being prepared. We will notify you as soon as your invite is ready."
+                if is_team_invite
+                else "⚡ After you approve the wallet request on your phone, Subzone will verify the transaction and deliver your product immediately."
+            )
             self.client.send_message(
                 chat_id,
                 f"💳 Payment Request Created\n"
@@ -727,7 +857,7 @@ class TelegramBot:
                 f"Reference:   {payment.gateway_reference or 'N/A'}\n"
                 f"━━━━━━━━━━━━━━━━━━━━\n\n"
                 f"{message}\n\n"
-                f"⚡ After you approve the wallet request on your phone, Subzone will verify the transaction and deliver your product immediately.",
+                f"{delivery_note}",
                 keyboard([
                     [('📦 View Order Status', f'order:{order.id}')],
                     [('❌ Cancel Payment', f'cancel_pay:{order.id}')],
@@ -736,7 +866,9 @@ class TelegramBot:
             )
             return
 
-        # --- 2. Admin pending price change input (strict context & 5-min TTL) ---
+        # -----------------------------------------------------------------------
+        # Priority 4: Admin pending price change input (strict context & 5-min TTL)
+        # -----------------------------------------------------------------------
         if self._is_admin(uid) and uid in self._admin_states:
             state = self._admin_states[uid]
             # State expires after 5 minutes
@@ -778,8 +910,223 @@ class TelegramBot:
                 )
                 return
 
-        # --- 3. Default fallback ---
+        # -----------------------------------------------------------------------
+        # Priority 5: Default fallback
+        # -----------------------------------------------------------------------
         self._show_store(chat_id, db)
+
+    # ---------------------------------------------------------------------------
+    # Phase 4: team_invite input collection helpers
+    # ---------------------------------------------------------------------------
+
+    def _abandon_active_input_session(self, db, telegram_user_id: int) -> None:
+        """Abandon any ACTIVE CheckoutSession with pending input collection.
+
+        Called by /start, /store, /menu, /cancel commands so that mid-input
+        state is never left dangling. Safe to call when no session exists.
+        Sensitive: clears collected_inputs to minimise retention.
+        """
+        sessions = list(db.scalars(
+            select(CheckoutSession).where(
+                CheckoutSession.telegram_user_id == telegram_user_id,
+                CheckoutSession.state == "ACTIVE",
+            )
+        ))
+        for s in sessions:
+            s.state = "ABANDONED"
+            s.collected_inputs = {}
+            s.pending_input_field = None
+        if sessions:
+            db.commit()
+
+    def _get_input_collector(self, db, session: CheckoutSession) -> InputCollectorService | None:
+        """Return an InputCollectorService for the session's product, or None on error."""
+        product = db.get(Product, session.product_id)
+        if product is None:
+            return None
+        return InputCollectorService(product.product_metadata)
+
+    def _send_field_prompt(self, chat_id: int, session: CheckoutSession, field, product_name: str) -> None:
+        """Send the prompt for a single input field and persist pending_input_field."""
+        session.pending_input_field = field.name
+        prompt = InputCollectorService.prompt_for_field(field, product_name)
+        self.client.send_message(
+            chat_id,
+            prompt,
+            keyboard([[('❌ Cancel', f'input_cancel:{session.id}')]])
+        )
+
+    def _handle_input_field_text(self, db, chat_id: int, session: CheckoutSession, text: str) -> None:
+        """Process customer free-text during active field collection.
+
+        Validates the submitted value. On success, stores it and advances to
+        the next field or shows the confirmation screen.
+        Security: raw text is NEVER logged.
+        """
+        collector = self._get_input_collector(db, session)
+        if collector is None:
+            self.client.send_message(chat_id, "⚠️ Product not found. Please start again.",
+                                     keyboard([[('🛍️ Store Menu', 'store')]]))
+            return
+
+        required = collector.get_required_fields()
+        field = next((f for f in required if f.name == session.pending_input_field), None)
+        if field is None:
+            # Stale state — clear and re-prompt
+            session.pending_input_field = None
+            db.commit()
+            self.client.send_message(chat_id, "⚠️ Something went wrong. Please start again.",
+                                     keyboard([[('🛍️ Store Menu', 'store')]]))
+            return
+
+        result = collector.validate(field, text)
+        if not result.ok:
+            # Re-prompt. Security: error_message describes FORMAT, never echoes the value.
+            self.client.send_message(
+                chat_id,
+                result.error_message or "⚠️ Invalid input. Please try again:",
+                keyboard([[('❌ Cancel', f'input_cancel:{session.id}')]])
+            )
+            return
+
+        # Store validated value in session (sensitive — never logged)
+        current = dict(session.collected_inputs or {})
+        current[field.name] = result.normalized_value
+        session.collected_inputs = current
+
+        # Find next field
+        progress = collector.resume_progress(current, None)
+        next_field = progress.next_field
+
+        if next_field:
+            session.pending_input_field = next_field.name
+            db.commit()
+            product = db.get(Product, session.product_id)
+            self._send_field_prompt(chat_id, session, next_field, product.name if product else "your product")
+        else:
+            # All fields collected — show confirmation screen
+            session.pending_input_field = None
+            db.commit()
+            product = db.get(Product, session.product_id)
+            product_name = product.name if product else "your product"
+            confirm_text = InputCollectorService.confirmation_text(current, product_name)
+            self.client.send_message(
+                chat_id,
+                confirm_text,
+                keyboard([
+                    [('✅ Yes, Continue', f'input_confirm:{session.id}'),
+                     ('✏️ Re-enter', f'input_reenter:{session.id}')],
+                    [('❌ Cancel', f'input_cancel:{session.id}')]
+                ])
+            )
+
+    def _handle_correction_text(self, db, chat_id: int, order: Order, text: str) -> None:
+        """Process customer free-text during active input correction flow.
+
+        Validates and re-submits via FulfillmentService.resubmit_input().
+        Security: raw text is NEVER logged.
+        """
+        product = db.get(Product, order.product_id)
+        collector = InputCollectorService(product.product_metadata if product else None)
+        required = collector.get_required_fields()
+
+        if not required:
+            self.client.send_message(
+                chat_id,
+                "⚠️ This order does not require input correction. Please contact support.",
+                keyboard([[('📦 View Order', f'order:{order.id}')], [('🛍️ Store Menu', 'store')]])
+            )
+            return
+
+        # Validate all required fields from the single correction message.
+        # For products with multiple fields, ask for them sequentially using
+        # the same correction prompt cycle (re-use pending_input_field concept
+        # on the order level by tracking via order.collected_inputs).
+        # For simplicity in Phase 4: treat the text as the value for the first
+        # not-yet-corrected required field. Since most team_invite products
+        # have one required field (email), this covers the common case cleanly.
+        # Multi-field correction loops naturally as the customer is re-prompted.
+        current_inputs = dict(order.collected_inputs or {})
+        pending_field = None
+        for f in required:
+            # Treat any field as "pending correction" — we re-collect all.
+            pending_field = f
+            break
+
+        if pending_field is None:
+            self.client.send_message(
+                chat_id,
+                "⚠️ No correctable fields found. Please contact support.",
+                keyboard([[('📦 View Order', f'order:{order.id}')], [('🛍️ Store Menu', 'store')]])
+            )
+            return
+
+        result = collector.validate(pending_field, text)
+        if not result.ok:
+            self.client.send_message(
+                chat_id,
+                result.error_message or "⚠️ Invalid input. Please try again:",
+                keyboard([[('❌ Cancel Correction', f'correction_cancel:{order.id}')]])
+            )
+            return
+
+        # Build corrected inputs: update only the first pending field;
+        # if there are multiple fields, carry over existing values for others.
+        corrected = dict(current_inputs)
+        corrected[pending_field.name] = result.normalized_value
+
+        # Check if more fields remain after this one
+        remaining = [f for f in required if f.name not in corrected or f.name == pending_field.name]
+        # Exclude the one we just set
+        still_needed = [f for f in required if f.name != pending_field.name and f.name not in corrected]
+
+        if still_needed:
+            # Update order's collected_inputs with what we have so far,
+            # re-prompt for the next field.
+            order.collected_inputs = corrected
+            db.commit()
+            next_f = still_needed[0]
+            product_name = product.name if product else "your product"
+            self.client.send_message(
+                chat_id,
+                InputCollectorService.prompt_for_field(next_f, product_name),
+                keyboard([[('❌ Cancel Correction', f'correction_cancel:{order.id}')]])
+            )
+            return
+
+        # All fields collected — submit correction
+        try:
+            svc = FulfillmentService(
+                db,
+                settings=self.settings,
+                notifications=NotificationService(db, self.client),
+            )
+            svc.resubmit_input(order.id, corrected)
+        except ValueError as exc:
+            self.client.send_message(
+                chat_id,
+                f"⚠️ {exc}",
+                keyboard([[('📦 View Order', f'order:{order.id}')], [('🛍️ Store Menu', 'store')]])
+            )
+            return
+        except ProviderError:
+            self.client.send_message(
+                chat_id,
+                "⚠️ Could not submit your correction right now. Please try again shortly.",
+                keyboard([[('📦 View Order', f'order:{order.id}')], [('🛍️ Store Menu', 'store')]])
+            )
+            return
+
+        self.client.send_message(
+            chat_id,
+            "✅ Correction Received\n\n"
+            "Your corrected information has been submitted.\n"
+            "We will notify you when your order is ready.",
+            keyboard([
+                [('📦 View Order Status', f'order:{order.id}')],
+                [('🛍️ Store Menu', 'store')]
+            ])
+        )
 
     def _handle_callback(self, callback: dict[str, Any]) -> None:
         callback_id = callback.get("id")
@@ -832,7 +1179,83 @@ class TelegramBot:
                 pid = int(parts[1])
                 qty = int(parts[2]) if len(parts) > 2 else 1
                 session = OrderService(db, self.settings).start_checkout(user["id"], pid, quantity=qty)
+                # Phase 4: detect team_invite products that require buyer inputs.
+                product = db.get(Product, pid)
+                try:
+                    collector = InputCollectorService(product.product_metadata if product else None)
+                    required_fields = collector.get_required_fields()
+                except InputSchemaError as exc:
+                    logger.warning(
+                        "team_invite_schema_error: product_id=%s error=%s",
+                        pid, exc,  # log schema type problem, never customer data
+                    )
+                    self.client.send_message(
+                        chat_id,
+                        "⚠️ This product is not yet available for purchase. Please contact support.",
+                        keyboard([[('🛍️ Store Menu', 'store')]])
+                    )
+                    return
+                if required_fields:
+                    # team_invite: begin sequential input collection before wallet selection.
+                    first_field = required_fields[0]
+                    session.pending_input_field = first_field.name
+                    db.commit()
+                    self._send_field_prompt(chat_id, session, first_field, product.name if product else "your product")
+                else:
+                    # CDK or no required inputs: proceed to wallet selection immediately.
+                    self._choose_wallet(chat_id, session.id, message.get("message_id"))
+            elif data.startswith("input_confirm:"):
+                session_id = data.split(":", 1)[1]
+                session = db.get(CheckoutSession, session_id)
+                if session is None or session.telegram_user_id != user["id"] or session.state != "ACTIVE":
+                    self.client.send_message(chat_id, "⚠️ Checkout session is no longer active. Please start again.",
+                                             keyboard([[('🛍️ Store Menu', 'store')]]))
+                    return
+                # Customer confirmed all inputs — proceed to wallet selection.
                 self._choose_wallet(chat_id, session.id, message.get("message_id"))
+            elif data.startswith("input_reenter:"):
+                session_id = data.split(":", 1)[1]
+                session = db.get(CheckoutSession, session_id)
+                if session is None or session.telegram_user_id != user["id"] or session.state != "ACTIVE":
+                    self.client.send_message(chat_id, "⚠️ Session expired. Please start again.",
+                                             keyboard([[('🛍️ Store Menu', 'store')]]))
+                    return
+                # Reset collected inputs and restart from the first field.
+                product = db.get(Product, session.product_id)
+                collector = InputCollectorService(product.product_metadata if product else None)
+                required_fields = collector.get_required_fields()
+                session.collected_inputs = {}
+                session.pending_input_field = required_fields[0].name if required_fields else None
+                db.commit()
+                if required_fields:
+                    self._send_field_prompt(chat_id, session, required_fields[0], product.name if product else "your product")
+                else:
+                    self._choose_wallet(chat_id, session.id, message.get("message_id"))
+            elif data.startswith("input_cancel:"):
+                session_id = data.split(":", 1)[1]
+                session = db.get(CheckoutSession, session_id)
+                if session is not None and session.telegram_user_id == user["id"]:
+                    session.state = "ABANDONED"
+                    session.collected_inputs = {}
+                    session.pending_input_field = None
+                    db.commit()
+                self._show_store(chat_id, db)
+            elif data.startswith("correction_cancel:"):
+                order_id = int(data.split(":", 1)[1])
+                order = db.scalar(select(Order).where(Order.id == order_id, Order.user.has(telegram_user_id=user["id"])))
+                if order is not None and order.awaiting_input_correction:
+                    order.awaiting_input_correction = False
+                    db.commit()
+                self.client.send_message(
+                    chat_id,
+                    "ℹ️ Correction Cancelled\n\n"
+                    "Your order remains under review. Our team can assist you.\n"
+                    "Please contact support if you need help with this order.",
+                    keyboard([
+                        [('📦 View Order Status', f'order:{order_id}')],
+                        [('📞 Contact Support', 'support')]
+                    ])
+                )
             elif data.startswith("cancel_pay:"):
                 oid = int(data.split(":")[1])
                 self._show_cancel_payment_confirm(chat_id, db, user["id"], oid, message.get("message_id"))

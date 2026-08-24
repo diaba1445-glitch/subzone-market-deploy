@@ -7,9 +7,10 @@ from sqlalchemy import select
 
 from .config import Settings
 from .db import SessionLocal
-from .models import Order, Payment
+from .models import Order, Payment, Provider
 from .providers.insightx import InsightXProvider
 from .providers.payment_gateway import Sha7nawyPaymentProvider
+from .providers.registry import get_supplier_provider
 from .services.catalog import CatalogService
 from .services.fulfillment import FulfillmentService
 from .services.notifications import NotificationService
@@ -28,16 +29,48 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
     last_sync = loop.time() - float(settings.catalog_sync_seconds)
     while not stop_event.is_set():
         now = loop.time()
-        if settings.supplier_is_configured() and now - last_sync >= settings.catalog_sync_seconds:
+        if now - last_sync >= settings.catalog_sync_seconds:
+            # ---- Multi-provider catalog sync ----
+            # Iterate every active Provider row and sync its catalog independently.
+            # Each provider's sync is isolated: a failure in one does not block others.
             db = SessionLocal()
             try:
-                CatalogService(db, InsightXProvider(settings), settings).sync()
-                last_sync = now
+                active_providers = list(db.scalars(select(Provider).where(Provider.is_active.is_(True))))
             except Exception:
-                logger.exception("catalog_sync_failed")
+                logger.exception("catalog_sync_provider_load_failed")
+                active_providers = []
             finally:
                 db.close()
-        if settings.supplier_is_configured():
+
+            any_synced = False
+            for prov in active_providers:
+                # Check if this provider is configured in settings.
+                try:
+                    supplier = get_supplier_provider(prov, settings)
+                except RuntimeError:
+                    # Provider exists in DB but is not configured — skip silently.
+                    logger.info("catalog_sync_skip_unconfigured: provider=%s", prov.slug)
+                    continue
+                except ValueError:
+                    # Unknown provider slug — log a warning and skip.
+                    logger.warning("catalog_sync_skip_unknown_provider: slug=%s", prov.slug)
+                    continue
+
+                db = SessionLocal()
+                try:
+                    CatalogService(db, supplier, settings).sync(provider_row=prov)
+                    any_synced = True
+                    logger.info("catalog_sync_ok: provider=%s", prov.slug)
+                except Exception:
+                    logger.exception("catalog_sync_failed: provider=%s", prov.slug)
+                finally:
+                    db.close()
+
+            if any_synced:
+                last_sync = now
+        if settings.supplier_is_configured() or settings.reseller_is_configured():
+            # Phase 3: FulfillmentService resolves the correct provider per order
+            # via SupplierOrder.provider_id -> ProviderRegistry. No hardcoded provider.
             db = SessionLocal()
             try:
                 order_ids = list(db.scalars(select(Order.id).where(Order.status.in_(["FULFILLMENT_PENDING", "FULFILLMENT_PROCESSING"])).limit(100)))
@@ -46,7 +79,7 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
             for order_id in order_ids:
                 db = SessionLocal()
                 try:
-                    FulfillmentService(db, InsightXProvider(settings), settings, NotificationService(db)).fulfill_order(order_id)
+                    FulfillmentService(db, settings=settings, notifications=NotificationService(db)).fulfill_order(order_id)
                 except Exception:
                     logger.exception("fulfillment_poll_failed", extra={"fields": {"order_id": order_id}})
                 finally:
@@ -91,7 +124,9 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
                         payment = db.get(Payment, payment_id)
                         if payment and payment.gateway_transaction_id:
                             payload = {"event": "transaction.updated", "transaction": {"id": payment.gateway_transaction_id, "reference": payment.gateway_reference, "status": result.status, "amount": str(result.amount)}}
-                            fulfillment = FulfillmentService(db, InsightXProvider(settings), settings, NotificationService(db))
+                            # Phase 3: FulfillmentService resolves provider from the order's
+                            # SupplierOrder.provider_id -- never hardcoded.
+                            fulfillment = FulfillmentService(db, settings=settings, notifications=NotificationService(db))
                             webhook_result = PaymentService(db, provider, settings, fulfillment, NotificationService(db)).process_webhook(payload, str(payload).encode(), {})
                             logger.info(
                                 "payment_poll_webhook_processed: payment_id=%s order_id=%s result=%s",

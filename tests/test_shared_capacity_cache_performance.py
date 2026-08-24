@@ -31,9 +31,9 @@ from tests.test_supplier_capacity import MockCapacitySupplier
 @pytest.fixture(autouse=True)
 def reset_capacity_cache():
     """Reset the class-level cache before and after every test."""
-    SupplierCapacityService._cached_snapshot = None
+    SupplierCapacityService.reset_cache()
     yield
-    SupplierCapacityService._cached_snapshot = None
+    SupplierCapacityService.reset_cache()
 
 
 def _seed_perf_catalog(db) -> tuple[Category, list[Product], User]:
@@ -249,7 +249,7 @@ def test_lazy_provider_not_instantiated_on_cached_catalog_rendering(db, settings
     bot = TelegramBot(settings, mock_client, db_factory=lambda: db)
 
     # Seed shared snapshot
-    SupplierCapacityService._cached_snapshot = CapacitySnapshot(
+    SupplierCapacityService._cached_snapshots["insightx"] = CapacitySnapshot(
         balance_usdt=Decimal("50.00"),
         supplier_products={},
         timestamp=time.time(),

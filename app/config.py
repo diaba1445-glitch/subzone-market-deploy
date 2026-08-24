@@ -43,6 +43,25 @@ class Settings(BaseSettings):
     insightx_orders_path: str = "/api/v1/orders"
     insightx_timeout_seconds: float = Field(default=20, gt=0, le=120)
 
+    # ---- Reseller API (Provider B) configuration ----
+    # Base URL: https://cgpt-active.pro/telegram/api
+    # Auth: Authorization: Bearer rsk_<token>
+    # Endpoints: /v1/products, /v1/me, /v1/orders, /v1/orders/{id}
+    # API key stored in RESELLER_API_KEY env var. Never print or log.
+    reseller_api_base_url: str = "https://cgpt-active.pro/telegram/api"
+    reseller_api_key: str = ""
+    reseller_api_timeout_seconds: float = Field(default=20, gt=0, le=120)
+    # Exchange rate for converting Reseller API's unit price to EGP.
+    # IMPORTANT: The Reseller API does not explicitly document the currency of
+    # 'your_unit_price'. Based on the API's error messages ("Balance $5.00 <
+    # required $22.50"), balances appear to be in USD/USDT units.
+    # This rate must be configured before Reseller API products are purchasable.
+    # If 0 (default), Reseller API products are synced but marked unavailable
+    # (fail-closed). Set to the operator's RESELLER_UNIT_PRICE → EGP rate.
+    # Do NOT reuse INSIGHTX_USDT_TO_CUSTOMER_RATE for Provider B.
+    reseller_api_unit_price_egp_rate: float = Field(default=0, ge=0)
+    # ---- End Reseller API configuration ----
+
     # Declared as Any so pydantic-settings does not attempt JSON-decoding before the
     # field validator runs.  The parse_admin_ids / parse_support_admin_ids validators
     # below normalise the raw env string ("1,2,3" or "[1,2,3]" or bare int) to list[int].
@@ -161,7 +180,12 @@ class Settings(BaseSettings):
         return bool(self.payment_gateway_base_url and self.payment_gateway_public_key and self.payment_gateway_secret_key)
 
     def supplier_is_configured(self) -> bool:
+        """Returns True if the InsightX (Provider A) supplier is configured."""
         return bool(self.insightx_api_base_url and self.insightx_api_key)
+
+    def reseller_is_configured(self) -> bool:
+        """Returns True if the Reseller API (Provider B) is configured."""
+        return bool(self.reseller_api_base_url and self.reseller_api_key)
 
 
 @lru_cache

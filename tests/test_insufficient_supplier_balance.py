@@ -147,7 +147,7 @@ class MockFailingInsightXSupplier:
             raw={},
         )
 
-    def create_order(self, supplier_product_id: str, quantity: int, idempotency_key: str):
+    def create_order(self, supplier_product_id: str, quantity: int, idempotency_key: str, **kwargs):
         return self.create_order_typed(supplier_product_id, quantity, idempotency_key)
 
 

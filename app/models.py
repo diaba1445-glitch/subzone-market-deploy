@@ -44,15 +44,52 @@ class Category(Base):
     products: Mapped[list["Product"]] = relationship(back_populates="category")
 
 
+class Provider(Base):
+    """Registry of active supplier/resource-bot providers.
+
+    Each provider has an independent product catalog. Products from different
+    providers are never merged, even when their external product IDs overlap.
+    The provider identity is preserved through the full order and fulfillment
+    lifecycle via Product.provider_id and SupplierOrder.provider_id.
+
+    Slugs:
+        "insightx"  — InsightX Store (legacy / Provider A)
+        "reseller"  — Reseller API at cgpt-active.pro (Provider B)
+    """
+
+    __tablename__ = "supplier_providers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    slug: Mapped[str] = mapped_column(String(60), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    products: Mapped[list["Product"]] = relationship(back_populates="provider")
+
+
 class Product(Base):
     __tablename__ = "products"
     __table_args__ = (
+        # Composite UNIQUE: each provider can have its own product with the same
+        # external ID. Products from different providers are independent records.
+        UniqueConstraint("provider_id", "supplier_product_id", name="uq_products_provider_supplier"),
         Index("ix_products_active_category", "is_active", "category_id"),
         Index("ix_products_display_order", "display_order", "id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    supplier_product_id: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    # provider_id links this product to its supplier/resource-bot provider.
+    # Default 1 = InsightX (backward compatible with all existing products).
+    # Do NOT deduplicate products across providers — each (provider_id, supplier_product_id)
+    # pair is an independent, separately-purchasable product.
+    provider_id: Mapped[int] = mapped_column(
+        ForeignKey("supplier_providers.id"),
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
+    supplier_product_id: Mapped[str] = mapped_column(String(255), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
     category_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id", ondelete="SET NULL"))
@@ -84,6 +121,7 @@ class Product(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
+    provider: Mapped["Provider"] = relationship(back_populates="products")
     category: Mapped[Category | None] = relationship(back_populates="products")
 
 
@@ -113,6 +151,13 @@ class CheckoutSession(Base):
     quantity: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     state: Mapped[str] = mapped_column(String(30), default="ACTIVE", nullable=False)
     wallet_method: Mapped[str | None] = mapped_column(String(20))
+    # Phase 4: team_invite input collection.
+    # collected_inputs: validated inputs collected from the customer during checkout.
+    # Sensitive — NEVER log values. Cleared after Order is created.
+    collected_inputs: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
+    # pending_input_field: the field name currently being collected (e.g. "email").
+    # NULL when not in active input-collection mode.
+    pending_input_field: Mapped[str | None] = mapped_column(String(60), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
@@ -154,6 +199,16 @@ class Order(Base):
     profit_egp: Mapped[Decimal | None] = mapped_column(money)
     # ---- End financial snapshot ----
     failure_reason: Mapped[str | None] = mapped_column(Text)
+    # Phase 4: team_invite buyer inputs.
+    # collected_inputs: authoritative copy of buyer inputs, set at order creation from
+    # CheckoutSession.collected_inputs. Passed to the supplier API at fulfillment time.
+    # Sensitive — NEVER log values. Retained for admin audit; a future retention policy
+    # may clear this column after a defined period post-fulfillment.
+    collected_inputs: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
+    # awaiting_input_correction: True when the order is in FULFILLMENT_REVIEW because
+    # the supplier returned input_rejected. Set False after successful correction,
+    # cancellation request, or terminal state. NEVER leave True on a terminal order.
+    awaiting_input_correction: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
@@ -219,6 +274,16 @@ class SupplierOrder(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), unique=True, nullable=False)
+    # provider_id records which supplier API placed (and must poll) this order.
+    # Default 1 = InsightX. Phase 3 will make the fulfillment service use this
+    # to route polling to the correct provider. For now (Phase 2) all existing
+    # fulfillment paths keep defaulting to InsightX (provider 1).
+    provider_id: Mapped[int] = mapped_column(
+        ForeignKey("supplier_providers.id"),
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
     idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
     supplier_order_id: Mapped[str | None] = mapped_column(String(255))
     status: Mapped[str] = mapped_column(String(40), default="PENDING", nullable=False)
@@ -230,6 +295,7 @@ class SupplierOrder(Base):
     fulfilled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     order: Mapped[Order] = relationship(back_populates="supplier_order")
+    provider: Mapped["Provider"] = relationship()
 
 
 class PaymentTransaction(Base):

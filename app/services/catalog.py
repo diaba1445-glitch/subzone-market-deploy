@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..config import Settings
-from ..models import AuditLog, Category, PricingRule, Product
+from ..models import AuditLog, Category, PricingRule, Product, Provider
 from ..pricing import (
     GATEWAY_FEE_ESTIMATED,
     GATEWAY_FEE_UNKNOWN,
@@ -22,7 +22,7 @@ from ..pricing import (
     is_gateway_fee_configured,
     money,
 )
-from ..providers.base import ProviderContractError, SupplierProvider
+from ..providers.base import ProviderContractError, ProviderNotConfigured, SupplierProvider
 from .pricing_settings_service import EffectivePricing, PricingSettingsService
 
 _catalog_sync_lock = threading.Lock()
@@ -45,6 +45,8 @@ class CatalogSyncResult:
     gateway_fee_percent: Decimal
     risk_reserve_egp: Decimal
     duration_seconds: float = 0.0
+    # Which provider was synced in this run.
+    provider_slug: str = "insightx"
 
     def __int__(self) -> int:
         return self.updated
@@ -240,7 +242,42 @@ class CatalogService:
     # Catalog sync
     # ------------------------------------------------------------------
 
-    def sync(self) -> CatalogSyncResult:
+    def _ensure_provider_row(self, provider_row: Provider | None) -> Provider:
+        """Return the given provider_row, or auto-get/create the InsightX row.
+
+        This is a backward-compatibility bridge so that existing callers that
+        do not pass a provider_row continue to work as InsightX-only.
+        """
+        if provider_row is not None:
+            return provider_row
+
+        # Look up InsightX. If not present (e.g. fresh test DB), create it.
+        row = self.db.scalar(select(Provider).where(Provider.slug == "insightx"))
+        if row is None:
+            row = Provider(
+                id=1,
+                slug="insightx",
+                name="InsightX Store",
+                is_active=True,
+            )
+            self.db.add(row)
+            self.db.flush()
+        return row
+
+    def sync(self, provider_row: Provider | None = None) -> CatalogSyncResult:
+        """Synchronize one provider's catalog from its supplier API.
+
+        Args:
+            provider_row: The Provider DB row to sync. When None, defaults
+                to the InsightX provider (backward-compatible behavior).
+
+        Returns:
+            CatalogSyncResult describing what changed.
+
+        Raises:
+            CatalogSyncLockedError: If another sync is already running.
+            ProviderContractError: If the supplier API returns unexpected data.
+        """
         if not _catalog_sync_lock.acquire(blocking=False):
             raise CatalogSyncLockedError("Catalog sync is already running. Please wait for it to finish.")
         start_time = time.monotonic()
@@ -249,11 +286,21 @@ class CatalogService:
             gateway_fee_type = self._gateway_fee_type(effective)
             gateway_minimum = Decimal(str(self.settings.gateway_minimum_price_egp))
 
+            prov = self._ensure_provider_row(provider_row)
+
             if self.supplier is None:
-                if not self.settings.supplier_is_configured():
-                    raise ProviderNotConfigured("InsightX API key/base URL are not configured")
-                from ..providers.insightx import InsightXProvider
-                self.supplier = InsightXProvider(self.settings)
+                if prov.slug == "insightx":
+                    if not self.settings.supplier_is_configured():
+                        raise ProviderNotConfigured("InsightX API key/base URL are not configured")
+                    from ..providers.insightx import InsightXProvider
+                    self.supplier = InsightXProvider(self.settings)
+                elif prov.slug == "reseller":
+                    if not self.settings.reseller_is_configured():
+                        raise ProviderNotConfigured("Reseller API key/base URL are not configured")
+                    from ..providers.reseller import ResellerAPIProvider
+                    self.supplier = ResellerAPIProvider(self.settings)
+                else:
+                    raise ProviderNotConfigured(f"No configured supplier for provider slug: {prov.slug!r}")
 
             raw_products = self.supplier.get_products()
             fetched_count = len(raw_products)
@@ -268,34 +315,76 @@ class CatalogService:
                 if cost_value is None:
                     cost_value = raw.get("price_usdt") or raw.get("base_price_usdt") or raw.get("price") or raw.get("cost")
                 if supplier_id is None or not name or cost_value is None:
-                    raise ProviderContractError("InsightX product needs id, name, and supplier cost fields")
+                    raise ProviderContractError(f"[{prov.slug}] product needs id, name, and supplier cost fields")
                 supplier_id = str(supplier_id)
                 source_currency = str(raw.get("currency") or self.settings.default_currency).upper()
                 source_cost = money(cost_value)
+
+                # ---- Currency conversion per provider ----
+                # InsightX: USDT prices converted via insightx_usdt_to_customer_rate.
+                # Reseller API: RESELLER_NATIVE prices converted via reseller_api_unit_price_egp_rate.
+                # If the required rate is 0 (unconfigured), the product is synced
+                # but marked unavailable (fail-closed — same pattern as gateway fee).
+                cost_usdt: Decimal | None = None
+                rate: Decimal | None = None
+
                 if source_currency == self.settings.default_currency:
                     cost = source_cost
-                    cost_usdt = None
-                    rate = None
                 elif source_currency == "USDT" and self.settings.insightx_usdt_to_customer_rate > 0:
                     rate_decimal = Decimal(str(self.settings.insightx_usdt_to_customer_rate))
                     cost = money(source_cost * rate_decimal)
                     cost_usdt = source_cost
                     rate = rate_decimal
+                elif source_currency == "RESELLER_NATIVE":
+                    # Reseller API price — requires reseller_api_unit_price_egp_rate.
+                    if self.settings.reseller_api_unit_price_egp_rate > 0:
+                        rate_decimal = Decimal(str(self.settings.reseller_api_unit_price_egp_rate))
+                        cost = money(source_cost * rate_decimal)
+                        cost_usdt = source_cost
+                        rate = rate_decimal
+                    else:
+                        # Rate not configured — sync the product but mark unavailable.
+                        # The product becomes available once the admin configures
+                        # RESELLER_API_UNIT_PRICE_EGP_RATE and re-runs sync.
+                        cost = source_cost  # raw price stored as-is (informational)
+                        cost_usdt = None
+                        rate = None
+                        # Force unavailable — overridden below, but set the flag now
+                        # so that the pricing path below still runs (for suggested_price).
+                        raw = {**raw, "availability": False, "_rate_unconfigured": True}
                 else:
+                    if source_currency == "USDT":
+                        # InsightX-specific: provide the exact env var name for actionability.
+                        raise ProviderContractError(
+                            f"Supplier price currency {source_currency} differs from customer currency "
+                            f"{self.settings.default_currency}; "
+                            "configure INSIGHTX_USDT_TO_CUSTOMER_RATE before catalog sync"
+                        )
                     raise ProviderContractError(
-                        f"Supplier price currency {source_currency} differs from customer currency {self.settings.default_currency}; "
-                        "configure INSIGHTX_USDT_TO_CUSTOMER_RATE before catalog sync"
+                        f"[{prov.slug}] price currency {source_currency} differs from customer currency "
+                        f"{self.settings.default_currency}; configure the appropriate exchange rate"
                     )
+
                 category_name = str(raw.get("category") or raw.get("category_name") or "Digital Products")
                 category = self.db.scalar(select(Category).where(Category.slug == slugify(category_name)))
                 if category is None:
                     category = Category(slug=slugify(category_name), name=category_name)
                     self.db.add(category)
                     self.db.flush()
-                product = self.db.scalar(select(Product).where(Product.supplier_product_id == supplier_id))
+
+                # --- Provider-scoped product lookup ---
+                # Each (provider_id, supplier_product_id) pair is an independent
+                # catalog entry. Never deduplicate across providers.
+                product = self.db.scalar(
+                    select(Product).where(
+                        Product.provider_id == prov.id,
+                        Product.supplier_product_id == supplier_id,
+                    )
+                )
                 if product is None:
                     max_order = self.db.scalar(select(func.max(Product.display_order))) or 0
                     product = Product(
+                        provider_id=prov.id,
                         supplier_product_id=supplier_id,
                         name=str(name),
                         supplier_cost=cost,
@@ -306,6 +395,7 @@ class CatalogService:
                     )
                     self.db.add(product)
                     self.db.flush()
+
                 rule = self.db.scalar(
                     select(PricingRule).where(
                         PricingRule.is_active.is_(True),
@@ -318,6 +408,10 @@ class CatalogService:
                 available = bool(raw.get("availability", raw.get("available", True)))
                 if raw.get("stock") is not None:
                     available = bool(available) and int(raw["stock"]) > 0
+
+                # Forced-unavailable override (rate not configured)
+                if raw.get("_rate_unconfigured"):
+                    available = False
 
                 # Always compute suggested_price from global settings (or product rule)
                 breakdown = self._compute_breakdown(
@@ -364,9 +458,19 @@ class CatalogService:
                     "supplier_source_cost_usdt": str(cost_usdt) if cost_usdt is not None else None,
                     "exchange_rate_at_sync": str(rate) if rate is not None else None,
                     "gateway_fee_type_at_sync": gateway_fee_type,
+                    "provider_slug": prov.slug,
                 }
                 product.is_active = bool(raw.get("is_active", True))
                 product.last_synced_at = datetime.now(UTC)
+
+                # --- team_invite products: always hidden from customer store ---
+                # team_invite products require buyer inputs (email, username)
+                # and async fulfillment. They are not purchasable via the standard
+                # checkout flow. Set store_visible=False and never override it
+                # here. The admin can explicitly show them once Phase 3 is ready.
+                if raw.get("hidden_from_store"):
+                    product.store_visible = False
+
                 updated_count += 1
                 if product.is_active and product.availability:
                     saleable_count += 1
@@ -386,6 +490,7 @@ class CatalogService:
                 gateway_fee_percent=effective.gateway_fee_percent,
                 risk_reserve_egp=effective.risk_reserve,
                 duration_seconds=round(duration, 2),
+                provider_slug=prov.slug,
             )
         finally:
             _catalog_sync_lock.release()

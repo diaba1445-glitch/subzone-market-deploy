@@ -31,7 +31,7 @@ class FakeSupplier:
     def __init__(self):
         self.create_calls = 0
 
-    def create_order(self, product_id, quantity, idempotency_key):
+    def create_order(self, product_id, quantity, idempotency_key, **kwargs):
         self.create_calls += 1
         return SupplierOrderResult("supplier-1", "completed", {"code": "DELIVERED"}, {"id": "supplier-1", "status": "completed"})
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 
 class ProviderError(RuntimeError):
@@ -19,6 +19,40 @@ class ProviderNotConfigured(ProviderError):
 
 
 class ProviderContractError(ProviderError):
+    pass
+
+
+class InsufficientBalanceError(ProviderError):
+    """Provider rejected the order because the reseller wallet has insufficient funds.
+
+    This is a terminal condition — the order must not be automatically retried.
+    The admin must top up the provider balance and manually trigger a retry.
+    """
+    pass
+
+
+class InvalidInputError(ProviderError):
+    """Provider rejected the order because buyer-supplied input is invalid.
+
+    Non-retryable without corrected input from the buyer.
+    """
+    pass
+
+
+class InvalidProductError(ProviderError):
+    """Provider rejected the order because the product_id is invalid or unavailable.
+
+    Non-retryable without a catalog resync.
+    """
+    pass
+
+
+class AuthenticationError(ProviderError):
+    """Provider rejected the request due to authentication failure.
+
+    Indicates a configuration problem (wrong/expired API key).
+    Non-retryable without key rotation.
+    """
     pass
 
 
@@ -59,6 +93,32 @@ class SupplierProvider(Protocol):
     def get_products(self) -> list[dict[str, Any]]: ...
     def get_product(self, product_id: str) -> dict[str, Any]: ...
     def get_balance(self) -> dict[str, Any]: ...
-    def create_order(self, product_id: str, quantity: int, idempotency_key: str) -> SupplierOrderResult: ...
+    def create_order(
+        self,
+        product_id: str,
+        quantity: int,
+        idempotency_key: str,
+        *,
+        inputs: dict[str, Any] | None = None,
+    ) -> SupplierOrderResult: ...
     def get_order(self, order_id: str) -> SupplierOrderResult: ...
     def get_orders(self) -> list[dict[str, Any]]: ...
+
+
+@runtime_checkable
+class InputCorrectionCapable(Protocol):
+    """Capability protocol for providers that support buyer-input correction.
+
+    Implemented by ResellerAPIProvider.
+    NOT implemented by InsightXProvider — InsightX has no input-correction concept.
+
+    Usage in FulfillmentService:
+        if isinstance(supplier, InputCorrectionCapable):
+            supplier.resubmit_order_input(...)
+    """
+
+    def resubmit_order_input(
+        self,
+        supplier_order_id: str,
+        inputs: dict[str, Any],
+    ) -> SupplierOrderResult: ...

@@ -10,9 +10,18 @@ from sqlalchemy.orm import Session, joinedload
 
 from ..config import Settings
 from ..logging_config import log_event
-from ..models import AuditLog, Order, SupplierOrder, SupplierTransaction
+from ..models import AuditLog, Order, Provider as ProviderRow, SupplierOrder, SupplierTransaction
 from ..pricing import calculate_profit, money
-from ..providers.base import ProviderError, SupplierProvider
+from ..providers.base import (
+    AuthenticationError,
+    InsufficientBalanceError,
+    InputCorrectionCapable,
+    InvalidInputError,
+    InvalidProductError,
+    ProviderError,
+    SupplierProvider,
+)
+from ..providers.registry import get_supplier_provider
 from ..state_machine import OrderStatus, validate_transition
 from .notifications import NotificationService
 
@@ -36,6 +45,9 @@ logger = logging.getLogger(__name__)
 
 _SUCCESS_STATUSES  = {"COMPLETED", "FULFILLED", "SUCCESS", "DELIVERED"}
 _FAILURE_STATUSES  = {"FAILED", "REJECTED", "CANCELLED"}
+# REVIEW: supplier-reported state requiring admin action (e.g. insufficient
+# balance, invalid buyer input). Transitions order to FULFILLMENT_REVIEW.
+_REVIEW_STATUSES   = {"REVIEW"}
 # Anything else (PENDING, PROCESSING, UNKNOWN) is treated as in-progress.
 
 
@@ -61,9 +73,15 @@ class FulfillmentService:
     _locks: dict[int, threading.Lock] = {}
     _locks_guard = threading.Lock()
 
-    def __init__(self, db: Session, supplier: SupplierProvider, settings: Settings, notifications: NotificationService | None = None) -> None:
+    def __init__(
+        self,
+        db: Session,
+        supplier: SupplierProvider | None = None,
+        settings: Settings | None = None,
+        notifications: NotificationService | None = None,
+    ) -> None:
         self.db = db
-        self.supplier = supplier
+        self.supplier = supplier      # None = self-resolving via ProviderRegistry
         self.settings = settings
         self.notifications = notifications
 
@@ -76,44 +94,89 @@ class FulfillmentService:
     # Delivery code extraction (GAP 3)
     # ------------------------------------------------------------------
 
+    def _resolve_provider_for_order(
+        self, supplier_order: SupplierOrder
+    ) -> tuple[SupplierProvider, str]:
+        """Return (active_supplier, provider_slug) for the given SupplierOrder.
+
+        Provider identity is always determined from SupplierOrder.provider_id
+        via the Provider DB row — never from duck-typing or hardcoded defaults.
+
+        Two modes:
+          Injected (tests, existing callers): self.supplier is not None.
+            Uses the injected supplier; reads the slug from the DB row.
+          Self-resolving (jobs.py, admin_retry): self.supplier is None.
+            Instantiates the correct provider from the registry.
+        """
+        prov_row: ProviderRow | None = self.db.get(ProviderRow, supplier_order.provider_id)
+
+        if self.supplier is not None:
+            # Injected mode — the caller already chose the supplier instance.
+            # Use the slug from the DB row when available; otherwise fall back to
+            # "insightx" so that existing tests that seed a Product with provider_id=1
+            # but no Provider row continue to work unchanged.
+            slug = prov_row.slug if prov_row is not None else "insightx"
+            return self.supplier, slug
+
+        # Self-resolving mode: Provider row is mandatory for registry lookup.
+        if prov_row is None:
+            raise ValueError(
+                f"Unknown provider_id={supplier_order.provider_id} on "
+                f"supplier_order.id={supplier_order.id}. "
+                "Ensure all SupplierOrders have a valid provider_id set "
+                "from order.product.provider_id before any network call."
+            )
+        if self.settings is None:
+            raise ValueError(
+                "FulfillmentService.settings must be set when supplier is not injected."
+            )
+        return get_supplier_provider(prov_row, self.settings), prov_row.slug
+
     def _create_order_with_codes(
-        self, supplier_product_id: str, quantity: int, idempotency_key: str
+        self,
+        active_supplier: SupplierProvider,
+        provider_slug: str,
+        supplier_product_id: str,
+        quantity: int,
+        idempotency_key: str,
+        inputs: dict[str, Any] | None = None,
     ) -> tuple[str | None, str, dict[str, Any] | None]:
         """Place a supplier order and extract delivery codes when available.
 
         Returns (supplier_order_id, internal_status, delivery_result_or_None).
 
-        If the supplier is InsightXProvider and the order is COMPLETED, the
-        actual activation codes are extracted from the typed response and stored
-        in delivery_result["codes"].  This is the ONLY place where codes are
-        read — they are never logged.
+        Provider routing is explicit via provider_slug — no duck-typing:
+          provider_slug == "insightx" -> InsightX typed interface (create_order_typed)
+          anything else               -> generic create_order() interface
 
-        For any other SupplierProvider that only implements create_order(),
-        falls back to the generic SupplierOrderResult (codes will not be present).
+        inputs: team_invite buyer inputs dict. Forwarded to the provider only
+          when non-empty. CDK orders pass inputs=None and do not include the
+          field in the request body at all.
+
+        Codes and input values are NEVER logged — only code_count is written.
         """
-        # Try typed interface (InsightXProvider and future providers with it)
-        if hasattr(self.supplier, "create_order_typed"):
-            try:
-                from ..providers.insightx import InsightXOrder
-                typed_order: InsightXOrder = self.supplier.create_order_typed(  # type: ignore[attr-defined]
-                    supplier_product_id, quantity, idempotency_key
-                )
-                delivery_result: dict[str, Any] | None = None
-                if typed_order.delivery is not None:
-                    # Store code_count only in the safe log path; never log the codes themselves
-                    delivery_result = {
-                        "code_count": typed_order.delivery.code_count,
-                        "codes": typed_order.delivery.codes,  # persisted to DB; NOT logged
-                        "supplier_order_id": typed_order.supplier_order_id,
-                        "unit_price_usdt": str(typed_order.unit_price_usdt),
-                    }
-                return typed_order.supplier_order_id, typed_order.internal_status, delivery_result
-            except Exception:
-                # If typed interface fails for any reason, fall through to generic
-                logger.warning("insightx_typed_order_failed_falling_back_to_generic")
+        if provider_slug == "insightx" and hasattr(active_supplier, "create_order_typed"):
+            # InsightX typed interface — preserves existing behavior exactly.
+            # Codes and price are extracted from the strongly-typed InsightXOrder.
+            from ..providers.insightx import InsightXOrder
+            typed_order: InsightXOrder = active_supplier.create_order_typed(  # type: ignore[attr-defined]
+                supplier_product_id, quantity, idempotency_key
+            )
+            delivery_result: dict[str, Any] | None = None
+            if typed_order.delivery is not None:
+                delivery_result = {
+                    "code_count": typed_order.delivery.code_count,
+                    "codes": typed_order.delivery.codes,  # persisted to DB; NOT logged
+                    "supplier_order_id": typed_order.supplier_order_id,
+                    "unit_price_usdt": str(typed_order.unit_price_usdt),
+                }
+            return typed_order.supplier_order_id, typed_order.internal_status, delivery_result
 
-        # Generic path — codes not available
-        result = self.supplier.create_order(supplier_product_id, quantity, idempotency_key)
+        # Generic path (Reseller API, FakeSupplier in tests, and future providers)
+        # inputs is forwarded as a keyword arg; providers that don't need it ignore it.
+        result = active_supplier.create_order(
+            supplier_product_id, quantity, idempotency_key, inputs=inputs or None
+        )
         return result.supplier_order_id, result.status.upper(), result.delivery_result
 
     def fulfill_order(self, order_id: int) -> Order:
@@ -172,7 +235,15 @@ class FulfillmentService:
 
             supplier_order = self.db.scalar(select(SupplierOrder).where(SupplierOrder.order_id == order.id).with_for_update())
             if supplier_order is None:
-                supplier_order = SupplierOrder(order_id=order.id, idempotency_key=order.internal_order_id, supplier_cost=current_cost, status="PENDING")
+                # CRITICAL: provider_id must be set explicitly from the product
+                # BEFORE any supplier API call. Never rely on the DB DEFAULT.
+                supplier_order = SupplierOrder(
+                    order_id=order.id,
+                    provider_id=order.product.provider_id,  # explicit — data-driven
+                    idempotency_key=order.internal_order_id,
+                    supplier_cost=current_cost,
+                    status="PENDING",
+                )
                 self.db.add(supplier_order)
                 self.db.flush()
             elif supplier_order.supplier_order_id is None and supplier_order.status == "CREATE_IN_PROGRESS":
@@ -182,6 +253,13 @@ class FulfillmentService:
                 if updated_at and (datetime.now(UTC) - updated_at).total_seconds() < 600:
                     self.db.commit()
                     return order
+
+            # Resolve the correct provider for THIS order's provider_id.
+            # This happens AFTER supplier_order is loaded/created (provider_id is
+            # set) and BEFORE any supplier network call. Provider identity is
+            # always data-driven from supplier_order.provider_id -> Provider.slug.
+            active_supplier, provider_slug = self._resolve_provider_for_order(supplier_order)
+
             if order.status == OrderStatus.FULFILLMENT_PENDING.value:
                 self._transition(order, OrderStatus.FULFILLMENT_PROCESSING, "system", "FULFILLMENT_PROCESSING")
             if supplier_order.supplier_order_id is None:
@@ -190,16 +268,38 @@ class FulfillmentService:
 
             try:
                 if supplier_order.supplier_order_id:
-                    # Existing order — fetch status via generic interface
-                    result = self.supplier.get_order(supplier_order.supplier_order_id)
+                    # Existing order — poll status through THIS order's provider
+                    result = active_supplier.get_order(supplier_order.supplier_order_id)
                     supplier_id = result.supplier_order_id
                     internal_status = result.status.upper()
                     delivery_result = result.delivery_result
                 else:
-                    # New order — use typed interface when available to get codes
+                    # New order — create through THIS order's provider.
+                    # Pass collected_inputs for team_invite products; None for CDK.
+                    buyer_inputs = order.collected_inputs or None
                     supplier_id, internal_status, delivery_result = self._create_order_with_codes(
-                        order.product.supplier_product_id, order.quantity, order.internal_order_id
+                        active_supplier, provider_slug,
+                        order.product.supplier_product_id, order.quantity, order.internal_order_id,
+                        inputs=buyer_inputs,
                     )
+            except (InsufficientBalanceError, InvalidInputError, InvalidProductError, AuthenticationError) as exc:
+                # Terminal provider errors — must NOT be automatically retried.
+                # Transition to FULFILLMENT_REVIEW so an admin must intervene.
+                # failure_reason records the provider's explanation for the admin.
+                supplier_order.status = "REVIEW"
+                order.failure_reason = (
+                    f"[{exc.__class__.__name__}] {exc}"[:1000]
+                )
+                self._transition(order, OrderStatus.FULFILLMENT_REVIEW, "supplier", "PROVIDER_TERMINAL_ERROR")
+                self.db.commit()
+                log_event(
+                    logger, "FULFILLMENT_REVIEW",
+                    order_id=order.internal_order_id,
+                    provider_slug=provider_slug,
+                    error_type=exc.__class__.__name__,
+                    # error message safe to log (no API key, no codes)
+                )
+                return order
             except Exception as exc:
                 supplier_order.status = "UNKNOWN"
                 order.failure_reason = str(exc)[:1000]
@@ -229,6 +329,7 @@ class FulfillmentService:
                 order.delivery_result = delivery_result
                 order.fulfilled_at = datetime.now(UTC)
                 order.failure_reason = None
+                order.awaiting_input_correction = False  # clear stale flag on success
                 self._transition(order, OrderStatus.FULFILLED, "supplier", "SUPPLIER_ORDER_FULFILLED")
                 if self.db.scalar(select(SupplierTransaction).where(SupplierTransaction.supplier_order_id == supplier_order.id)) is None:
                     self.db.add(SupplierTransaction(order_id=order.id, supplier_order_id=supplier_order.id, amount=supplier_order.supplier_cost, currency=order.currency, status="COMPLETED"))
@@ -246,10 +347,186 @@ class FulfillmentService:
                 order.failure_reason = "Supplier rejected or failed the order"
                 self._transition(order, OrderStatus.FULFILLMENT_PENDING, "supplier", "FULFILLMENT_FAILED")
                 self.db.commit()
+            elif internal_status in _REVIEW_STATUSES:
+                # REVIEW: supplier reported input_rejected for a team_invite order.
+                # Non-retryable without corrected buyer input.
+                # Set awaiting_input_correction=True so the bot can prompt the customer.
+                # failure_reason records the error CLASS only — never the input value.
+                order.failure_reason = "[INPUT_REJECTED] Supplier requires review: buyer input was rejected."
+                order.awaiting_input_correction = True
+                supplier_order.status = "REVIEW"
+                self._transition(order, OrderStatus.FULFILLMENT_REVIEW, "supplier", "SUPPLIER_REVIEW_REQUIRED")
+                self.db.commit()
+                log_event(
+                    logger, "INPUT_REJECTED",
+                    order_id=order.internal_order_id,
+                    supplier_order_id=supplier_order.supplier_order_id,
+                    provider_slug=provider_slug,
+                    # NEVER log actual input field values here
+                )
+                # Notify the customer that correction is needed.
+                if self.notifications:
+                    self._notify_input_correction_required(order)
             else:
                 # PENDING / PROCESSING / UNKNOWN — leave in current state for polling
                 self.db.commit()
             return order
+
+    def _notify_input_correction_required(self, order: Order) -> None:
+        """Send the customer a correction prompt. Reads input schema from product metadata."""
+        try:
+            meta = (order.product.product_metadata or {}) if order.product else {}
+            supplier_raw = meta.get("supplier_raw") or {}
+            inputs_schema: list[dict] = supplier_raw.get("reseller_inputs") or []
+            required_fields = [f["name"] for f in inputs_schema if f.get("required", True)]
+
+            if required_fields:
+                # Show field names (schema names, not customer values) in the prompt.
+                fields_display = " / ".join(required_fields)
+                text = (
+                    f"❌ Input Correction Required\n\n"
+                    f"Order: #{order.internal_order_id}\n"
+                    f"Product: {order.product.name if order.product else 'your product'}\n\n"
+                    f"The {fields_display} you provided could not be processed by the provider.\n\n"
+                    f"Please reply with your corrected {fields_display}:"
+                )
+            else:
+                text = (
+                    f"❌ Input Correction Required\n\n"
+                    f"Order: #{order.internal_order_id}\n\n"
+                    f"Your order requires a correction before the provider can complete it.\n\n"
+                    f"Please reply with the required information:"
+                )
+
+            self.notifications.notify(order, "INPUT_CORRECTION_REQUIRED", text)
+        except Exception:
+            # Notification failure must not alter order state.
+            logger.warning(
+                "fulfillment_correction_notify_failed: order_id=%s",
+                order.internal_order_id,
+                exc_info=True,
+            )
+
+    def resubmit_input(
+        self,
+        order_id: int,
+        corrected_inputs: dict[str, Any],
+    ) -> Order:
+        """Submit corrected buyer inputs for an order in FULFILLMENT_REVIEW.
+
+        Duplicate protection: acquires a row-level lock on the Order before
+        checking awaiting_input_correction. A concurrent request that arrives
+        after the first successful resubmit finds the flag False and aborts.
+
+        NEVER creates a new SupplierOrder.
+        NEVER reuses the create-order idempotency key.
+        """
+        from sqlalchemy import select
+
+        if not corrected_inputs:
+            raise ValueError("corrected_inputs must be non-empty")
+
+        # Row-level lock — prevents two simultaneous Telegram updates from
+        # both submitting a correction.
+        order = self.db.scalar(
+            select(Order).where(Order.id == order_id).with_for_update()
+        )
+        if order is None:
+            raise ValueError(f"Order {order_id} not found")
+
+        if not order.awaiting_input_correction:
+            # Already submitted (or flag was cleared). Idempotent — do nothing.
+            logger.info(
+                "resubmit_input_skipped: order_id=%s awaiting_correction=False (duplicate or race)",
+                order_id,
+            )
+            return order
+
+        if order.status != OrderStatus.FULFILLMENT_REVIEW.value:
+            raise ValueError(
+                f"Cannot resubmit input: order {order_id} is in status {order.status}, "
+                "expected FULFILLMENT_REVIEW"
+            )
+
+        # Load SupplierOrder and resolve provider.
+        from sqlalchemy.orm import joinedload
+        order = self.db.scalar(
+            select(Order)
+            .options(
+                joinedload(Order.product),
+                joinedload(Order.user),
+                joinedload(Order.supplier_order),
+            )
+            .where(Order.id == order_id)
+        )
+        if order is None:
+            raise ValueError(f"Order {order_id} not found on reload")
+
+        supplier_order = order.supplier_order
+        if supplier_order is None or not supplier_order.supplier_order_id:
+            raise ValueError(
+                f"Order {order_id} has no supplier_order_id — cannot resubmit input."
+            )
+
+        active_supplier, provider_slug = self._resolve_provider_for_order(supplier_order)
+
+        if not hasattr(active_supplier, "resubmit_order_input"):
+            raise ValueError(
+                f"Provider '{provider_slug}' does not support input correction. "
+                "Cannot resubmit inputs for this order."
+            )
+
+        # Claim the correction atomically before the network call.
+        # Clears the flag immediately so a concurrent request cannot proceed.
+        order.awaiting_input_correction = False
+        order.collected_inputs = corrected_inputs  # update authoritative copy
+        self.db.add(AuditLog(
+            order_id=order.id,
+            actor_type="customer",
+            actor_id=str(order.user.telegram_user_id if order.user else "unknown"),
+            event_type="INPUT_CORRECTION_SUBMITTED",
+            from_state=order.status,
+            to_state=order.status,
+            # NEVER log input values — only record the event
+        ))
+        self.db.commit()  # persist flag=False before network call
+
+        try:
+            result = active_supplier.resubmit_order_input(
+                supplier_order.supplier_order_id,
+                corrected_inputs,
+            )
+        except ProviderError as exc:
+            # Resubmission failed. Restore the flag so the customer can try again.
+            order.awaiting_input_correction = True
+            order.failure_reason = (
+                f"[INPUT_REJECTED] Correction could not be submitted: {exc.__class__.__name__}."
+            )
+            self.db.commit()
+            log_event(
+                logger, "RESUBMIT_INPUT_FAILED",
+                order_id=order.internal_order_id,
+                provider_slug=provider_slug,
+                error_type=exc.__class__.__name__,
+            )
+            raise
+
+        # Update supplier order and transition to FULFILLMENT_PENDING.
+        supplier_order.status = result.status.upper() if result.status else "PENDING"
+        supplier_order.supplier_response = {
+            **(supplier_order.supplier_response or {}),
+            "resubmit_internal_status": result.status,
+        }
+        self._transition(order, OrderStatus.FULFILLMENT_PENDING, "customer", "INPUT_CORRECTION_ACCEPTED")
+        self.db.commit()
+
+        log_event(
+            logger, "RESUBMIT_INPUT_OK",
+            order_id=order.internal_order_id,
+            supplier_order_id=supplier_order.supplier_order_id,
+            provider_slug=provider_slug,
+        )
+        return order
 
     def retry_order(self, order_id: int) -> Order:
         order = self.db.get(Order, order_id)
@@ -260,6 +537,8 @@ class FulfillmentService:
                 raise ValueError("Cannot retry an order that was never paid")
             self._transition(order, OrderStatus.FULFILLMENT_PENDING, "admin", "FULFILLMENT_RETRY")
             order.failure_reason = None
+            # Admin has taken over \u2014 clear correction flag to avoid stale state.
+            order.awaiting_input_correction = False
             self.db.commit()
         return self.fulfill_order(order_id)
 

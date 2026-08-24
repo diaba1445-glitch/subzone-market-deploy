@@ -268,6 +268,10 @@ class OrderService:
                 risk_reserve_egp=risk_reserve,
                 customer_price_egp=amount,
                 profit_egp=calculate_profit(amount, supplier_cost, payment_fee, risk_reserve),
+                # Phase 4: copy validated buyer inputs from checkout session.
+                # collected_inputs is the authoritative copy on the Order.
+                # Values are sensitive — NEVER log them.
+                collected_inputs=dict(session.collected_inputs or {}),
             )
             self.db.add(order)
             self.db.flush()
@@ -282,6 +286,12 @@ class OrderService:
             ))
             session.state = "ORDER_CREATED"
             self.db.add(AuditLog(order_id=order.id, actor_type="telegram", actor_id=str(user.telegram_user_id), event_type="ORDER_CREATED", from_state=None, to_state=order.status, details={"quantity": order.quantity}))
+            self.db.commit()
+            # Phase 4: clear sensitive fields from the checkout session now that the
+            # Order has its own authoritative copy. Minimise retention of customer input.
+            # This does NOT affect the Order.collected_inputs already persisted above.
+            session.collected_inputs = {}
+            session.pending_input_field = None
             self.db.commit()
             log_event(__import__("logging").getLogger(__name__), "ORDER_CREATED", order_id=order.internal_order_id, telegram_user_id=user.telegram_user_id)
             return order

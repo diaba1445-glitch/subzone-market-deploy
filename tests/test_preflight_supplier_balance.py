@@ -47,7 +47,7 @@ class MockInsightXProviderWithBalance:
     def get_product(self, product_id: str) -> dict[str, Any]:
         return {}
 
-    def create_order(self, product_id: str, quantity: int, idempotency_key: str) -> SupplierOrderResult:
+    def create_order(self, product_id: str, quantity: int, idempotency_key: str, **kwargs) -> SupplierOrderResult:
         return SupplierOrderResult(supplier_order_id="SUPP-1", status="COMPLETED", delivery_result={}, raw={})
 
     def get_order(self, order_id: str) -> SupplierOrderResult:

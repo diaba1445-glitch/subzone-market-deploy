@@ -10,9 +10,10 @@ from sqlalchemy.orm import Session, joinedload
 
 from .config import get_settings
 from .db import get_db
-from .models import AuditLog, Category, Order, Payment, PricingRule, Product, RefundTransaction, SupplierOrder
+from .models import AuditLog, Category, Order, Payment, PricingRule, Product, Provider, RefundTransaction, SupplierOrder
 from .providers.insightx import InsightXProvider
 from .providers.payment_gateway import Sha7nawyPaymentProvider
+from .providers.registry import get_supplier_provider
 from .schemas import OrderResponse, ProductActiveUpdate, ProductAdminUpdate, ProductPriceUpdate, ProductResponse
 from .security import admin_api_guard, verify_hmac_signature
 from .services.catalog import CatalogService
@@ -27,6 +28,9 @@ admin_router = APIRouter(prefix="/api/admin", dependencies=[Depends(admin_api_gu
 
 def _providers():
     settings = get_settings()
+    # Note: InsightXProvider returned here is used ONLY for the payment webhook
+    # supplier field (kept for backward compatibility with PaymentService signature).
+    # Fulfillment routing is now self-resolving via FulfillmentService(supplier=None).
     return settings, Sha7nawyPaymentProvider(settings), InsightXProvider(settings)
 
 
@@ -55,6 +59,7 @@ def health(db: Session = Depends(get_db)) -> dict:
             "telegram_configured": bool(settings.telegram_bot_token),
             "payment_configured": settings.payment_is_configured(),
             "supplier_configured": settings.supplier_is_configured(),
+            "reseller_configured": settings.reseller_is_configured(),
         },
         "timestamp": datetime.now(UTC).isoformat(),
     }
@@ -63,9 +68,8 @@ def health(db: Session = Depends(get_db)) -> dict:
 @router.get("/api/catalog", response_model=list[ProductResponse])
 def catalog(db: Session = Depends(get_db)) -> list[ProductResponse]:
     settings = get_settings()
-    provider = InsightXProvider(settings)
     try:
-        return CatalogService(db, provider, settings).list_products()
+        return CatalogService(db, settings=settings).list_products()
     except SQLAlchemyError as exc:
         raise HTTPException(status_code=503, detail="Database migrations are required") from exc
 
@@ -86,7 +90,9 @@ def _payment_webhook(request: Request, db: Session) -> dict:
 
             sender = TelegramClient(settings)
         notifications = NotificationService(db, sender)
-        fulfillment = FulfillmentService(db, supplier, settings, notifications)
+        # Phase 3: FulfillmentService is self-resolving -- no injected InsightXProvider.
+        # Each order's SupplierOrder.provider_id determines which provider is used.
+        fulfillment = FulfillmentService(db, settings=settings, notifications=notifications)
         service = PaymentService(db, payment_provider, settings, fulfillment, notifications)
         return service.process_webhook(payload, raw, dict(request.headers))
     except PaymentWebhookError as exc:
@@ -166,13 +172,54 @@ def admin_product_update(product_id: int, update: ProductAdminUpdate, db: Sessio
 
 
 @admin_router.post("/catalog/sync")
-def admin_catalog_sync(db: Session = Depends(get_db)) -> dict:
+def admin_catalog_sync(
+    provider: str | None = None,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Trigger a catalog sync for one or all configured providers.
+
+    Query params:
+        provider: Optional slug ("insightx" or "reseller").
+                  If omitted, all active configured providers are synced.
+
+    Returns:
+        {"results": [{"provider": slug, "synced": count, "saleable": n, "unavailable": n}]}
+    """
     settings = get_settings()
-    try:
-        count = CatalogService(db, InsightXProvider(settings), settings).sync()
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail="Supplier catalog sync failed") from exc
-    return {"synced": count}
+    results = []
+
+    # Determine which providers to sync.
+    if provider:
+        prov_rows = list(db.scalars(select(Provider).where(Provider.slug == provider, Provider.is_active.is_(True))))
+        if not prov_rows:
+            raise HTTPException(status_code=404, detail=f"Provider {provider!r} not found or inactive")
+    else:
+        prov_rows = list(db.scalars(select(Provider).where(Provider.is_active.is_(True))))
+
+    for prov_row in prov_rows:
+        try:
+            supplier = get_supplier_provider(prov_row, settings)
+        except (RuntimeError, ValueError) as exc:
+            results.append({"provider": prov_row.slug, "error": str(exc)})
+            continue
+        try:
+            result = CatalogService(db, supplier, settings).sync(provider_row=prov_row)
+            results.append({
+                "provider": prov_row.slug,
+                "synced": result.updated,
+                "fetched": result.fetched,
+                "saleable": result.saleable,
+                "unavailable": result.unavailable,
+            })
+        except Exception as exc:
+            logger.exception("admin_catalog_sync_failed: provider=%s", prov_row.slug)
+            results.append({"provider": prov_row.slug, "error": str(exc)})
+
+    # Raise 502 only if every provider failed.
+    if results and all("error" in r for r in results):
+        raise HTTPException(status_code=502, detail="All provider catalog syncs failed", headers={"X-Errors": str(results)})
+
+    return {"results": results}
 
 
 @admin_router.get("/orders", response_model=list[OrderResponse])
@@ -201,7 +248,9 @@ def admin_retry(order_id: int, db: Session = Depends(get_db)) -> OrderResponse:
     order = db.get(Order, order_id)
     if order is None:
         raise HTTPException(status_code=404, detail="Order not found")
-    service = FulfillmentService(db, InsightXProvider(settings), settings, NotificationService(db))
+    # Phase 3: self-resolving mode -- reads SupplierOrder.provider_id from DB,
+    # resolves the correct provider via ProviderRegistry. Never hardcodes InsightX.
+    service = FulfillmentService(db, settings=settings, notifications=NotificationService(db))
     try:
         return service.retry_order(order_id)
     except ValueError as exc:
@@ -221,15 +270,45 @@ def finance_summary(db: Session = Depends(get_db)) -> dict:
 
 @admin_router.get("/supplier/health")
 def supplier_health(db: Session = Depends(get_db)) -> dict:
+    """Return health and balance status for every active configured provider."""
     settings = get_settings()
-    provider = InsightXProvider(settings)
-    if not settings.supplier_is_configured():
-        return {"configured": False, "status": "blocked", "reason": "InsightX contract/configuration is incomplete"}
-    try:
-        balance = provider.get_balance()
-        return {"configured": True, "status": "ok", "balance": balance.get("balance") or balance.get("amount"), "currency": balance.get("currency")}
-    except Exception:
-        return {"configured": True, "status": "error"}
+    prov_rows = list(db.scalars(select(Provider).where(Provider.is_active.is_(True))))
+    providers_status = []
+
+    for prov_row in prov_rows:
+        try:
+            supplier = get_supplier_provider(prov_row, settings)
+        except RuntimeError:
+            providers_status.append({"provider": prov_row.slug, "configured": False, "status": "unconfigured"})
+            continue
+        except ValueError:
+            providers_status.append({"provider": prov_row.slug, "configured": False, "status": "unknown_slug"})
+            continue
+        try:
+            balance = supplier.get_balance()
+            providers_status.append({
+                "provider": prov_row.slug,
+                "configured": True,
+                "status": "ok",
+                "balance": balance.get("balance") or balance.get("amount"),
+                "currency": balance.get("currency"),
+            })
+        except Exception as exc:
+            providers_status.append({
+                "provider": prov_row.slug,
+                "configured": True,
+                "status": "error",
+                "error": type(exc).__name__,
+            })
+
+    # Backward-compat: also include the top-level "configured" flag for InsightX.
+    insightx_entry = next((p for p in providers_status if p["provider"] == "insightx"), None)
+    return {
+        "configured": settings.supplier_is_configured(),
+        "providers": providers_status,
+        # Legacy field for any existing monitoring that checks ["status"] directly.
+        "status": insightx_entry["status"] if insightx_entry else "unconfigured",
+    }
 
 
 router.include_router(admin_router)

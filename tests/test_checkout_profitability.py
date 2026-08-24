@@ -59,7 +59,7 @@ class FakeSupplier:
         self.create_calls = 0
         self._codes = codes or ["CODE-ALPHA", "CODE-BETA"]
 
-    def create_order(self, product_id, quantity, idempotency_key):
+    def create_order(self, product_id, quantity, idempotency_key, **kwargs):
         self.create_calls += 1
         return SupplierOrderResult(
             "supplier-1",
@@ -95,7 +95,7 @@ class FakeSupplierWithTyped(FakeSupplier):
 
 class FakeSupplierLowercase(FakeSupplier):
     """Simulates a buggy/old supplier returning lowercase status — should NOT match."""
-    def create_order(self, product_id, quantity, idempotency_key):
+    def create_order(self, product_id, quantity, idempotency_key, **kwargs):
         self.create_calls += 1
         return SupplierOrderResult(
             "supplier-lower",
