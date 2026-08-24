@@ -1,4 +1,4 @@
-﻿"""Phase 4 — team_invite input collection columns
+"""Phase 4 — team_invite input collection columns
 
 Revision ID: 0012_team_invite_inputs
 Revises: 0011_supplier_order_provider
@@ -11,7 +11,7 @@ checkout_sessions:
 
 orders:
   collected_inputs           JSON NOT NULL DEFAULT '{}'
-  awaiting_input_correction  BOOLEAN NOT NULL DEFAULT 0
+  awaiting_input_correction  BOOLEAN NOT NULL DEFAULT false
 
 Security note:
   collected_inputs may hold customer email / username.
@@ -37,13 +37,13 @@ _CHECKOUT_SESSIONS = "checkout_sessions"
 _ORDERS = "orders"
 
 _NEW_CHECKOUT_COLS = [
-    ("collected_inputs", sa.JSON(), False, "'{}'"),
+    ("collected_inputs", sa.JSON(), False, sa.text("'{}'")  ),
     ("pending_input_field", sa.String(60), True, None),
 ]
 
 _NEW_ORDER_COLS = [
-    ("collected_inputs", sa.JSON(), False, "'{}'"),
-    ("awaiting_input_correction", sa.Boolean(), False, "0"),
+    ("collected_inputs", sa.JSON(), False, sa.text("'{}'")  ),
+    ("awaiting_input_correction", sa.Boolean(), False, sa.text("false")),
 ]
 
 
