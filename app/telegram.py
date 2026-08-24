@@ -132,7 +132,12 @@ class TelegramClient:
         data: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id, "text": text}
         if reply_markup:
             data["reply_markup"] = reply_markup
-        return self._call("editMessageText", data)
+        try:
+            return self._call("editMessageText", data)
+        except TelegramApiError as exc:
+            if "message is not modified" in str(exc).lower():
+                return None
+            raise
 
     def answer_callback_query(self, callback_query_id: str, text: str | None = None) -> Any:
         data: dict[str, Any] = {"callback_query_id": callback_query_id}
@@ -384,27 +389,7 @@ class TelegramBot:
 
         # --- Admin pricing and catalog commands ---
         elif cmd == "/pricing" and self._is_admin(uid):
-            ps = PricingSettingsService(db)
-            info = ps.describe(self.settings)
-            source_label = "💾 DB" if info["source"] == "database" else "📦 .env defaults"
-            last_updated = info["last_updated_at"].strftime("%Y-%m-%d %H:%M UTC") if info["last_updated_at"] else "never"
-            markup_label = f"{info['markup_value']}% ({info['markup_type']})"
-            self.client.send_message(
-                chat_id,
-                f"📊 Global Pricing Settings [{source_label}]\n"
-                f"━━━━━━━━━━━━━━\n"
-                f"Default Markup:        {markup_label}\n"
-                f"Minimum Profit:        {info['min_profit_egp']} EGP\n"
-                f"Est. Gateway Fee:      {info['estimated_gateway_fee_percent']}% (ESTIMATED)\n"
-                f"Risk Reserve:          {info['risk_reserve_egp']} EGP\n"
-                f"━━━━━━━━━━━━━━\n"
-                f"Last updated: {last_updated}\n"
-                f"Updated by: {info['last_updated_by']}\n\n"
-                f"Commands:\n"
-                f"/setmarkup <pct> | /setminprofit <egp>\n"
-                f"/setgatewayfee <pct> | /setriskreserve <egp>\n"
-                f"/setprice <id> <egp> | /priceinfo <id>"
-            )
+            self._render_pricing_settings(chat_id, db)
         elif cmd == "/setmarkup" and self._is_admin(uid):
             if len(parts) != 2:
                 self.client.send_message(chat_id, "Usage: /setmarkup <percent>\nExample: /setmarkup 20")
@@ -1132,6 +1117,30 @@ class TelegramBot:
         ]
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
+    def _render_pricing_settings(self, chat_id: int, db, message_id: int | None = None) -> None:
+        ps = PricingSettingsService(db)
+        info = ps.describe(self.settings)
+        source_label = "💾 DB" if info["source"] == "database" else "📦 .env defaults"
+        last_updated = info["last_updated_at"].strftime("%Y-%m-%d %H:%M UTC") if info["last_updated_at"] else "never"
+        markup_label = f"{info['markup_value']}% ({info['markup_type']})"
+        text = (
+            f"📊 Global Pricing Settings [{source_label}]\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"Default Markup:        {markup_label}\n"
+            f"Minimum Profit:        {info['min_profit_egp']} EGP\n"
+            f"Est. Gateway Fee:      {info['estimated_gateway_fee_percent']}% (ESTIMATED)\n"
+            f"Risk Reserve:          {info['risk_reserve_egp']} EGP\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"Last updated: {last_updated}\n"
+            f"Updated by: {info['last_updated_by']}\n\n"
+            f"💡 Tap a button below to edit any parameter:"
+        )
+        buttons = [
+            [('📈 Edit Markup %', 'admin:pricing:markup'), ('💵 Edit Min Profit', 'admin:pricing:min_profit')],
+            [('💳 Edit Gateway Fee', 'admin:pricing:fee'), ('🛡️ Edit Risk Reserve', 'admin:pricing:reserve')],
+            [('◀️ Admin Menu', 'admin_menu')],
+        ]
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
     def _handle_text(self, db, chat_id: int, user: dict, text: str) -> None:
         uid = user["id"]
@@ -1240,7 +1249,7 @@ class TelegramBot:
             return
 
         # -----------------------------------------------------------------------
-        # Priority 4: Admin pending price change input (strict context & 5-min TTL)
+        # Priority 4: Admin pending input (pricing settings or price change)
         # -----------------------------------------------------------------------
         if self._is_admin(uid) and uid in self._admin_states:
             state = self._admin_states[uid]
@@ -1248,6 +1257,82 @@ class TelegramBot:
             if time.time() - state.get("created_at", 0) > 300:
                 self._admin_states.pop(uid, None)
                 self._show_store(chat_id, db)
+                return
+
+            action = state.get("action")
+
+            if action == "awaiting_markup_input":
+                try:
+                    raw_val = text.strip().rstrip("%").strip()
+                    val = Decimal(raw_val)
+                    PricingSettingsService(db).update(uid, markup_percent=val, settings=self.settings)
+                    self._admin_states.pop(uid, None)
+                    self.client.send_message(
+                        chat_id,
+                        f"✅ Default markup set to {val}%\n\nFuture catalog sync will use this markup."
+                    )
+                    self._render_pricing_settings(chat_id, db)
+                except Exception as exc:
+                    self.client.send_message(
+                        chat_id,
+                        f"⚠️ {exc}\n\nPlease send a valid percentage (e.g. 20 or 25.5):",
+                        keyboard([[('◀️ Cancel', 'admin_pricing')]])
+                    )
+                return
+
+            if action == "awaiting_min_profit_input":
+                try:
+                    val = Decimal(text.strip())
+                    PricingSettingsService(db).update(uid, min_profit_egp=val, settings=self.settings)
+                    self._admin_states.pop(uid, None)
+                    self.client.send_message(
+                        chat_id,
+                        f"✅ Minimum profit set to {val} EGP\n\nProducts priced below this profit will be blocked from checkout."
+                    )
+                    self._render_pricing_settings(chat_id, db)
+                except Exception as exc:
+                    self.client.send_message(
+                        chat_id,
+                        f"⚠️ {exc}\n\nPlease send a valid number in EGP (e.g. 50):",
+                        keyboard([[('◀️ Cancel', 'admin_pricing')]])
+                    )
+                return
+
+            if action == "awaiting_gateway_fee_input":
+                try:
+                    raw_val = text.strip().rstrip("%").strip()
+                    val = Decimal(raw_val)
+                    PricingSettingsService(db).update(uid, gateway_fee_percent=val, settings=self.settings)
+                    self._admin_states.pop(uid, None)
+                    self.client.send_message(
+                        chat_id,
+                        f"✅ ESTIMATED gateway fee set to {val}%\n\n⚠️ This is an operational ESTIMATE. The Sha7nawy API does not publish an official fee rate."
+                    )
+                    self._render_pricing_settings(chat_id, db)
+                except Exception as exc:
+                    self.client.send_message(
+                        chat_id,
+                        f"⚠️ {exc}\n\nPlease send a valid percentage (e.g. 3.0 or 2.5):",
+                        keyboard([[('◀️ Cancel', 'admin_pricing')]])
+                    )
+                return
+
+            if action == "awaiting_risk_reserve_input":
+                try:
+                    val = Decimal(text.strip())
+                    PricingSettingsService(db).update(uid, risk_reserve_egp=val, settings=self.settings)
+                    self._admin_states.pop(uid, None)
+                    self.client.send_message(
+                        chat_id,
+                        f"✅ Risk reserve buffer set to {val} EGP"
+                    )
+                    self._render_pricing_settings(chat_id, db)
+                except Exception as exc:
+                    self.client.send_message(
+                        chat_id,
+                        f"⚠️ {exc}\n\nPlease send a valid number in EGP (e.g. 10):",
+                        keyboard([[('◀️ Cancel', 'admin_pricing')]])
+                    )
                 return
 
             if state.get("action") == "awaiting_price_input":
@@ -1509,7 +1594,10 @@ class TelegramBot:
         user = callback.get("from") or {}
         if callback_id:
             try:
-                self.client.answer_callback_query(callback_id)
+                if data.startswith("cat_refresh:"):
+                    self.client.answer_callback_query(callback_id, text="🔄 Catalog refreshed")
+                else:
+                    self.client.answer_callback_query(callback_id)
             except TelegramApiError:
                 pass
         if not chat_id or not user.get("id"):
@@ -1692,30 +1780,52 @@ class TelegramBot:
                 # Phase 5C: global sync redirects to provider selection
                 self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data == "admin_pricing" and self._is_admin(user["id"]):
+                self._admin_states.pop(user["id"], None)
+                self._render_pricing_settings(chat_id, db, message.get("message_id"))
+            elif data == "admin:pricing:markup" and self._is_admin(user["id"]):
+                self._admin_states[user["id"]] = {"action": "awaiting_markup_input", "created_at": time.time()}
                 ps = PricingSettingsService(db)
                 info = ps.describe(self.settings)
-                source_label = "💾 DB" if info["source"] == "database" else "📦 .env defaults"
-                last_updated = info["last_updated_at"].strftime("%Y-%m-%d %H:%M UTC") if info["last_updated_at"] else "never"
-                markup_label = f"{info['markup_value']}% ({info['markup_type']})"
                 text = (
-                    f"📊 Global Pricing Settings [{source_label}]\n"
-                    f"━━━━━━━━━━━━━━\n"
-                    f"Default Markup:        {markup_label}\n"
-                    f"Minimum Profit:        {info['min_profit_egp']} EGP\n"
-                    f"Est. Gateway Fee:      {info['estimated_gateway_fee_percent']}% (ESTIMATED)\n"
-                    f"Risk Reserve:          {info['risk_reserve_egp']} EGP\n"
-                    f"━━━━━━━━━━━━━━\n"
-                    f"Last updated: {last_updated}\n"
-                    f"Updated by: {info['last_updated_by']}\n\n"
-                    f"Commands:\n"
-                    f"/setmarkup <pct> | /setminprofit <egp>\n"
-                    f"/setgatewayfee <pct> | /setriskreserve <egp>\n"
+                    "📈 Edit Default Markup\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    f"Current Markup: {info['markup_value']}%\n\n"
+                    "Please send the new markup percentage (e.g. 20 or 25.5):"
                 )
-                # Phase 5C: product-management buttons moved inside Catalog hierarchy
-                buttons = [
-                    [('◀️ Admin Menu', 'admin_menu')],
-                ]
-                self._send_or_edit(chat_id, message.get("message_id"), text, keyboard(buttons))
+                self._send_or_edit(chat_id, message.get("message_id"), text, keyboard([[('◀️ Cancel', 'admin_pricing')]]))
+            elif data == "admin:pricing:min_profit" and self._is_admin(user["id"]):
+                self._admin_states[user["id"]] = {"action": "awaiting_min_profit_input", "created_at": time.time()}
+                ps = PricingSettingsService(db)
+                info = ps.describe(self.settings)
+                text = (
+                    "💵 Edit Minimum Profit\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    f"Current Minimum Profit: {info['min_profit_egp']} EGP\n\n"
+                    "Please send the minimum profit in EGP (e.g. 50 or 0):"
+                )
+                self._send_or_edit(chat_id, message.get("message_id"), text, keyboard([[('◀️ Cancel', 'admin_pricing')]]))
+            elif data == "admin:pricing:fee" and self._is_admin(user["id"]):
+                self._admin_states[user["id"]] = {"action": "awaiting_gateway_fee_input", "created_at": time.time()}
+                ps = PricingSettingsService(db)
+                info = ps.describe(self.settings)
+                text = (
+                    "💳 Edit Estimated Gateway Fee\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    f"Current Gateway Fee: {info['estimated_gateway_fee_percent']}%\n\n"
+                    "Please send the estimated fee percentage (e.g. 3.0 or 2.5):"
+                )
+                self._send_or_edit(chat_id, message.get("message_id"), text, keyboard([[('◀️ Cancel', 'admin_pricing')]]))
+            elif data == "admin:pricing:reserve" and self._is_admin(user["id"]):
+                self._admin_states[user["id"]] = {"action": "awaiting_risk_reserve_input", "created_at": time.time()}
+                ps = PricingSettingsService(db)
+                info = ps.describe(self.settings)
+                text = (
+                    "🛡️ Edit Risk Reserve\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    f"Current Risk Reserve: {info['risk_reserve_egp']} EGP\n\n"
+                    "Please send the risk reserve buffer in EGP (e.g. 10 or 0):"
+                )
+                self._send_or_edit(chat_id, message.get("message_id"), text, keyboard([[('◀️ Cancel', 'admin_pricing')]]))
             # ── Phase 5C: Legacy global callbacks → redirect to provider selection ────
             # Recognized for stale-message compatibility; no longer perform global ops.
             elif data in ("admin:sync", "admin:price_cancel", "admin:visibility_cancel") and self._is_admin(user["id"]):
@@ -3375,8 +3485,9 @@ class TelegramBot:
             try:
                 self.client.edit_message_text(chat_id, message_id, text, markup)
                 return
-            except TelegramApiError:
-                pass
+            except TelegramApiError as exc:
+                if "message is not modified" in str(exc).lower():
+                    return
         self.client.send_message(chat_id, text, markup)
 
 

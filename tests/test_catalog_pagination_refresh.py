@@ -365,3 +365,33 @@ def test_out_of_stock_product_back_button_returns_to_originating_page(db, settin
     back_btn = next((b for row in kb["inline_keyboard"] for b in row if b["text"] == "◀️ Back to Catalog"), None)
     assert back_btn is not None
     assert back_btn["callback_data"] == f"cat_page:{cat.id}:3"
+
+
+def test_catalog_refresh_when_unmodified_does_not_send_new_message(db, settings):
+    """When Telegram returns 'message is not modified', refresh must NOT fallback to sending a new duplicate message."""
+    from app.telegram import TelegramApiError
+    cat, prods, user = _seed_paginated_catalog(db, count=5)
+    mock_client = MagicMock()
+    # Simulate Telegram API error "Bad Request: message is not modified"
+    mock_client.edit_message_text.side_effect = TelegramApiError("Telegram API rejected editMessageText: http=400 code=400 desc='Bad Request: message is not modified'")
+
+    bot = TelegramBot(settings, mock_client, db_factory=lambda: db)
+
+    bot.handle_update({
+        "update_id": 106,
+        "callback_query": {
+            "id": "cb_ref_unmodified",
+            "from": {"id": user.telegram_user_id, "first_name": "Tester"},
+            "message": {"message_id": 99, "chat": {"id": user.telegram_user_id}},
+            "data": f"cat_refresh:{cat.id}:1",
+        },
+    })
+
+    # edit_message_text was attempted
+    assert mock_client.edit_message_text.called
+    # send_message was NEVER called (no duplicate message created!)
+    assert not mock_client.send_message.called
+    # answer_callback_query was called with toast feedback
+    assert mock_client.answer_callback_query.called
+    assert "refreshed" in (mock_client.answer_callback_query.call_args[1].get("text") or mock_client.answer_callback_query.call_args[0][1] if len(mock_client.answer_callback_query.call_args[0]) > 1 else mock_client.answer_callback_query.call_args[1].get("text", ""))
+

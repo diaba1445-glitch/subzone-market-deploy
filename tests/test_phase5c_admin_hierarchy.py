@@ -114,6 +114,18 @@ def _callback(bot, user_id: int, data: str, msg_id: int = 10) -> None:
     })
 
 
+def _text(bot, user_id: int, text: str, msg_id: int = 11) -> None:
+    bot.handle_update({
+        "update_id": 2,
+        "message": {
+            "message_id": msg_id,
+            "from": {"id": user_id},
+            "chat": {"id": user_id},
+            "text": text,
+        },
+    })
+
+
 def _last_message(client) -> dict:
     if client.edited_messages:
         return client.edited_messages[-1]
@@ -194,6 +206,45 @@ class TestAdminMenuHierarchy:
         _callback(bot, ADMIN, "admin_pricing")
         cbs = _all_button_callbacks(client)
         assert "admin_menu" in cbs
+
+    def test_pricing_screen_has_edit_buttons(self, bot_setup):
+        """Pricing screen must provide direct edit buttons for all pricing parameters."""
+        _, client, bot, db = bot_setup
+        db.commit()
+        _callback(bot, ADMIN, "admin_pricing")
+        cbs = _all_button_callbacks(client)
+        assert "admin:pricing:markup" in cbs
+        assert "admin:pricing:min_profit" in cbs
+        assert "admin:pricing:fee" in cbs
+        assert "admin:pricing:reserve" in cbs
+
+    def test_pricing_edit_markup_flow(self, bot_setup):
+        """Clicking edit markup must prompt for value and update setting on text input."""
+        _, client, bot, db = bot_setup
+        db.commit()
+        _callback(bot, ADMIN, "admin:pricing:markup")
+        assert "Edit Default Markup" in _msg_content(client)
+        
+        # Send new markup value
+        _text(bot, ADMIN, "25.5")
+        assert len(client.sent_messages) >= 1
+        all_sent_text = " ".join(m.get("text", "") for m in client.sent_messages)
+        assert "Default markup set to 25.5%" in all_sent_text
+        assert "25.5%" in all_sent_text
+
+    def test_pricing_edit_min_profit_flow(self, bot_setup):
+        """Clicking edit min profit must prompt for value and update setting on text input."""
+        _, client, bot, db = bot_setup
+        db.commit()
+        _callback(bot, ADMIN, "admin:pricing:min_profit")
+        assert "Edit Minimum Profit" in _msg_content(client)
+        
+        # Send new min profit value
+        _text(bot, ADMIN, "75")
+        assert len(client.sent_messages) >= 1
+        all_sent_text = " ".join(m.get("text", "") for m in client.sent_messages)
+        assert "Minimum profit set to 75 EGP" in all_sent_text
+        assert "75" in all_sent_text
 
 
 # ---------------------------------------------------------------------------
