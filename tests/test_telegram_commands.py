@@ -88,12 +88,13 @@ def test_admin_command_definitions():
         "showproduct": "Show product in customer store",
         "reorderproducts": "Reorder product display order",
         "export_sales": "Export sales report to Excel",
+        "broadcast": "Broadcast message to all users",
     }
     actual_admin = {cmd["command"]: cmd["description"] for cmd in ADMIN_BOT_COMMANDS}
     for cmd, desc in expected_admin_extra.items():
         assert cmd in actual_admin
         assert actual_admin[cmd] == desc
-    assert len(ADMIN_BOT_COMMANDS) == 23
+    assert len(ADMIN_BOT_COMMANDS) == 24
 
 
 
@@ -124,12 +125,12 @@ def test_configure_bot_commands_public_and_admin_scopes():
     # Call 2: Admin 1001 chat scope
     call2 = client.registered_commands[1]
     assert call2["scope"] == {"type": "chat", "chat_id": 1001}
-    assert len(call2["commands"]) == 23
+    assert len(call2["commands"]) == 24
 
     # Call 3: Admin 1002 chat scope
     call3 = client.registered_commands[2]
     assert call3["scope"] == {"type": "chat", "chat_id": 1002}
-    assert len(call3["commands"]) == 23
+    assert len(call3["commands"]) == 24
 
     # Menu button call
     assert len(client.menu_button_config) == 1
@@ -404,6 +405,7 @@ def test_admin_command_pricing_blocked_for_non_admin():
     "/changeprice",
     "/reorderproducts",
     "/export_sales",
+    "/broadcast",
 ])
 def test_all_admin_commands_blocked_for_non_admin(command):
     """Every admin command silently shows the store to non-admin users."""

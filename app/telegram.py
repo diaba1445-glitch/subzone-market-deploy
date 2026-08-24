@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 
 from .config import Settings
 from .db import SessionLocal
-from .models import Category, CheckoutSession, Order, Product, Provider, User
+from .models import AuditLog, Category, CheckoutSession, Order, Product, Provider, User
 from .pricing import money
 from .providers.insightx import InsightXProvider
 from .providers.payment_gateway import Sha7nawyPaymentProvider
@@ -87,6 +87,7 @@ ADMIN_BOT_COMMANDS: list[dict[str, str]] = PUBLIC_BOT_COMMANDS + [
     {"command": "priceinfo", "description": "View product pricing details"},
     {"command": "sync", "description": "Sync product catalog"},
     {"command": "export_sales", "description": "Export sales report to Excel"},
+    {"command": "broadcast", "description": "Broadcast message to all users"},
 ]
 
 
@@ -829,6 +830,50 @@ class TelegramBot:
                     chat_id,
                     "⚠️ Failed to deliver sales report document via Telegram. Please try again.",
                 )
+        elif cmd == "/broadcast" and self._is_admin(uid):
+            broadcast_args = text[len(parts[0]):].strip() if len(parts) > 1 else ""
+            if broadcast_args:
+                self._admin_states[uid] = {
+                    "action": "broadcast_confirm",
+                    "text": broadcast_args,
+                    "created_at": time.time(),
+                }
+                user_count = db.scalar(
+                    select(func.count(User.id)).where(User.telegram_user_id.is_not(None))
+                ) or 0
+                preview_text = (
+                    "📢 <b>Broadcast Preview</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    f"👥 <b>Target Audience:</b> {user_count} registered users\n\n"
+                    "📝 <b>Message Preview:</b>\n"
+                    "────────────────────\n"
+                    f"{broadcast_args}\n"
+                    "────────────────────\n\n"
+                    "⚠️ <i>Are you sure you want to send this broadcast to all users?</i>"
+                )
+                self.client.send_message(
+                    chat_id,
+                    preview_text,
+                    reply_markup=keyboard([
+                        [("✅ Confirm & Send", "admin:broadcast:confirm"), ("❌ Cancel", "admin_menu")]
+                    ])
+                )
+            else:
+                self._admin_states[uid] = {
+                    "action": "awaiting_broadcast_text",
+                    "created_at": time.time(),
+                }
+                prompt_text = (
+                    "📢 <b>Broadcast Announcement</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    "Please send the message you want to broadcast to all customers.\n\n"
+                    "💡 <i>You can use standard text or HTML formatting. A confirmation step will appear before sending.</i>"
+                )
+                self.client.send_message(
+                    chat_id,
+                    prompt_text,
+                    reply_markup=keyboard([[("◀️ Cancel", "admin_menu")]])
+                )
         else:
             self._show_store(chat_id, db)
 
@@ -1207,9 +1252,95 @@ class TelegramBot:
         buttons = [
             [('📊 Pricing Settings', 'admin_pricing')],
             [('📦 Catalog',           'admin:catmgr')],
+            [('📢 Broadcast Message', 'admin:broadcast')],
             [('🛍️ Store',              'store')],
         ]
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    def _execute_broadcast(
+        self, db, chat_id: int, admin_uid: int, text: str, message_id: int | None = None
+    ) -> None:
+        """Execute a message broadcast to all registered bot users with rate-limiting.
+
+        Adheres to Telegram's broadcast limits with ~25 msgs/sec pacing.
+        Catches TelegramApiError per user to ensure blocked bots don't abort delivery.
+        Logs the event to AuditLog for security traceability.
+        """
+        user_ids = list(
+            db.scalars(
+                select(User.telegram_user_id)
+                .where(User.telegram_user_id.is_not(None))
+                .distinct()
+            )
+        )
+        total = len(user_ids)
+        if total == 0:
+            self._send_or_edit(
+                chat_id,
+                message_id,
+                "ℹ️ No registered users found in the database to broadcast to.",
+                keyboard([[("◀️ Admin Menu", "admin_menu")]])
+            )
+            return
+
+        self._send_or_edit(
+            chat_id,
+            message_id,
+            f"⏳ <b>Broadcasting in progress...</b>\n\nSending announcement to {total} users.",
+            keyboard([])
+        )
+
+        sent_count = 0
+        fail_count = 0
+
+        for target_id in user_ids:
+            try:
+                self.client.send_message(target_id, text)
+                sent_count += 1
+            except TelegramApiError as exc:
+                logger.warning(
+                    "broadcast_delivery_failed target_id=%s exc=%s", target_id, exc
+                )
+                fail_count += 1
+            except Exception as exc:
+                logger.error(
+                    "broadcast_unexpected_error target_id=%s exc=%s", target_id, exc, exc_info=True
+                )
+                fail_count += 1
+            time.sleep(0.04)
+
+        try:
+            log_entry = AuditLog(
+                actor_type="admin",
+                actor_id=str(admin_uid),
+                event_type="ADMIN_BROADCAST",
+                details={
+                    "total": total,
+                    "sent": sent_count,
+                    "failed": fail_count,
+                    "text_preview": text[:200],
+                },
+            )
+            db.add(log_entry)
+            db.commit()
+        except Exception as exc:
+            logger.error("broadcast_audit_log_failed exc=%s", exc, exc_info=True)
+            db.rollback()
+
+        report_text = (
+            "📢 <b>Broadcast Completed</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"👥 <b>Total Users:</b> {total}\n"
+            f"✅ <b>Delivered:</b> {sent_count}\n"
+            f"❌ <b>Blocked / Failed:</b> {fail_count}\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Delivery process finished."
+        )
+        self.client.send_message(
+            chat_id,
+            report_text,
+            reply_markup=keyboard([[("◀️ Admin Menu", "admin_menu")]])
+        )
 
     def _render_pricing_settings(self, chat_id: int, db, message_id: int | None = None) -> None:
         ps = PricingSettingsService(db)
@@ -1427,6 +1558,43 @@ class TelegramBot:
                         f"⚠️ {exc}\n\nPlease send a valid number in EGP (e.g. 10):",
                         keyboard([[('◀️ Cancel', 'admin_pricing')]])
                     )
+                return
+
+            if action == "awaiting_broadcast_text":
+                broadcast_text = text.strip()
+                if not broadcast_text:
+                    self.client.send_message(
+                        chat_id,
+                        "⚠️ Broadcast message cannot be empty. Please send your announcement message:",
+                        keyboard([[('◀️ Cancel', 'admin_menu')]])
+                    )
+                    return
+
+                self._admin_states[uid] = {
+                    "action": "broadcast_confirm",
+                    "text": broadcast_text,
+                    "created_at": time.time(),
+                }
+                user_count = db.scalar(
+                    select(func.count(User.id)).where(User.telegram_user_id.is_not(None))
+                ) or 0
+                preview_text = (
+                    "📢 <b>Broadcast Preview</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    f"👥 <b>Target Audience:</b> {user_count} registered users\n\n"
+                    "📝 <b>Message Preview:</b>\n"
+                    "────────────────────\n"
+                    f"{broadcast_text}\n"
+                    "────────────────────\n\n"
+                    "⚠️ <i>Are you sure you want to send this broadcast to all users?</i>"
+                )
+                self.client.send_message(
+                    chat_id,
+                    preview_text,
+                    keyboard([
+                        [('✅ Confirm & Send', 'admin:broadcast:confirm'), ('❌ Cancel', 'admin_menu')]
+                    ])
+                )
                 return
 
             if state.get("action") == "awaiting_price_input":
@@ -1700,8 +1868,8 @@ class TelegramBot:
         should_close = (self.db_factory is SessionLocal)
         try:
             OrderService(db, self.settings).upsert_user(user["id"], user.get("username"), user.get("first_name"), user.get("last_name"), user.get("language_code"))
-            # Invalidate any lingering admin price state upon receiving any non-price callback
-            if not data.startswith("admin:price_") and not data.startswith("admin:change_price:"):
+            # Invalidate any lingering admin state upon receiving unrelated callbacks
+            if not data.startswith("admin:price_") and not data.startswith("admin:change_price:") and not data.startswith("admin:broadcast"):
                 self._admin_states.pop(user["id"], None)
             if data == "store":
                 self._show_store(chat_id, db, message.get("message_id"))
@@ -1891,6 +2059,34 @@ class TelegramBot:
                     "Please send the risk reserve buffer in EGP (e.g. 10 or 0):"
                 )
                 self._send_or_edit(chat_id, message.get("message_id"), text, keyboard([[('◀️ Cancel', 'admin_pricing')]]))
+            elif data == "admin:broadcast" and self._is_admin(user["id"]):
+                self._admin_states[user["id"]] = {
+                    "action": "awaiting_broadcast_text",
+                    "created_at": time.time(),
+                }
+                prompt_text = (
+                    "📢 <b>Broadcast Announcement</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    "Please send the message you want to broadcast to all customers.\n\n"
+                    "💡 <i>You can use standard text or HTML formatting. A confirmation step will appear before sending.</i>"
+                )
+                self._send_or_edit(
+                    chat_id,
+                    message.get("message_id"),
+                    prompt_text,
+                    keyboard([[("◀️ Cancel", "admin_menu")]])
+                )
+            elif data == "admin:broadcast:confirm" and self._is_admin(user["id"]):
+                state = self._admin_states.pop(user["id"], None)
+                if state and state.get("action") == "broadcast_confirm" and state.get("text"):
+                    self._execute_broadcast(db, chat_id, user["id"], state["text"], message.get("message_id"))
+                else:
+                    self._send_or_edit(
+                        chat_id,
+                        message.get("message_id"),
+                        "⚠️ Broadcast session expired or invalid. Please try again.",
+                        keyboard([[("◀️ Admin Menu", "admin_menu")]])
+                    )
             # ── Phase 5C: Legacy global callbacks → redirect to provider selection ────
             # Recognized for stale-message compatibility; no longer perform global ops.
             elif data in ("admin:sync", "admin:price_cancel", "admin:visibility_cancel") and self._is_admin(user["id"]):
@@ -3378,7 +3574,7 @@ class TelegramBot:
 
         self._render_admin_reorder_selected(chat_id, db, product_id, page=page, message_id=message_id)
 
-    def _send_or_edit(self, chat_id: int, message_id: int | None, text: str, markup: dict) -> None:
+    def _send_or_edit(self, chat_id: int, message_id: int | None, text: str, markup: dict | None = None) -> None:
         if message_id:
             try:
                 self.client.edit_message_text(chat_id, message_id, text, markup)
