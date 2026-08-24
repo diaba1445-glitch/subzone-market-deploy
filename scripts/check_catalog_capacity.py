@@ -67,9 +67,10 @@ def check_catalog_capacity() -> None:
             status_str = "AVAILABLE" if cap.is_purchasable else f"OUT_OF_STOCK"
             
             p_name = p.name[:27]
+            stock_str = str(cap.supplier_stock) if cap.supplier_stock is not None else "∞"
             print(
                 f"{p.id:<4} {p_name:<28} {cap.supplier_product_id:<10} {cost_str:<10} "
-                f"{cap.supplier_stock:<6} {supp_avail_str:<6} {cap.balance_capacity:<7} "
+                f"{stock_str:<6} {supp_avail_str:<6} {cap.balance_capacity:<7} "
                 f"{cap.available_quantity:<7} {status_str:<12}"
             )
             if not cap.is_purchasable and cap.reason:

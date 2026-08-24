@@ -112,13 +112,24 @@ def test_capacity_formula_example_g():
     assert avail == 2
 
 
+def test_capacity_formula_unlimited_stock():
+    """stock=None represents unlimited stock bounded purely by wallet balance."""
+    # Balance = 10.00, Cost = 2.00, Stock = None -> Available = 5
+    assert calculate_product_capacity(Decimal("10.00"), Decimal("2.00"), None, True) == 5
+    # Balance = 5.50, Cost = 2.00, Stock = None -> Available = 2
+    assert calculate_product_capacity(Decimal("5.50"), Decimal("2.00"), None, True) == 2
+    # Balance = 1.00, Cost = 2.00, Stock = None -> Available = 0 (insufficient balance)
+    assert calculate_product_capacity(Decimal("1.00"), Decimal("2.00"), None, True) == 0
+    # Available = False -> Available = 0 even if stock is None
+    assert calculate_product_capacity(Decimal("10.00"), Decimal("2.00"), None, False) == 0
+
+
 def test_capacity_formula_edge_cases():
     """Missing or invalid values fail closed to 0."""
     assert calculate_product_capacity(None, Decimal("2.00"), 10, True) == 0
     assert calculate_product_capacity(Decimal("10.00"), None, 10, True) == 0
     assert calculate_product_capacity(Decimal("10.00"), Decimal("0.00"), 10, True) == 0
     assert calculate_product_capacity(Decimal("10.00"), Decimal("-2.00"), 10, True) == 0
-    assert calculate_product_capacity(Decimal("10.00"), Decimal("2.00"), None, True) == 0
     assert calculate_product_capacity(Decimal("10.00"), Decimal("2.00"), -5, True) == 0
 
 
@@ -649,4 +660,50 @@ def test_insufficient_balance_blocks_expensive_product_not_cheap_one(db, setting
 
     assert notion_cap.available_quantity == 3
     assert notion_cap.is_purchasable is True
+
+
+def test_capacity_service_unlimited_stock_product(db, settings):
+    """Product with stock=None (unlimited) has capacity equal to balance_capacity."""
+    settings.insightx_api_key = "isk_test"
+    cat, prods, user = _seed_capacity_catalog(db, settings)
+
+    # Balance = 10.00 USDT
+    # Gemini (cost 2.00, stock None) -> floor(10.00 / 2.00) = 5 -> avail = 5, supplier_stock is None
+    # Claude (cost 3.00, stock 2)    -> min(floor(10.00 / 3.00)=3, stock=2) = 2
+    # Notion (cost 0.80, stock 0)    -> stock 0 -> avail = 0
+    supplier = MockCapacitySupplierRaw(
+        balance_usdt=Decimal("10.00"),
+        products=[
+            {"id": "P_GEMINI", "supplier_product_id": "P_GEMINI",
+             "price_usdt": 2.00, "stock": None, "available": True, "availability": True},
+            {"id": "P_CLAUDE", "supplier_product_id": "P_CLAUDE",
+             "price_usdt": 3.00, "stock": 2, "available": True, "availability": True},
+            {"id": "P_NOTION", "supplier_product_id": "P_NOTION",
+             "price_usdt": 0.80, "stock": 0, "available": True, "availability": True},
+        ],
+    )
+    service = SupplierCapacityService(db, settings, supplier_provider=supplier)
+    capacities = service.get_category_capacities(prods)
+
+    gemini_cap = capacities[prods[0].id]
+    claude_cap = capacities[prods[1].id]
+    notion_cap = capacities[prods[2].id]
+
+    # Gemini: unlimited stock -> capacity = balance_capacity = 5
+    assert gemini_cap.supplier_stock is None
+    assert gemini_cap.balance_capacity == 5
+    assert gemini_cap.available_quantity == 5
+    assert gemini_cap.is_purchasable is True
+
+    # Claude: limited stock 2 -> capacity = min(3, 2) = 2
+    assert claude_cap.supplier_stock == 2
+    assert claude_cap.balance_capacity == 3
+    assert claude_cap.available_quantity == 2
+    assert claude_cap.is_purchasable is True
+
+    # Notion: stock 0 -> capacity = 0
+    assert notion_cap.supplier_stock == 0
+    assert notion_cap.available_quantity == 0
+    assert notion_cap.is_purchasable is False
+
 

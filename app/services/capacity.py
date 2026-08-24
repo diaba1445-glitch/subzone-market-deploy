@@ -47,7 +47,7 @@ class ProductCapacity:
     product_name: str
     supplier_product_id: str
     supplier_cost_usdt: Decimal | None
-    supplier_stock: int
+    supplier_stock: int | None
     supplier_available: bool
     balance_usdt: Decimal
     balance_capacity: int
@@ -72,20 +72,21 @@ def calculate_product_capacity(
     """Calculate the maximum purchasable quantity for a product.
 
     Formula:
-      balance_capacity = floor(current_insightx_balance_usdt / supplier_unit_cost_usdt)
-      available_quantity = min(balance_capacity, supplier_stock)
+      balance_capacity = floor(balance_usdt / supplier_cost_usdt)
+      available_quantity = balance_capacity if supplier_stock is None else min(balance_capacity, supplier_stock)
 
     Rules:
       - IF supplier reports available == False -> available_quantity = 0
-      - IF stock is None or stock <= 0 -> available_quantity = 0
+      - IF supplier_stock is not None and supplier_stock <= 0 -> available_quantity = 0
       - IF balance is None or balance <= 0 -> available_quantity = 0
       - IF supplier_cost_usdt is None or supplier_cost_usdt <= 0 -> available_quantity = 0 (fail closed)
+      - IF supplier_stock is None -> unlimited product (capacity bounded solely by wallet balance)
       - Never uses customer selling price; uses real supplier acquisition cost.
       - Uses Decimal arithmetic with floor division.
     """
     if not supplier_available:
         return 0
-    if supplier_stock is None or supplier_stock <= 0:
+    if supplier_stock is not None and supplier_stock <= 0:
         return 0
     if balance_usdt is None or balance_usdt <= Decimal("0"):
         return 0
@@ -99,6 +100,9 @@ def calculate_product_capacity(
 
     if balance_capacity <= 0:
         return 0
+
+    if supplier_stock is None:
+        return balance_capacity
 
     return max(0, min(balance_capacity, supplier_stock))
 
@@ -280,8 +284,15 @@ class SupplierCapacityService:
                                     or p.get("supplier_cost")
                                     or 0
                                 )
+                                raw_stock = p.get("stock")
+                                stock_val: int | None = None
+                                if raw_stock is not None:
+                                    try:
+                                        stock_val = int(raw_stock)
+                                    except (TypeError, ValueError):
+                                        stock_val = 0
                                 product_map[pid] = {
-                                    "stock": int(p.get("stock", 0)) if p.get("stock") is not None else 0,
+                                    "stock": stock_val,
                                     "available": bool(p.get("availability", p.get("available", True))),
                                     "price_native": Decimal(str(raw_price)),
                                 }
@@ -317,14 +328,16 @@ class SupplierCapacityService:
             # Supplier only provided balance (supplier_products is empty)
             meta = product.product_metadata or {}
             raw = meta.get("supplier_raw") or {}
-            stock = int(meta.get("supplier_stock", raw.get("stock", 10))) if (meta.get("supplier_stock") is not None or raw.get("stock") is not None) else 10
+            meta_stock = meta.get("supplier_stock") if meta.get("supplier_stock") is not None else raw.get("stock")
+            stock = int(meta_stock) if meta_stock is not None else 10
             supp_available = bool(product.availability and product.is_active)
             balance = snapshot.balance_usdt
         else:
             # Supplier not configured or unmocked test mode — fallback to local DB metadata
             meta = product.product_metadata or {}
             raw = meta.get("supplier_raw") or {}
-            stock = int(meta.get("supplier_stock", raw.get("stock", 10))) if (meta.get("supplier_stock") is not None or raw.get("stock") is not None) else 10
+            meta_stock = meta.get("supplier_stock") if meta.get("supplier_stock") is not None else raw.get("stock")
+            stock = int(meta_stock) if meta_stock is not None else 10
             supp_available = bool(product.availability and product.is_active)
             balance = Decimal("999999")
 
@@ -340,7 +353,7 @@ class SupplierCapacityService:
         if not is_purchasable:
             if not supp_available:
                 reason = "Supplier reports product unavailable"
-            elif stock <= 0:
+            elif stock is not None and stock <= 0:
                 reason = "Supplier stock is empty (stock=0)"
             elif balance <= 0:
                 reason = "Supplier account balance is zero"
@@ -410,7 +423,7 @@ class SupplierCapacityService:
             capacities[p.id] = self._compute_product_capacity_from_snapshot(p, snap)
 
         balance_usdt = insightx_snapshot.balance_usdt if insightx_snapshot else Decimal("0")
-        with_stock = sum(1 for c in capacities.values() if c.supplier_stock > 0)
+        with_stock = sum(1 for c in capacities.values() if c.supplier_stock is None or c.supplier_stock > 0)
         without_stock = len(capacities) - with_stock
         n_available = sum(1 for c in capacities.values() if c.supplier_available)
         n_oos = sum(1 for c in capacities.values() if c.available_quantity == 0)
