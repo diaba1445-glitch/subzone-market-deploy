@@ -308,8 +308,13 @@ class SupplierCapacityService:
             if supp_data.get("price_native") and supp_data["price_native"] > Decimal("0"):
                 cost = supp_data["price_native"]
             balance = snapshot.balance_usdt
+        elif snapshot is not None and snapshot.supplier_products:
+            # Supplier catalog was fetched and product is not in it -> supplier discontinued/removed product
+            stock = 0
+            supp_available = False
+            balance = snapshot.balance_usdt
         elif snapshot is not None:
-            # Fallback to product model metadata when item is not in supplier product catalog
+            # Supplier only provided balance (supplier_products is empty)
             meta = product.product_metadata or {}
             raw = meta.get("supplier_raw") or {}
             stock = int(meta.get("supplier_stock", raw.get("stock", 10))) if (meta.get("supplier_stock") is not None or raw.get("stock") is not None) else 10

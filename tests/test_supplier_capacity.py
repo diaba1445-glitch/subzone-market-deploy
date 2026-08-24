@@ -298,7 +298,7 @@ def test_telegram_category_renders_capacity_and_out_of_stock(db, settings):
         claude_btn = next((b for b in buttons if "Claude Pro" in b), None)
         assert claude_btn is not None
         assert "❌" in claude_btn
-        assert "OUT OF STOCK" in claude_btn
+        assert "300.00 EGP" in claude_btn
 
         notion_btn = next((b for b in buttons if "Notion Plus" in b), None)
         assert notion_btn is not None

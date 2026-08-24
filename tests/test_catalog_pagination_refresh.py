@@ -236,8 +236,8 @@ def test_catalog_refresh_recalculates_supplier_capacity_and_out_of_stock(db, set
         kb_ref = msg[3] if mock_client.edit_message_text.called else msg[2]
 
         # Verify immediately updated to OUT OF STOCK
-        assert "❌ Product 01 — OUT OF STOCK" in kb_ref["inline_keyboard"][0][0]["text"]
-        assert "❌ Product 02 — OUT OF STOCK" in kb_ref["inline_keyboard"][1][0]["text"]
+        assert "❌ Product 01 — 150.00 EGP" in kb_ref["inline_keyboard"][0][0]["text"]
+        assert "❌ Product 02 — 150.00 EGP" in kb_ref["inline_keyboard"][1][0]["text"]
 
 
 def test_catalog_refresh_preserves_current_page(db, settings):

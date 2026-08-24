@@ -489,5 +489,5 @@ def test_visual_status_and_custom_emoji_in_buttons(db, settings):
 
     # Second button (Alpha AI - out of stock)
     btn_1 = kb[1][0]
-    assert "❌ Alpha AI — OUT OF STOCK" in btn_1["text"]
+    assert "❌ Alpha AI — 300.00 EGP" in btn_1["text"]
     assert btn_1["callback_data"] == f"prod:{prods[1].id}:1"
