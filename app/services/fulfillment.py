@@ -118,7 +118,28 @@ class FulfillmentService:
 
     def fulfill_order(self, order_id: int) -> Order:
         with self._lock_for(order_id):
-            order = self.db.scalar(select(Order).options(joinedload(Order.product), joinedload(Order.user), joinedload(Order.payment), joinedload(Order.supplier_order)).where(Order.id == order_id).with_for_update())
+            # Step 1: Lock the Order row alone — no joins.
+            # PostgreSQL does not allow FOR UPDATE on the nullable side of a LEFT OUTER
+            # JOIN, which is what joinedload() generates for optional relationships
+            # (Payment | None, SupplierOrder | None).  SQLite silently accepts this
+            # combination, so the local test suite never surfaced the error.
+            order = self.db.scalar(
+                select(Order).where(Order.id == order_id).with_for_update()
+            )
+            if order is None:
+                raise ValueError("Order not found")
+            # Step 2: Reload with eager relationships — no FOR UPDATE needed here.
+            # The row-level lock acquired above prevents concurrent fulfillment.
+            order = self.db.scalar(
+                select(Order)
+                .options(
+                    joinedload(Order.product),
+                    joinedload(Order.user),
+                    joinedload(Order.payment),
+                    joinedload(Order.supplier_order),
+                )
+                .where(Order.id == order_id)
+            )
             if order is None:
                 raise ValueError("Order not found")
             if order.status == OrderStatus.FULFILLED.value:

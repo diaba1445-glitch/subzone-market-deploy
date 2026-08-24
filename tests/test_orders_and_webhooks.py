@@ -104,3 +104,95 @@ def test_repeated_checkout_submission_reuses_same_order(db, settings):
     assert session is not None
     second = OrderService(db, settings).create_order_from_checkout(session.id, "01012345678")
     assert second.id == order.id
+
+
+# ---------------------------------------------------------------------------
+# Regression: PostgreSQL FOR UPDATE + LEFT OUTER JOIN incompatibility
+# ---------------------------------------------------------------------------
+# SQLite silently accepted:
+#   SELECT ... LEFT OUTER JOIN payment ... FOR UPDATE
+# PostgreSQL raises:
+#   psycopg2.errors.FeatureNotSupported: FOR UPDATE cannot be applied to the
+#   nullable side of an outer join
+#
+# The fix uses a two-step approach:
+#   Step 1: SELECT Order WHERE id=X FOR UPDATE  (no joins)
+#   Step 2: SELECT Order WHERE id=X + joinedload(...)  (no FOR UPDATE)
+#
+# The tests below exercise fulfill_order() on orders with optional
+# relationships absent (payment.status != COMPLETED, no supplier_order yet)
+# — the exact case that caused the PostgreSQL error in production.
+# ---------------------------------------------------------------------------
+
+
+def test_fulfill_order_two_step_lock_no_completed_payment(db, settings):
+    """fulfill_order on an order without a completed payment exits early safely.
+
+    Exercises the new two-step locking query path without crashing,
+    reproducing the optional-relationship scenario that broke on PostgreSQL.
+    """
+    import datetime as dt
+
+    order, payment = seed_checkout(db, settings)
+    # payment exists but is still PENDING — fulfillment should exit early
+    order.status = "FULFILLMENT_PENDING"
+    order.payment_confirmed_at = dt.datetime.now(dt.UTC)
+    db.commit()
+
+    supplier = FakeSupplier()
+    service = FulfillmentService(db, supplier, settings)
+    result = service.fulfill_order(order.id)
+
+    # Exits early because payment.status != "COMPLETED"
+    assert result.id == order.id
+    assert supplier.create_calls == 0
+    db.refresh(order)
+    assert order.status == "FULFILLMENT_PENDING"
+
+
+def test_fulfill_order_two_step_lock_with_completed_payment(db, settings):
+    """fulfill_order two-step lock correctly fulfills an order end-to-end.
+
+    Validates that the lock-then-reload pattern works for the happy path,
+    including optional relationship loading (payment, supplier_order).
+    """
+    import datetime as dt
+
+    order, payment = seed_checkout(db, settings)
+    payment.status = "COMPLETED"
+    order.status = "FULFILLMENT_PENDING"
+    order.payment_confirmed_at = dt.datetime.now(dt.UTC)
+    db.commit()
+
+    supplier = FakeSupplier()
+    service = FulfillmentService(db, supplier, settings)
+    result = service.fulfill_order(order.id)
+
+    db.refresh(order)
+    assert order.status == "FULFILLED"
+    assert supplier.create_calls == 1
+    assert result.id == order.id
+
+
+def test_fulfill_order_idempotent_after_two_step_lock(db, settings):
+    """Calling fulfill_order twice on an already-FULFILLED order is idempotent.
+
+    Ensures the two-step lock path returns early on the second call without
+    creating a second supplier order.
+    """
+    import datetime as dt
+
+    order, payment = seed_checkout(db, settings)
+    payment.status = "COMPLETED"
+    order.status = "FULFILLMENT_PENDING"
+    order.payment_confirmed_at = dt.datetime.now(dt.UTC)
+    db.commit()
+
+    supplier = FakeSupplier()
+    service = FulfillmentService(db, supplier, settings)
+    service.fulfill_order(order.id)
+    service.fulfill_order(order.id)  # second call — must be idempotent
+
+    db.refresh(order)
+    assert order.status == "FULFILLED"
+    assert supplier.create_calls == 1
