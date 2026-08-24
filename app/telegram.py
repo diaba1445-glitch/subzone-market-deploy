@@ -3459,7 +3459,8 @@ class TelegramBot:
         rows: list[list[Any]] = []
         for idx, prod in enumerate(page_items, start=start_idx + 1):
             emoji_id = get_product_custom_emoji_id(prod.name)
-            rows.append([(f"{idx}. {prod.name}", f"admin:reorder_sel:{prod.id}:{page}", emoji_id)])
+            prov_label = f" ({prod.provider.name})" if prod.provider else ""
+            rows.append([(f"{idx}. {prod.name}{prov_label}", f"admin:reorder_sel:{prod.id}:{page}", emoji_id)])
 
         if total_pages > 1:
             prev_btn = ('◀️', f'admin:reorder:{page - 1}') if page > 1 else (' ', 'noop')
@@ -3532,10 +3533,12 @@ class TelegramBot:
 
         rows.append([('◀️ Back to List', f'admin:reorder:{page}'), ('◀️ Catalogs', 'admin:catmgr')])
 
+        prov_name = target.provider.name if target.provider else "Unknown"
         text = (
             f"🔢 Reorder Product\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"Product:  {target.name}\n"
+            f"Provider: 🏪 {prov_name}\n"
             f"Position: {current_pos} of {total_items}\n"
             f"━━━━━━━━━━━━━━━━━━━━\n\n"
             f"Choose a quick action or select target position:"
