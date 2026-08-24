@@ -109,12 +109,12 @@ def test_start_command_renders_store_home_screen(db, tg_bot):
     
     # Check buttons
     keyboard = msg["reply_markup"]["inline_keyboard"]
-    flattened_data = [btn["callback_data"] for row in keyboard for btn in row]
+    flattened_data = [btn.get("callback_data") or btn.get("url") for row in keyboard for btn in row]
     assert "orders" in flattened_data
     assert "payments" in flattened_data
     assert "offers" in flattened_data
     assert "account" in flattened_data
-    assert "support" in flattened_data
+    assert any("support" in str(x).lower() for x in flattened_data)
 
 
 def test_category_and_product_flow(db, tg_bot):

@@ -319,11 +319,21 @@ class TelegramBot:
                 str(exc)[:300],
                 exc_info=True,
             )
-            self.client.send_message(chat_id, "⚠️ Something went wrong. Please try again or contact Support.", keyboard([[('📞 Support', 'support')]]))
+            self.client.send_message(chat_id, "⚠️ Something went wrong. Please try again or contact Support.", keyboard([[self._support_button('📞 Support')]]))
         finally:
             if should_close:
                 db.close()
 
+    def _support_url(self) -> str | None:
+        raw = (self.settings.support_username or "").strip()
+        handle = raw.lstrip("@")
+        return f"https://t.me/{handle}" if handle else None
+
+    def _support_button(self, text: str = "📞 Support") -> dict[str, str] | tuple[str, str]:
+        url = self._support_url()
+        if url:
+            return {"text": text, "url": url}
+        return (text, "support")
 
     def _is_admin(self, telegram_user_id: int) -> bool:
         raw_ids = self.settings.admin_telegram_ids or []
@@ -1616,7 +1626,7 @@ class TelegramBot:
                     "Please contact support if you need help with this order.",
                     keyboard([
                         [('📦 View Order Status', f'order:{order_id}')],
-                        [('📞 Contact Support', 'support')]
+                        [self._support_button('📞 Contact Support')]
                     ])
                 )
             elif data.startswith("cancel_pay:"):
@@ -2534,7 +2544,7 @@ class TelegramBot:
 
         rows.append([('📦 My Orders', 'orders'), ('💳 Payment Methods', 'payments')])
         rows.append([('🎁 Promotions', 'offers'), ('👤 My Account', 'account')])
-        rows.append([('📞 Support', 'support')])
+        rows.append([self._support_button('📞 Support')])
 
         text = (
             "🛍️ SubZone Store\n\n"
@@ -2783,7 +2793,7 @@ class TelegramBot:
         buttons = []
         if order.status in {OrderStatus.PENDING_PAYMENT.value, OrderStatus.PAYMENT_CREATED.value, OrderStatus.PAYMENT_PENDING.value}:
             buttons.append([('❌ Cancel Payment', f'cancel_pay:{order.id}')])
-        buttons.append([('📞 Order Support', 'support')])
+        buttons.append([self._support_button('📞 Order Support')])
         buttons.append([('🛍️ Store', 'store'), ('📦 My Orders', 'orders')])
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
@@ -2911,7 +2921,7 @@ class TelegramBot:
         buttons = [[('📦 My Orders', 'orders'), ('🛍️ Store', 'store')]]
         if is_admin_user:
             buttons.append([('📊 Pricing Settings', 'admin_pricing')])
-        buttons.append([('📞 Support', 'support')])
+        buttons.append([self._support_button('📞 Support')])
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
     def _show_support(self, chat_id: int, message_id: int | None = None) -> None:
