@@ -44,12 +44,13 @@ def upgrade() -> None:
 
     # Seed the InsightX provider row with a fixed id=1 so that migration 0010
     # can safely backfill all existing products to provider_id=1.
-    # INSERT OR IGNORE is safe to run multiple times (idempotent).
+    # ON CONFLICT (id) DO NOTHING is idempotent on both PostgreSQL and SQLite.
     now = datetime.now(UTC).isoformat()
     conn.execute(
         sa.text(
-            "INSERT OR IGNORE INTO supplier_providers (id, slug, name, is_active, created_at) "
-            "VALUES (1, 'insightx', 'InsightX Store', 1, :now)"
+            "INSERT INTO supplier_providers (id, slug, name, is_active, created_at) "
+            "VALUES (1, 'insightx', 'InsightX Store', true, :now) "
+            "ON CONFLICT (id) DO NOTHING"
         ),
         {"now": now},
     )
@@ -57,8 +58,9 @@ def upgrade() -> None:
     # Seed the Reseller API provider row with id=2.
     conn.execute(
         sa.text(
-            "INSERT OR IGNORE INTO supplier_providers (id, slug, name, is_active, created_at) "
-            "VALUES (2, 'reseller', 'Reseller API', 1, :now)"
+            "INSERT INTO supplier_providers (id, slug, name, is_active, created_at) "
+            "VALUES (2, 'reseller', 'Reseller API', true, :now) "
+            "ON CONFLICT (id) DO NOTHING"
         ),
         {"now": now},
     )
