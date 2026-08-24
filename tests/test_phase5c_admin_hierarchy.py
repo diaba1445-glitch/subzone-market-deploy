@@ -679,6 +679,49 @@ class TestCatmgrPriceList:
         if state:
             assert state.get("product_id") != rs_prod.id
 
+    def test_catmgr_price_change_full_flow(self, bot_setup):
+        """Full flow: select product -> input price -> confirm -> price updated."""
+        _, client, bot, db = bot_setup
+        ix = _make_provider(db, "insightx", "InsightX", 1)
+        prod = _make_product(db, ix, name="IX Price Change Prod", price=Decimal("100.00"), visible=True)
+        db.commit()
+
+        # Step 1: Admin taps product to change price
+        _callback(bot, ADMIN, f"admin:catmgr_chprice:{prod.id}:insightx")
+        state = bot._admin_states.get(ADMIN)
+        assert state is not None
+        assert state["action"] == "awaiting_price_input"
+        assert state["product_id"] == prod.id
+
+        # Step 2: Admin inputs new price number
+        _text(bot, ADMIN, "250.00")
+        state = bot._admin_states.get(ADMIN)
+        assert state is not None
+        assert state["action"] == "confirm_price_change"
+        assert state["new_price"] == Decimal("250.00")
+
+        # Step 3: Admin confirms price change
+        _callback(bot, ADMIN, f"admin:catmgr_priceconf:{prod.id}:insightx")
+        db.refresh(prod)
+        assert prod.customer_price_override_egp == Decimal("250.00")
+        assert bot._admin_states.get(ADMIN) is None
+        content = _msg_content(client)
+        assert "Price Updated" in content
+        assert "250" in content
+
+    def test_catmgr_price_change_cancel_cleans_state(self, bot_setup):
+        """Admin clicking cancel during price input aborts and cleans state."""
+        _, client, bot, db = bot_setup
+        ix = _make_provider(db, "insightx", "InsightX", 1)
+        prod = _make_product(db, ix, name="IX Cancel Prod", price=Decimal("100.00"))
+        db.commit()
+
+        _callback(bot, ADMIN, f"admin:catmgr_chprice:{prod.id}:insightx")
+        assert bot._admin_states.get(ADMIN) is not None
+        _callback(bot, ADMIN, "admin:catmgr_price_cancel:insightx")
+        assert bot._admin_states.get(ADMIN) is None
+
+
 
 # ---------------------------------------------------------------------------
 # 9. Global Store Reorder (Mixed catalog across all providers)

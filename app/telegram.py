@@ -1598,13 +1598,15 @@ class TelegramBot:
                 return
 
             if state.get("action") == "awaiting_price_input":
+                slug = state.get("slug")
+                cancel_cb = f"admin:catmgr_price_cancel:{slug}" if slug else "admin:price_cancel"
                 try:
                     new_price = validate_admin_price_input(text)
                 except ValueError as exc:
                     self.client.send_message(
                         chat_id,
                         f"⚠️ {exc}\n\nPlease send a valid price number (e.g. 800 or 799.50):",
-                        keyboard([[('❌ Cancel', 'admin:price_cancel')]])
+                        keyboard([[('❌ Cancel', cancel_cb)]])
                     )
                     return
 
@@ -1621,11 +1623,12 @@ class TelegramBot:
                     f"{new_price} {state['currency']}\n\n"
                     f"Are you sure?"
                 )
+                confirm_cb = f"admin:catmgr_priceconf:{state['product_id']}:{slug}" if slug else f"admin:price_confirm:{state['product_id']}"
                 self.client.send_message(
                     chat_id,
                     confirm_text,
                     keyboard([
-                        [('✅ Confirm', f"admin:price_confirm:{state['product_id']}"), ('❌ Cancel', 'admin:price_cancel')]
+                        [('✅ Confirm', confirm_cb), ('❌ Cancel', cancel_cb)]
                     ])
                 )
                 return
@@ -1868,8 +1871,8 @@ class TelegramBot:
         should_close = (self.db_factory is SessionLocal)
         try:
             OrderService(db, self.settings).upsert_user(user["id"], user.get("username"), user.get("first_name"), user.get("last_name"), user.get("language_code"))
-            # Invalidate any lingering admin state upon receiving unrelated callbacks
-            if not data.startswith("admin:price_") and not data.startswith("admin:change_price:") and not data.startswith("admin:broadcast"):
+            # Invalidate any lingering admin state upon receiving unrelated customer callbacks
+            if not data.startswith("admin") and data not in ("admin_menu", "admin_pricing"):
                 self._admin_states.pop(user["id"], None)
             if data == "store":
                 self._show_store(chat_id, db, message.get("message_id"))
@@ -2105,7 +2108,17 @@ class TelegramBot:
             elif data.startswith("admin:change_price:") and self._is_admin(user["id"]):
                 self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:price_confirm:") and self._is_admin(user["id"]):
-                self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                parts = data.split(":")
+                pid = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+                state = self._admin_states.get(user["id"])
+                if state and state.get("action") == "confirm_price_change" and state.get("product_id") == pid:
+                    slug = state.get("slug")
+                    if not slug:
+                        prod = db.get(Product, pid)
+                        slug = prod.provider.slug if prod and prod.provider else "insightx"
+                    self._handle_catmgr_price_confirm_click(chat_id, db, pid, slug, user["id"], message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:hide_product:") and self._is_admin(user["id"]):
                 self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:show_product:") and self._is_admin(user["id"]):
