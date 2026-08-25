@@ -56,17 +56,39 @@ def _build_delivery_message(delivery_result: dict[str, Any]) -> str:
 
     Codes are sensitive — never log them. This function produces the
     branded customer-facing text that the notification service will send.
+    Supports codes, delivery_instructions, or both.
     """
     codes: list[str] = delivery_result.get("codes") or []
-    if not codes:
-        return "✅ Your order is ready!\n\nUse My Orders to view your delivery."
-    formatted = "\n".join(f"  🔑 `{code}`" for code in codes)
-    return (
-        "✅ Your digital product is ready!\n\n"
-        f"{formatted}\n\n"
-        "Please keep your activation code(s) safe.\n"
-        "Contact Support if you have any issues."
-    )
+    raw_instructions: Any = delivery_result.get("delivery_instructions")
+    delivery_instructions: str | None = str(raw_instructions).strip() if raw_instructions else None
+    if not delivery_instructions:
+        delivery_instructions = None
+
+    if codes and delivery_instructions:
+        formatted = "\n".join(f"  🔑 `{code}`" for code in codes)
+        return (
+            "✅ Your digital product is ready!\n\n"
+            f"{formatted}\n\n"
+            f"📋 Delivery Instructions:\n{delivery_instructions}\n\n"
+            "Please keep your activation code(s) safe.\n"
+            "Contact Support if you have any issues."
+        )
+    elif codes:
+        formatted = "\n".join(f"  🔑 `{code}`" for code in codes)
+        return (
+            "✅ Your digital product is ready!\n\n"
+            f"{formatted}\n\n"
+            "Please keep your activation code(s) safe.\n"
+            "Contact Support if you have any issues."
+        )
+    elif delivery_instructions:
+        return (
+            "✅ Your digital product is ready!\n\n"
+            f"📋 Delivery Instructions:\n{delivery_instructions}\n\n"
+            "Contact Support if you have any issues."
+        )
+    return "✅ Your order is ready!\n\nUse My Orders to view your delivery."
+
 
 
 class FulfillmentService:

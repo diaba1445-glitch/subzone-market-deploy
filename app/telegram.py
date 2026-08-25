@@ -2991,9 +2991,23 @@ class TelegramBot:
         )
         if order.status == "FULFILLED" and order.delivery_result:
             codes: list[str] = order.delivery_result.get("codes") or []
-            if codes:
+            raw_instructions: Any = order.delivery_result.get("delivery_instructions")
+            delivery_instructions: str | None = str(raw_instructions).strip() if raw_instructions else None
+            if not delivery_instructions:
+                delivery_instructions = None
+
+            if codes and delivery_instructions:
+                formatted = "\n".join(f"  🔑 {code}" for code in codes)
+                text += (
+                    f"\n\n🎁 Your Activation Code(s):\n{formatted}\n\n"
+                    f"📋 Delivery Instructions:\n{delivery_instructions}\n\n"
+                    "⚠️ Keep these safe — they cannot be re-issued."
+                )
+            elif codes:
                 formatted = "\n".join(f"  🔑 {code}" for code in codes)
                 text += f"\n\n🎁 Your Activation Code(s):\n{formatted}\n\n⚠️ Keep these safe — they cannot be re-issued."
+            elif delivery_instructions:
+                text += f"\n\n📋 Delivery Instructions:\n{delivery_instructions}\n\n✅ Your product is ready. Contact support if you need help."
             else:
                 text += "\n\n✅ Your product is ready. Contact support if you need help."
         elif order.status == "FULFILLMENT_REVIEW":

@@ -21,6 +21,11 @@ logger = logging.getLogger(__name__)
 
 async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> None:
     loop = asyncio.get_running_loop()
+    sender = None
+    if settings.telegram_bot_token:
+        from .telegram import TelegramClient
+
+        sender = TelegramClient(settings)
     # Initialize last_sync so the very first eligibility check triggers immediately.
     # Using loop.time() - catalog_sync_seconds means:
     #   now (≈0) - last_sync (≈ -900) = 900 >= 900  → True on the first iteration.
@@ -79,7 +84,8 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
             for order_id in order_ids:
                 db = SessionLocal()
                 try:
-                    FulfillmentService(db, settings=settings, notifications=NotificationService(db)).fulfill_order(order_id)
+                    notifications = NotificationService(db, sender)
+                    FulfillmentService(db, settings=settings, notifications=notifications).fulfill_order(order_id)
                 except Exception:
                     logger.exception("fulfillment_poll_failed", extra={"fields": {"order_id": order_id}})
                 finally:
@@ -126,8 +132,9 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
                             payload = {"event": "transaction.updated", "transaction": {"id": payment.gateway_transaction_id, "reference": payment.gateway_reference, "status": result.status, "amount": str(result.amount)}}
                             # Phase 3: FulfillmentService resolves provider from the order's
                             # SupplierOrder.provider_id -- never hardcoded.
-                            fulfillment = FulfillmentService(db, settings=settings, notifications=NotificationService(db))
-                            webhook_result = PaymentService(db, provider, settings, fulfillment, NotificationService(db)).process_webhook(payload, str(payload).encode(), {})
+                            notifications = NotificationService(db, sender)
+                            fulfillment = FulfillmentService(db, settings=settings, notifications=notifications)
+                            webhook_result = PaymentService(db, provider, settings, fulfillment, notifications).process_webhook(payload, str(payload).encode(), {})
                             logger.info(
                                 "payment_poll_webhook_processed: payment_id=%s order_id=%s result=%s",
                                 payment_id,

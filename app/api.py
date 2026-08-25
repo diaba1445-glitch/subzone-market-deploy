@@ -250,7 +250,13 @@ def admin_retry(order_id: int, db: Session = Depends(get_db)) -> OrderResponse:
         raise HTTPException(status_code=404, detail="Order not found")
     # Phase 3: self-resolving mode -- reads SupplierOrder.provider_id from DB,
     # resolves the correct provider via ProviderRegistry. Never hardcodes InsightX.
-    service = FulfillmentService(db, settings=settings, notifications=NotificationService(db))
+    sender = None
+    if settings.telegram_bot_token:
+        from .telegram import TelegramClient
+
+        sender = TelegramClient(settings)
+    notifications = NotificationService(db, sender)
+    service = FulfillmentService(db, settings=settings, notifications=notifications)
     try:
         return service.retry_order(order_id)
     except ValueError as exc:
