@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -24,6 +24,9 @@ from ..pricing import (
 )
 from ..providers.base import ProviderContractError, ProviderNotConfigured, SupplierProvider
 from .pricing_settings_service import EffectivePricing, PricingSettingsService
+
+if TYPE_CHECKING:
+    from .capacity import ProductCapacity
 
 _catalog_sync_lock = threading.Lock()
 
@@ -84,6 +87,59 @@ def resolve_final_price(product: Product) -> Decimal:
     return money(product.customer_price)
 
 
+# ---------------------------------------------------------------------------
+# Presentation reordering — stable availability partition over canonical order
+# ---------------------------------------------------------------------------
+
+def reorder_by_availability(
+    products: list[Product],
+    capacities: dict[int, ProductCapacity] | None = None,
+) -> list[Product]:
+    """Reorder products placing available items first while preserving relative mixed-catalog order.
+
+    This is a stable, presentation-level partition over the existing canonical catalog order:
+      1. Available (in-stock / purchasable) products first, in their relative canonical order.
+      2. Unavailable (out-of-stock) products second, in their relative canonical order.
+
+    Requirements:
+      - O(N) time complexity.
+      - Pure function: does NOT mutate the input list, does NOT mutate Product objects, does NOT write to DB.
+      - Does NOT modify canonical `display_order`.
+      - Preserves object identity and relative order within both groups.
+
+    Availability resolution:
+      - If `capacities` dict is supplied:
+        - If `product.id in capacities`: available iff `capacities[product.id].available_quantity > 0`
+          and `product.store_visible` and `product.is_active` and `product.availability`.
+        - If `product.id not in capacities`: fails closed (treated as unavailable).
+      - If `capacities` is None:
+        - available iff `product.store_visible and product.is_active and product.availability`.
+    """
+    if not products:
+        return []
+
+    def _is_available(product: Product) -> bool:
+        if not product.store_visible or not product.is_active or not product.availability:
+            return False
+        if capacities is not None:
+            cap = capacities.get(product.id)
+            if cap is None:
+                return False
+            return cap.available_quantity > 0
+        return True
+
+    available: list[Product] = []
+    unavailable: list[Product] = []
+
+    for product in products:
+        if _is_available(product):
+            available.append(product)
+        else:
+            unavailable.append(product)
+
+    return available + unavailable
+
+
 class CatalogService:
     def __init__(
         self,
@@ -94,6 +150,13 @@ class CatalogService:
         self.db = db
         self.supplier = supplier
         self.settings = settings or Settings()
+
+    @staticmethod
+    def reorder_by_availability(
+        products: list[Product],
+        capacities: dict[int, ProductCapacity] | None = None,
+    ) -> list[Product]:
+        return reorder_by_availability(products, capacities)
 
     # ------------------------------------------------------------------
     # Effective pricing — always resolved from DB first

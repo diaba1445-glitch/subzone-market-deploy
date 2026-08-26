@@ -20,7 +20,7 @@ from .providers.payment_gateway import Sha7nawyPaymentProvider
 from .providers.reseller import ResellerAPIProvider
 from .providers.registry import get_supplier_provider
 from .services.capacity import SupplierCapacityService
-from .services.catalog import CatalogService, CatalogSyncLockedError, resolve_final_price
+from .services.catalog import CatalogService, CatalogSyncLockedError, reorder_by_availability, resolve_final_price
 from .providers.base import ProviderError
 from .services.export_service import ExcelExportService, ExportFilterError
 from .services.fulfillment import FulfillmentService
@@ -2794,6 +2794,9 @@ class TelegramBot:
         capacity_svc = SupplierCapacityService(db, self.settings)
         snapshot = capacity_svc.get_capacity_snapshot(force_refresh=force_refresh)
         capacities = capacity_svc.get_category_capacities(products)
+
+        # Apply stable presentation-level availability reordering (available first, mixed order preserved)
+        products = reorder_by_availability(products, capacities)
 
         logger.info(
             "CATEGORY_RENDER",

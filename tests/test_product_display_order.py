@@ -472,7 +472,8 @@ def test_visual_status_and_custom_emoji_in_buttons(db, settings):
             balance_usdt=Decimal("20.00"),
             supplier_products={
                 "SUPP_Z": {"stock": 10, "available": True, "price_usdt": Decimal("2.00")},
-                "SUPP_A": {"stock": 0, "available": True, "price_usdt": Decimal("2.00")},
+                "SUPP_A": {"stock": 0, "available": True, "price_usdt": Decimal("2.00")},  # Out of stock
+                "SUPP_M": {"stock": 10, "available": True, "price_usdt": Decimal("2.00")}, # Available
             },
             timestamp=1000000000.0,
         )
@@ -481,13 +482,18 @@ def test_visual_status_and_custom_emoji_in_buttons(db, settings):
     msg = mock_client.sent_messages[-1]
     kb = msg["reply_markup"]["inline_keyboard"]
 
-    # First button (Gemini Pro - available)
+    # First button on Page 1 (Gemini Pro - available)
     btn_0 = kb[0][0]
     assert "🟢 (10) Gemini Pro 18 Months — 200.00 EGP" in btn_0["text"]
     assert "icon_custom_emoji_id" in btn_0
     assert btn_0["callback_data"] == f"prod:{zeta.id}:1"
 
-    # Second button (Alpha AI - out of stock)
+    # Second button on Page 1 (Mega AI - available, promoted ahead of Alpha AI by availability partition)
     btn_1 = kb[1][0]
-    assert "❌ Alpha AI — 300.00 EGP" in btn_1["text"]
-    assert btn_1["callback_data"] == f"prod:{prods[1].id}:1"
+    assert "🟢 (10) Mega AI — 160.00 EGP" in btn_1["text"]
+    assert btn_1["callback_data"] == f"prod:{prods[2].id}:1"
+
+    # Third button on Page 1 (Alpha AI - out of stock, placed after all available items)
+    btn_2 = kb[2][0]
+    assert "❌ Alpha AI — 300.00 EGP" in btn_2["text"]
+    assert btn_2["callback_data"] == f"prod:{prods[1].id}:1"
