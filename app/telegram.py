@@ -1995,7 +1995,11 @@ class TelegramBot:
                     raise CheckoutError("Checkout session is no longer available")
                 session.wallet_method = method
                 db.commit()
-                self.client.send_message(chat_id, "📱 Send the 11-digit wallet number that should authorize this payment.\n\nYour number is used only to create this payment request.")
+                self.client.send_message(
+                    chat_id,
+                    "📱 Send the 11-digit wallet number that should authorize this payment.\n\nYour number is used only to create this payment request.",
+                    keyboard([[('◀️ Cancel & Back to Store', 'store')]])
+                )
             elif data == "orders":
                 self._show_orders(chat_id, db, user["id"], message.get("message_id"))
             elif data.startswith("order:"):

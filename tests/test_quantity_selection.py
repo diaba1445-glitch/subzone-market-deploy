@@ -160,6 +160,14 @@ def test_quantity_checkout_persistence_and_order_creation(admin_bot_setup, monke
         },
     })
 
+    # Verify phone prompt message includes Cancel & Back to Store button
+    phone_prompt_msg = client.sent_messages[-1]
+    assert "Send the 11-digit wallet number" in phone_prompt_msg["text"]
+    assert phone_prompt_msg.get("reply_markup") is not None
+    cancel_btn = phone_prompt_msg["reply_markup"]["inline_keyboard"][0][0]
+    assert "Cancel" in cancel_btn["text"]
+    assert cancel_btn["callback_data"] == "store"
+
     # Step 3: Mock payment provider and send wallet number
     monkeypatch.setattr(
         "app.providers.payment_gateway.Sha7nawyPaymentProvider.create_payment",
