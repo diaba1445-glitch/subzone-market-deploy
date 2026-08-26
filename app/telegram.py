@@ -409,11 +409,11 @@ class TelegramBot:
         if cmd not in {"/changeprice", "/setprice"}:
             self._admin_states.pop(uid, None)
 
+        # Any command navigation abandons any active checkout session so the user starts fresh
+        self._abandon_active_checkout_session(db, uid)
+
         # --- Customer navigation commands ---
-        # Phase 4: /start, /store, /menu, /cancel must abandon any active input-collection
-        # checkout session so the customer starts fresh. No Order or Payment was created yet.
         if cmd in {"/start", "/store", "/menu", "/home", "/cancel"}:
-            self._abandon_active_input_session(db, uid)
             self._show_store(chat_id, db)
         elif cmd in {"/orders", "/myorders"}:
             self._show_orders(chat_id, db, uid)
@@ -1398,110 +1398,9 @@ class TelegramBot:
         uid = user["id"]
 
         # -----------------------------------------------------------------------
-        # Priority 1: Active input collection
-        # A CheckoutSession is ACTIVE and has pending_input_field set, meaning the
-        # customer is partway through sequential field collection for a team_invite
-        # product. This takes the HIGHEST priority so free text cannot accidentally
-        # be treated as a wallet number or admin price input.
-        # -----------------------------------------------------------------------
-        session = db.scalar(
-            select(CheckoutSession)
-            .where(CheckoutSession.telegram_user_id == uid, CheckoutSession.state == "ACTIVE")
-            .order_by(CheckoutSession.created_at.desc())
-        )
-        if session and session.pending_input_field and not session.wallet_method:
-            self._admin_states.pop(uid, None)
-            self._handle_input_field_text(db, chat_id, session, text)
-            return
-
-        # -----------------------------------------------------------------------
-        # Priority 2: Active input correction
-        # The customer has an order in FULFILLMENT_REVIEW with awaiting_input_correction=True.
-        # Their free text is the corrected buyer input.
-        # -----------------------------------------------------------------------
-        correcting_order = db.scalar(
-            select(Order)
-            .where(
-                Order.user.has(telegram_user_id=uid),
-                Order.awaiting_input_correction.is_(True),
-                Order.status == OrderStatus.FULFILLMENT_REVIEW.value,
-            )
-            .order_by(Order.created_at.desc())
-            .limit(1)
-        )
-        if correcting_order is not None:
-            self._admin_states.pop(uid, None)
-            self._handle_correction_text(db, chat_id, correcting_order, text)
-            return
-
-        # -----------------------------------------------------------------------
-        # Priority 3: Active checkout session (wallet number entry)
-        # The customer has chosen a wallet and must now send their phone number.
-        # -----------------------------------------------------------------------
-        if session and session.wallet_method:
-            # Clean up any lingering admin state immediately
-            self._admin_states.pop(uid, None)
-
-            clean_digits = "".join(ch for ch in text.strip() if ch.isdigit())
-            if len(clean_digits) != 11 or not clean_digits.startswith("01"):
-                self.client.send_message(
-                    chat_id,
-                    "⚠️ Invalid wallet number.\n\nPlease send your 11-digit Egyptian mobile wallet number (e.g. 01012345678):",
-                    keyboard([[('◀️ Cancel & Back to Store', 'store')]])
-                )
-                return
-            service = OrderService(db, self.settings)
-            try:
-                service.set_checkout_payment_details(session.id, session.wallet_method)
-                order = service.create_order_from_checkout(session.id, clean_digits)
-                order, payment, message = service.create_payment_request(
-                    order.id, clean_digits, Sha7nawyPaymentProvider(self.settings)
-                )
-            except (CheckoutError, ProviderError) as exc:
-                self.client.send_message(
-                    chat_id,
-                    f"⚠️ {exc}",
-                    keyboard([[('🛍️ Store Menu', 'store')]])
-                )
-                return
-            wallet_name = {
-                "vf_cash": "Vodafone Cash",
-                "or_cash": "Orange Cash",
-                "et_cash": "Etisalat Cash",
-            }.get(payment.wallet_method, payment.wallet_method)
-            # team_invite products deliver asynchronously — show appropriate message.
-            meta = (order.product.product_metadata or {}) if order.product else {}
-            supplier_raw = meta.get("supplier_raw") or {}
-            is_team_invite = str(supplier_raw.get("reseller_product_type") or "").lower() == "team_invite"
-            delivery_note = (
-                "⏳ Your product is being prepared. We will notify you as soon as your invite is ready."
-                if is_team_invite
-                else "⚡ After you approve the wallet request on your phone, Subzone will verify the transaction and deliver your product immediately."
-            )
-            self.client.send_message(
-                chat_id,
-                f"💳 Payment Request Created\n"
-                f"━━━━━━━━━━━━━━━━━━━━\n"
-                f"Order ID:    {order.internal_order_id}\n"
-                f"Quantity:    {order.quantity}\n"
-                f"Unit price:  {order.customer_price} {order.currency}\n"
-                f"Total:       {payment.amount} {payment.currency}\n"
-                f"Wallet:      {wallet_name}\n"
-                f"Phone:       {clean_digits}\n"
-                f"Reference:   {payment.gateway_reference or 'N/A'}\n"
-                f"━━━━━━━━━━━━━━━━━━━━\n\n"
-                f"{message}\n\n"
-                f"{delivery_note}",
-                keyboard([
-                    [('📦 View Order Status', f'order:{order.id}')],
-                    [('❌ Cancel Payment', f'cancel_pay:{order.id}')],
-                    [('🛍️ Store Menu', 'store')]
-                ])
-            )
-            return
-
-        # -----------------------------------------------------------------------
-        # Priority 4: Admin pending input (pricing settings or price change)
+        # Priority 1: Admin pending input (pricing settings, broadcast, promotions, price change)
+        # When an admin is actively in an admin input prompt, admin commands take
+        # absolute priority over dangling customer checkout sessions.
         # -----------------------------------------------------------------------
         if self._is_admin(uid) and uid in self._admin_states:
             state = self._admin_states[uid]
@@ -1510,6 +1409,9 @@ class TelegramBot:
                 self._admin_states.pop(uid, None)
                 self._show_store(chat_id, db)
                 return
+
+            # An active admin prompt takes precedence: abandon any lingering checkout session
+            self._abandon_active_checkout_session(db, uid)
 
             action = state.get("action")
 
@@ -1702,6 +1604,103 @@ class TelegramBot:
                 return
 
         # -----------------------------------------------------------------------
+        # Priority 2: Active input collection
+        # A CheckoutSession is ACTIVE and has pending_input_field set, meaning the
+        # customer is partway through sequential field collection for a team_invite
+        # product.
+        # -----------------------------------------------------------------------
+        session = db.scalar(
+            select(CheckoutSession)
+            .where(CheckoutSession.telegram_user_id == uid, CheckoutSession.state == "ACTIVE")
+            .order_by(CheckoutSession.created_at.desc())
+        )
+        if session and session.pending_input_field and not session.wallet_method:
+            self._handle_input_field_text(db, chat_id, session, text)
+            return
+
+        # -----------------------------------------------------------------------
+        # Priority 3: Active input correction
+        # The customer has an order in FULFILLMENT_REVIEW with awaiting_input_correction=True.
+        # Their free text is the corrected buyer input.
+        # -----------------------------------------------------------------------
+        correcting_order = db.scalar(
+            select(Order)
+            .where(
+                Order.user.has(telegram_user_id=uid),
+                Order.awaiting_input_correction.is_(True),
+                Order.status == OrderStatus.FULFILLMENT_REVIEW.value,
+            )
+            .order_by(Order.created_at.desc())
+            .limit(1)
+        )
+        if correcting_order is not None:
+            self._handle_correction_text(db, chat_id, correcting_order, text)
+            return
+
+        # -----------------------------------------------------------------------
+        # Priority 4: Active checkout session (wallet number entry)
+        # The customer has chosen a wallet and must now send their phone number.
+        # -----------------------------------------------------------------------
+        if session and session.wallet_method:
+            clean_digits = "".join(ch for ch in text.strip() if ch.isdigit())
+            if len(clean_digits) != 11 or not clean_digits.startswith("01"):
+                self.client.send_message(
+                    chat_id,
+                    "⚠️ Invalid wallet number.\n\nPlease send your 11-digit Egyptian mobile wallet number (e.g. 01012345678):",
+                    keyboard([[('◀️ Cancel & Back to Store', 'store')]])
+                )
+                return
+            service = OrderService(db, self.settings)
+            try:
+                service.set_checkout_payment_details(session.id, session.wallet_method)
+                order = service.create_order_from_checkout(session.id, clean_digits)
+                order, payment, message = service.create_payment_request(
+                    order.id, clean_digits, Sha7nawyPaymentProvider(self.settings)
+                )
+            except (CheckoutError, ProviderError) as exc:
+                self.client.send_message(
+                    chat_id,
+                    f"⚠️ {exc}",
+                    keyboard([[('🛍️ Store Menu', 'store')]])
+                )
+                return
+            wallet_name = {
+                "vf_cash": "Vodafone Cash",
+                "or_cash": "Orange Cash",
+                "et_cash": "Etisalat Cash",
+            }.get(payment.wallet_method, payment.wallet_method)
+            # team_invite products deliver asynchronously — show appropriate message.
+            meta = (order.product.product_metadata or {}) if order.product else {}
+            supplier_raw = meta.get("supplier_raw") or {}
+            is_team_invite = str(supplier_raw.get("reseller_product_type") or "").lower() == "team_invite"
+            delivery_note = (
+                "⏳ Your product is being prepared. We will notify you as soon as your invite is ready."
+                if is_team_invite
+                else "⚡ After you approve the wallet request on your phone, Subzone will verify the transaction and deliver your product immediately."
+            )
+            self.client.send_message(
+                chat_id,
+                f"💳 Payment Request Created\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
+                f"Order ID:    {order.internal_order_id}\n"
+                f"Quantity:    {order.quantity}\n"
+                f"Unit price:  {order.customer_price} {order.currency}\n"
+                f"Total:       {payment.amount} {payment.currency}\n"
+                f"Wallet:      {wallet_name}\n"
+                f"Phone:       {clean_digits}\n"
+                f"Reference:   {payment.gateway_reference or 'N/A'}\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n\n"
+                f"{message}\n\n"
+                f"{delivery_note}",
+                keyboard([
+                    [('📦 View Order Status', f'order:{order.id}')],
+                    [('❌ Cancel Payment', f'cancel_pay:{order.id}')],
+                    [('🛍️ Store Menu', 'store')]
+                ])
+            )
+            return
+
+        # -----------------------------------------------------------------------
         # Priority 5: Default fallback
         # -----------------------------------------------------------------------
         self._show_store(chat_id, db)
@@ -1710,11 +1709,11 @@ class TelegramBot:
     # Phase 4: team_invite input collection helpers
     # ---------------------------------------------------------------------------
 
-    def _abandon_active_input_session(self, db, telegram_user_id: int) -> None:
-        """Abandon any ACTIVE CheckoutSession with pending input collection.
+    def _abandon_active_checkout_session(self, db, telegram_user_id: int) -> None:
+        """Abandon any ACTIVE CheckoutSession for this user.
 
-        Called by /start, /store, /menu, /cancel commands so that mid-input
-        state is never left dangling. Safe to call when no session exists.
+        Called by navigation commands, cancel buttons, and callbacks so that
+        mid-checkout state is never left dangling. Safe to call when no session exists.
         Sensitive: clears collected_inputs to minimise retention.
         """
         sessions = list(db.scalars(
@@ -1727,8 +1726,13 @@ class TelegramBot:
             s.state = "ABANDONED"
             s.collected_inputs = {}
             s.pending_input_field = None
+            s.wallet_method = None
         if sessions:
             db.commit()
+
+    def _abandon_active_input_session(self, db, telegram_user_id: int) -> None:
+        """Backward compatibility alias for _abandon_active_checkout_session."""
+        self._abandon_active_checkout_session(db, telegram_user_id)
 
     def _get_input_collector(self, db, session: CheckoutSession) -> InputCollectorService | None:
         """Return an InputCollectorService for the session's product, or None on error."""
@@ -1942,6 +1946,9 @@ class TelegramBot:
             # Invalidate any lingering admin state upon receiving unrelated customer callbacks
             if not data.startswith("admin") and data not in ("admin_menu", "admin_pricing"):
                 self._admin_states.pop(user["id"], None)
+            # Navigation and admin callbacks abandon any active checkout session
+            if data in ("store", "orders", "payments", "offers", "account", "support", "admin_menu") or data.startswith("admin"):
+                self._abandon_active_checkout_session(db, user["id"])
             if data == "store":
                 self._show_store(chat_id, db, message.get("message_id"))
             elif data.startswith("cat_refresh:"):

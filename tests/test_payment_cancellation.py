@@ -257,3 +257,98 @@ def test_new_order_starts_cleanly_after_cancellation(admin_bot_setup):
     msg = client.edited_messages[-1]
     assert "Quantity:   1" in msg["text"]
     assert "Total:      200.00 EGP" in msg["text"]
+
+
+def test_cancelling_payment_process_does_not_hijack_subsequent_text_messages(admin_bot_setup):
+    """When a customer cancels out of wallet number entry, subsequent text messages are not treated as wallet numbers."""
+    settings, client, bot, db = admin_bot_setup
+    order, session, payment = _create_order_for_test(db, user_id=3005, status=OrderStatus.PENDING_PAYMENT.value)
+
+    # Session is ACTIVE with wallet_method set
+    session.state = "ACTIVE"
+    session.wallet_method = "vf_cash"
+    db.commit()
+
+    # User clicks "Cancel & Back to Store" (data="store")
+    bot.handle_update({
+        "update_id": 30,
+        "callback_query": {
+            "id": "cb_cancel_back_store",
+            "from": {"id": 3005},
+            "message": {"message_id": 80, "chat": {"id": 3005}},
+            "data": "store",
+        },
+    })
+
+    # Verify session in DB was abandoned
+    db.refresh(session)
+    assert session.state == "ABANDONED"
+    assert session.wallet_method is None
+
+    # Customer now sends a free text message (e.g. asking a question or greeting)
+    client.sent_messages.clear()
+    bot.handle_update({
+        "update_id": 31,
+        "message": {
+            "message_id": 81,
+            "chat": {"id": 3005},
+            "from": {"id": 3005},
+            "text": "Hello Subzone!",
+        },
+    })
+
+    # The bot must NOT respond with "Invalid wallet number"
+    for msg in client.sent_messages:
+        assert "Invalid wallet number" not in msg["text"]
+
+
+def test_admin_broadcast_after_incomplete_checkout(admin_bot_setup):
+    """Admin who previously had an incomplete checkout can broadcast without wallet prompt collision."""
+    settings, client, bot, db = admin_bot_setup
+    admin_id = settings.admin_telegram_ids[0]
+
+    # Create an active session with wallet_method for the admin
+    order, session, payment = _create_order_for_test(db, user_id=admin_id, status=OrderStatus.PENDING_PAYMENT.value)
+    session.state = "ACTIVE"
+    session.wallet_method = "vf_cash"
+    db.commit()
+
+    # Admin opens /admin -> Broadcast Message
+    bot.handle_update({
+        "update_id": 40,
+        "message": {
+            "message_id": 90,
+            "chat": {"id": admin_id},
+            "from": {"id": admin_id},
+            "text": "/admin",
+        },
+    })
+    bot.handle_update({
+        "update_id": 41,
+        "callback_query": {
+            "id": "cb_adm_bcast",
+            "from": {"id": admin_id},
+            "message": {"message_id": 91, "chat": {"id": admin_id}},
+            "data": "admin:broadcast",
+        },
+    })
+
+    # Admin sends broadcast message text
+    client.sent_messages.clear()
+    bot.handle_update({
+        "update_id": 42,
+        "message": {
+            "message_id": 92,
+            "chat": {"id": admin_id},
+            "from": {"id": admin_id},
+            "text": "how are you today",
+        },
+    })
+
+    # Bot must show Broadcast Preview and NOT wallet error
+    assert len(client.sent_messages) == 1
+    last_msg = client.sent_messages[-1]
+    assert "Invalid wallet number" not in last_msg["text"]
+    assert "Broadcast Preview" in last_msg["text"]
+    assert "how are you today" in last_msg["text"]
+
