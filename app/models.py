@@ -406,6 +406,23 @@ class PricingSettings(Base):
     updated_by: Mapped[str] = mapped_column(String(255), nullable=False, default="system")
 
 
+class PromotionsSettings(Base):
+    """Singleton table (always id=1) storing admin-configured Promotions text.
+
+    When a row exists, PromotionsService.get_text() returns this custom text.
+    When no row exists (or reset), PromotionsService.get_text() falls back to
+    the canonical default text.
+    """
+
+    __tablename__ = "promotions_settings"
+    SINGLETON_ID: int = 1  # class constant, not a column
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(255), nullable=False, default="system")
+
+
 # ---------------------------------------------------------------------------
 # Support Relay Models
 # ---------------------------------------------------------------------------

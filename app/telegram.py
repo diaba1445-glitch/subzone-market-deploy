@@ -29,6 +29,7 @@ from .services.notifications import NotificationService
 from .services.orders import CheckoutError, OrderService
 
 from .services.pricing_settings_service import PricingSettingsService
+from .services.promotions_service import DEFAULT_PROMOTIONS_TEXT, PromotionsService
 from .state_machine import OrderStatus
 from .telegram_icons import get_product_custom_emoji_id
 
@@ -351,11 +352,12 @@ class TelegramBot:
         try:
             orders = OrderService(db, self.settings)
             orders.upsert_user(user["id"], user.get("username"), user.get("first_name"), user.get("last_name"), user.get("language_code"))
-            text = str(message.get("text") or "").strip()
+            raw_text = str(message.get("text") or "")
+            text = raw_text.strip()
             if text.startswith("/"):
                 self._handle_command(db, chat_id, user, text)
-            elif text:
-                self._handle_text(db, chat_id, user, text)
+            elif raw_text:
+                self._handle_text(db, chat_id, user, raw_text)
         except CheckoutError as exc:
             self.client.send_message(chat_id, f"⚠️ {exc}", keyboard([[('🛍️ Store', 'store')]]))
         except Exception as exc:
@@ -418,7 +420,7 @@ class TelegramBot:
         elif cmd in {"/payments", "/wallet"}:
             self._show_payments(chat_id)
         elif cmd in {"/offers", "/promotions"}:
-            self._show_offers(chat_id)
+            self._show_offers(chat_id, db=db)
         elif cmd in {"/account", "/profile"}:
             self._show_account(chat_id, db, user)
         elif cmd in {"/support", "/help"}:
@@ -1252,6 +1254,7 @@ class TelegramBot:
         buttons = [
             [('📊 Pricing Settings', 'admin_pricing')],
             [('📦 Catalog',           'admin:catmgr')],
+            [('🎁 Promotions',        'admin:promotions')],
             [('📢 Broadcast Message', 'admin:broadcast')],
             [('🛍️ Store',              'store')],
         ]
@@ -1366,6 +1369,30 @@ class TelegramBot:
             [('◀️ Admin Menu', 'admin_menu')],
         ]
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    def _render_admin_promotions(self, chat_id: int, db, message_id: int | None = None) -> None:
+        service = PromotionsService(db)
+        is_custom = service.is_customized()
+        status_label = "Customized" if is_custom else "Default"
+        current_text = service.get_text()
+
+        display_text = (
+            "🎁 Promotions Manager\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"Status: {status_label}\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Active Promotions Content:\n"
+            "────────────────────\n"
+            f"{current_text}\n"
+            "────────────────────"
+        )
+        buttons = [
+            [('✏️ Edit Text', 'admin:promotions:edit')],
+        ]
+        if is_custom:
+            buttons.append([('🔄 Reset to Default', 'admin:promotions:reset')])
+        buttons.append([('◀️ Admin Menu', 'admin_menu')])
+        self._send_or_edit(chat_id, message_id, display_text, keyboard(buttons))
 
     def _handle_text(self, db, chat_id: int, user: dict, text: str) -> None:
         uid = user["id"]
@@ -1593,6 +1620,47 @@ class TelegramBot:
                     preview_text,
                     keyboard([
                         [('✅ Confirm & Send', 'admin:broadcast:confirm'), ('❌ Cancel', 'admin_menu')]
+                    ])
+                )
+                return
+
+            if action == "awaiting_promotions_text":
+                promotions_text = text.strip()
+                if not promotions_text:
+                    self.client.send_message(
+                        chat_id,
+                        "⚠️ Promotions text cannot be empty.\n\nPlease send the new promotions message:",
+                        keyboard([[('◀️ Cancel', 'admin:promotions')]])
+                    )
+                    return
+                if len(promotions_text) > 3500:
+                    self.client.send_message(
+                        chat_id,
+                        f"⚠️ Promotions text is too long ({len(promotions_text)} characters, maximum 3500).\n\nPlease send a shorter promotions message:",
+                        keyboard([[('◀️ Cancel', 'admin:promotions')]])
+                    )
+                    return
+
+                self._admin_states[uid] = {
+                    "action": "confirm_promotions_text",
+                    "text": promotions_text,
+                    "created_at": time.time(),
+                }
+                preview_text = (
+                    "🎁 <b>Promotions Preview</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    "Please review your changes before applying:\n\n"
+                    "<b>Proposed Content:</b>\n"
+                    "────────────────────\n"
+                    f"{promotions_text}\n"
+                    "────────────────────\n\n"
+                    "⚠️ <i>Apply this new text to the customer Promotions section?</i>"
+                )
+                self.client.send_message(
+                    chat_id,
+                    preview_text,
+                    keyboard([
+                        [('✅ Confirm & Save', 'admin:promotions:confirm'), ('❌ Cancel', 'admin:promotions')]
                     ])
                 )
                 return
@@ -2007,7 +2075,7 @@ class TelegramBot:
             elif data == "payments":
                 self._show_payments(chat_id, message.get("message_id"))
             elif data == "offers":
-                self._show_offers(chat_id, message.get("message_id"))
+                self._show_offers(chat_id, message.get("message_id"), db=db)
             elif data == "account":
                 self._show_account(chat_id, db, user, message.get("message_id"))
             elif data == "support":
@@ -2066,6 +2134,58 @@ class TelegramBot:
                     "Please send the risk reserve buffer in EGP (e.g. 10 or 0):"
                 )
                 self._send_or_edit(chat_id, message.get("message_id"), text, keyboard([[('◀️ Cancel', 'admin_pricing')]]))
+            elif data == "admin:promotions" and self._is_admin(user["id"]):
+                self._admin_states.pop(user["id"], None)
+                self._render_admin_promotions(chat_id, db, message.get("message_id"))
+            elif data == "admin:promotions:edit" and self._is_admin(user["id"]):
+                self._admin_states[user["id"]] = {
+                    "action": "awaiting_promotions_text",
+                    "created_at": time.time(),
+                }
+                prompt_text = (
+                    "🎁 <b>Edit Promotions Text</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    "Please send the new promotions message to display to customers:\n\n"
+                    "💡 <i>Maximum 3500 characters.</i>"
+                )
+                self._send_or_edit(
+                    chat_id,
+                    message.get("message_id"),
+                    prompt_text,
+                    keyboard([[("◀️ Cancel", "admin:promotions")]])
+                )
+            elif data == "admin:promotions:confirm" and self._is_admin(user["id"]):
+                state = self._admin_states.pop(user["id"], None)
+                if state and state.get("action") == "confirm_promotions_text" and state.get("text"):
+                    try:
+                        PromotionsService(db).update_text(state["text"], admin_user_id=user["id"])
+                        self._send_or_edit(
+                            chat_id,
+                            message.get("message_id"),
+                            "✅ Promotions text updated successfully!\n\nCustomers viewing the Promotions section will now see the new text immediately.",
+                            keyboard([
+                                [('🎁 View Promotions', 'admin:promotions')],
+                                [('◀️ Admin Menu', 'admin_menu')],
+                            ])
+                        )
+                    except Exception as exc:
+                        self._send_or_edit(
+                            chat_id,
+                            message.get("message_id"),
+                            f"⚠️ Failed to update promotions text: {exc}",
+                            keyboard([[("◀️ Back to Promotions", "admin:promotions")]])
+                        )
+                else:
+                    self._send_or_edit(
+                        chat_id,
+                        message.get("message_id"),
+                        "⚠️ Promotion edit session expired or invalid. Please try again.",
+                        keyboard([[("◀️ Back to Promotions", "admin:promotions")]])
+                    )
+            elif data == "admin:promotions:reset" and self._is_admin(user["id"]):
+                self._admin_states.pop(user["id"], None)
+                PromotionsService(db).reset_text(admin_user_id=user["id"])
+                self._render_admin_promotions(chat_id, db, message.get("message_id"))
             elif data == "admin:broadcast" and self._is_admin(user["id"]):
                 self._admin_states[user["id"]] = {
                     "action": "awaiting_broadcast_text",
@@ -3121,16 +3241,16 @@ class TelegramBot:
         )
         self._send_or_edit(chat_id, message_id, text, keyboard([[('🛍️ Browse Store', 'store'), ('📦 My Orders', 'orders')]]))
 
-    def _show_offers(self, chat_id: int, message_id: int | None = None) -> None:
-        text = (
-            "🎁 Special Offers & Promotions\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "✨ Best Deals available today in SubZone:\n\n"
-            "• Magic Pattern Starter 1 Year\n"
-            "• Warp Build & Mobbin Team 1 Year\n"
-            "• CapCut Pro & Gemini Pro\n\n"
-            "Browse our catalog for competitive pricing and instant delivery!"
-        )
+    def _show_offers(self, chat_id: int, message_id: int | None = None, db: Any = None) -> None:
+        should_close = False
+        if db is None:
+            db = self.db_factory()
+            should_close = (self.db_factory is SessionLocal)
+        try:
+            text = PromotionsService(db).get_text()
+        finally:
+            if should_close:
+                db.close()
         self._send_or_edit(chat_id, message_id, text, keyboard([[('🛍️ View Catalog', 'store'), ('🏠 Main Menu', 'store')]]))
 
     def _show_account(self, chat_id: int, db, user: dict, message_id: int | None = None) -> None:
