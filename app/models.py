@@ -91,6 +91,10 @@ class Product(Base):
     )
     supplier_product_id: Mapped[str] = mapped_column(String(255), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # custom_name: optional admin-defined presentation override.
+    # NULL or whitespace-only → product uses canonical supplier `name`.
+    # Non-NULL string         → product uses `custom_name` for customer presentation.
+    custom_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     description: Mapped[str | None] = mapped_column(Text)
     category_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id", ondelete="SET NULL"))
     supplier_cost: Mapped[Decimal] = mapped_column(money, nullable=False)
@@ -123,6 +127,16 @@ class Product(Base):
 
     provider: Mapped["Provider"] = relationship(back_populates="products")
     category: Mapped[Category | None] = relationship(back_populates="products")
+
+    @property
+    def display_name(self) -> str:
+        """Effective customer-facing presentation name.
+
+        Returns `custom_name` if non-empty and non-whitespace, otherwise the canonical supplier `name`.
+        """
+        if self.custom_name and self.custom_name.strip():
+            return self.custom_name
+        return self.name
 
 
 class PricingRule(Base):

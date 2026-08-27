@@ -32,6 +32,8 @@ class ProductResponse(BaseModel):
     id: int
     supplier_product_id: str
     name: str
+    custom_name: str | None = None
+    display_name: str | None = None
     description: str | None
     category_id: int | None
     customer_price: Decimal

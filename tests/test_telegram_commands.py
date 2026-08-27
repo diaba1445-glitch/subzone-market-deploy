@@ -183,13 +183,7 @@ def test_configure_bot_commands_safe_failure_handling():
 
 def test_admin_authorization_remains_enforced_for_non_admins():
     """Even if an unauthorized user manually sends an admin command, the application blocks it."""
-    settings = Settings(
-        telegram_bot_token="test:token",
-        admin_telegram_ids=[999001],
-    )
-    from tests.test_telegram_ui import MockTelegramClient
-    client = MockTelegramClient()
-    bot = TelegramBot(settings, client)
+    bot, client = _make_bot_and_client("999001")
 
     # Unauthorized user (ID: 123456) tries to execute /pricing
     update = {
@@ -299,9 +293,17 @@ def test_parse_admin_ids_bracketed_comma_separated():
 def _make_bot_and_client(admin_ids_str: str):
     """Helper: create a TelegramBot with given admin IDs and a mock client."""
     from tests.test_telegram_ui import MockTelegramClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.db import Base
+
     settings = Settings(telegram_bot_token="test:token", admin_telegram_ids=admin_ids_str)
     client = MockTelegramClient()
-    bot = TelegramBot(settings, client)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    bot = TelegramBot(settings, client, db_factory=Session)
     return bot, client
 
 

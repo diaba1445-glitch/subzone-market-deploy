@@ -763,6 +763,90 @@ class CatalogService:
         return product, True
 
     # ------------------------------------------------------------------
+    # Product Rename / Custom Name Overrides
+    # ------------------------------------------------------------------
+
+    def rename_product(
+        self,
+        product_id: int,
+        new_name: str,
+        admin_telegram_id: int | None = None,
+    ) -> Product:
+        """Set an admin custom presentation name for a product.
+
+        Validation rules:
+        - Must be a non-empty string.
+        - Whitespace-only input is rejected with ValueError.
+        - Leading/trailing whitespace is stripped; internal whitespace and unicode/emoji are preserved.
+        - Maximum length is 255 characters.
+        - Never modifies canonical supplier `product.name`.
+        - Atomically writes AuditLog with event_type="PRODUCT_NAME_UPDATED".
+        """
+        if not isinstance(new_name, str):
+            raise ValueError("Product name must be a string")
+        clean_name = new_name.strip()
+        if not clean_name:
+            raise ValueError("Product name cannot be empty or whitespace-only")
+        if len(clean_name) > 255:
+            raise ValueError(f"Product name exceeds maximum length of 255 characters (got {len(clean_name)})")
+
+        product = self.db.get(Product, product_id)
+        if product is None:
+            raise ValueError(f"Product {product_id} not found")
+
+        old_custom_name = product.custom_name
+        product.custom_name = clean_name
+
+        audit = AuditLog(
+            actor_type="admin",
+            actor_id=str(admin_telegram_id) if admin_telegram_id is not None else "system",
+            event_type="PRODUCT_NAME_UPDATED",
+            details={
+                "product_id": product.id,
+                "default_name": product.name,
+                "old_custom_name": old_custom_name,
+                "new_custom_name": clean_name,
+            },
+        )
+        self.db.add(audit)
+        self.db.commit()
+        return product
+
+    def reset_product_name(
+        self,
+        product_id: int,
+        admin_telegram_id: int | None = None,
+    ) -> Product:
+        """Reset a product's custom presentation name back to canonical default (NULL).
+
+        Invariants:
+        - Sets `product.custom_name = None`.
+        - Does NOT copy `product.name` into `custom_name`.
+        - `product.display_name` immediately evaluates to canonical `product.name`.
+        - Atomically writes AuditLog with event_type="PRODUCT_NAME_RESET".
+        """
+        product = self.db.get(Product, product_id)
+        if product is None:
+            raise ValueError(f"Product {product_id} not found")
+
+        old_custom_name = product.custom_name
+        product.custom_name = None
+
+        audit = AuditLog(
+            actor_type="admin",
+            actor_id=str(admin_telegram_id) if admin_telegram_id is not None else "system",
+            event_type="PRODUCT_NAME_RESET",
+            details={
+                "product_id": product.id,
+                "default_name": product.name,
+                "old_custom_name": old_custom_name,
+            },
+        )
+        self.db.add(audit)
+        self.db.commit()
+        return product
+
+    # ------------------------------------------------------------------
     # Deprecated — use set_price_override() for new code
     # ------------------------------------------------------------------
 

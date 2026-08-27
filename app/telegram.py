@@ -876,6 +876,27 @@ class TelegramBot:
                     prompt_text,
                     reply_markup=keyboard([[("◀️ Cancel", "admin_menu")]])
                 )
+        elif cmd in {"/renameproduct", "/rename"} and self._is_admin(uid):
+            if len(parts) > 1 and parts[1].isdigit():
+                pid = int(parts[1])
+                product = db.get(Product, pid)
+                if product is None:
+                    self.client.send_message(
+                        chat_id,
+                        f"⚠️ Product with ID {pid} not found.",
+                        keyboard([[('◀️ Catalog', 'admin:catmgr'), ('◀️ Admin Menu', 'admin_menu')]])
+                    )
+                else:
+                    slug = product.provider.slug if product.provider else "insightx"
+                    self._handle_catmgr_rename_prompt(chat_id, db, pid, slug, 1, uid)
+            else:
+                self.client.send_message(
+                    chat_id,
+                    "✏️ <b>Rename Product</b>\n\n"
+                    "Usage: <code>/renameproduct &lt;product_id&gt;</code>\n\n"
+                    "Or open 📦 <b>Catalog</b> from the Admin Menu to select a product to rename.",
+                    keyboard([[('📦 Catalog', 'admin:catmgr'), ('◀️ Admin Menu', 'admin_menu')]])
+                )
         else:
             self._show_store(chat_id, db)
 
@@ -1071,10 +1092,16 @@ class TelegramBot:
         if ptype == "team_invite":
             type_display = "team_invite 🔒 (requires buyer inputs)"
 
+        is_customized = bool(product.custom_name and product.custom_name.strip())
+        if is_customized:
+            name_section = f"Name:       {product.display_name} ✏️ (Customized)\nOriginal:   {product.name}"
+        else:
+            name_section = f"Name:       {product.name}"
+
         text = (
             f"📦 Product Detail\n"
             f"━━━━━━━━━━━━━━━━\n"
-            f"Name:       {product.name}\n"
+            f"{name_section}\n"
             f"Provider:   {prov.name}\n"
             f"Type:       {type_display}\n"
             f"Price:      {price} {product.currency}\n"
@@ -1084,6 +1111,11 @@ class TelegramBot:
         )
 
         action_rows: list[list[Any]] = []
+        name_btn_row = [('✏️ Rename Product', f'admin:catmgr_rename:{product.id}:{slug}:{page}')]
+        if is_customized:
+            name_btn_row.append(('🔄 Reset Name', f'admin:catmgr_resetname:{product.id}:{slug}:{page}'))
+        action_rows.append(name_btn_row)
+
         if not product.store_visible:
             action_rows.append([('👁 Publish to Store', f'admin:catmgr_pub:{product.id}:{slug}:{page}')])
         else:
@@ -1091,6 +1123,114 @@ class TelegramBot:
         action_rows.append([('◀️ Back', f'admin:catmgr:{slug}:{page}'), ('◀️ Admin Menu', 'admin_menu')])
 
         self._send_or_edit(chat_id, message_id, text, keyboard(action_rows))
+
+    def _handle_catmgr_rename_prompt(
+        self,
+        chat_id: int,
+        db,
+        product_id: int,
+        slug: str,
+        page: int,
+        admin_user_id: int,
+        message_id: int | None = None,
+    ) -> None:
+        """Prompt admin to enter a new presentation name for a product."""
+        product, prov = self._catmgr_resolve(db, product_id, slug)
+        if product is None:
+            self._send_or_edit(
+                chat_id, message_id,
+                "⚠️ Product not found or provider mismatch.\n\nThe catalog may have changed.",
+                keyboard([[('◀️ Back', f'admin:catmgr:{slug}:{page}'), ('◀️ Catalog', 'admin:catmgr')]])
+            )
+            return
+
+        self._admin_states[admin_user_id] = {
+            "action": "awaiting_product_name_input",
+            "product_id": product.id,
+            "slug": slug,
+            "page": page,
+            "created_at": time.time(),
+        }
+
+        cancel_cb = f"admin:catmgr_prod:{product.id}:{slug}:{page}" if slug else "admin:catmgr"
+        prompt_text = (
+            f"✏️ <b>Rename Product</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"Current Name:  <b>{product.display_name}</b>\n"
+            f"Original Name: {product.name}\n\n"
+            f"Please send the new presentation name for this product:\n\n"
+            f"💡 <i>Maximum 255 characters.</i>"
+        )
+        self._send_or_edit(chat_id, message_id, prompt_text, keyboard([[('◀️ Cancel', cancel_cb)]]))
+
+    def _handle_catmgr_reset_name(
+        self,
+        chat_id: int,
+        db,
+        product_id: int,
+        slug: str,
+        page: int,
+        admin_user_id: int,
+        message_id: int | None = None,
+    ) -> None:
+        """Reset a product's custom presentation name back to canonical default."""
+        catalog = CatalogService(db, settings=self.settings)
+        try:
+            catalog.reset_product_name(product_id, admin_telegram_id=admin_user_id)
+        except Exception as exc:
+            logger.error("reset_product_name_failed product_id=%s exc=%s", product_id, exc, exc_info=True)
+
+        self._admin_states.pop(admin_user_id, None)
+        self._render_catmgr_product_detail(chat_id, db, product_id, slug, page, message_id)
+
+    def _handle_catmgr_rename_confirm_click(
+        self,
+        chat_id: int,
+        db,
+        admin_user_id: int,
+        message_id: int | None = None,
+    ) -> None:
+        """Execute the product rename after explicit admin confirmation."""
+        state = self._admin_states.pop(admin_user_id, None)
+        if not state or state.get("action") != "confirm_product_rename" or not state.get("product_id") or not state.get("proposed_name"):
+            self._send_or_edit(
+                chat_id, message_id,
+                "⚠️ Product rename session expired or invalid. Please try again.",
+                keyboard([[('◀️ Catalog', 'admin:catmgr'), ('◀️ Admin Menu', 'admin_menu')]])
+            )
+            return
+
+        pid = state["product_id"]
+        proposed_name = state["proposed_name"]
+        slug = state.get("slug", "")
+        page = state.get("page", 1)
+
+        catalog = CatalogService(db, settings=self.settings)
+        try:
+            product = catalog.rename_product(pid, proposed_name, admin_telegram_id=admin_user_id)
+            if not slug and product.provider:
+                slug = product.provider.slug
+            success_text = (
+                f"✅ <b>Product Renamed Successfully!</b>\n\n"
+                f"New Name: <b>{product.display_name}</b>\n"
+                f"Original: {product.name}\n\n"
+                f"The new name is now active across the customer Store."
+            )
+            back_cb = f"admin:catmgr_prod:{product.id}:{slug}:{page}" if slug else "admin:catmgr"
+            self._send_or_edit(
+                chat_id, message_id, success_text,
+                keyboard([
+                    [('📦 View in Catalog', back_cb)],
+                    [('◀️ Admin Menu', 'admin_menu')],
+                ])
+            )
+        except Exception as exc:
+            logger.error("rename_product_failed product_id=%s exc=%s", pid, exc, exc_info=True)
+            self._send_or_edit(
+                chat_id, message_id,
+                f"⚠️ Failed to rename product: {exc}",
+                keyboard([[('◀️ Catalog', 'admin:catmgr')]])
+            )
 
     def _handle_catmgr_publish(
         self,
@@ -1567,6 +1707,61 @@ class TelegramBot:
                 )
                 return
 
+            if action == "awaiting_product_name_input":
+                new_name_raw = text.strip()
+                pid = state.get("product_id")
+                slug = state.get("slug", "")
+                page = state.get("page", 1)
+                cancel_cb = f"admin:catmgr_prod:{pid}:{slug}:{page}" if slug else "admin:catmgr"
+
+                if not new_name_raw:
+                    self.client.send_message(
+                        chat_id,
+                        "⚠️ Product name cannot be empty or whitespace-only.\n\nPlease send the new product name:",
+                        keyboard([[('◀️ Cancel', cancel_cb)]])
+                    )
+                    return
+
+                if len(new_name_raw) > 255:
+                    self.client.send_message(
+                        chat_id,
+                        f"⚠️ Product name is too long ({len(new_name_raw)} characters, maximum 255).\n\nPlease send a shorter product name:",
+                        keyboard([[('◀️ Cancel', cancel_cb)]])
+                    )
+                    return
+
+                product = db.get(Product, pid)
+                if product is None:
+                    self._admin_states.pop(uid, None)
+                    self.client.send_message(
+                        chat_id,
+                        "⚠️ Product not found. The catalog may have changed.",
+                        keyboard([[('◀️ Catalog', 'admin:catmgr')]])
+                    )
+                    return
+
+                state["action"] = "confirm_product_rename"
+                state["proposed_name"] = new_name_raw
+                state["created_at"] = time.time()
+
+                preview_text = (
+                    "⚠️ <b>Confirm Product Rename</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    f"Product ID:    {product.id}\n"
+                    f"Current Name:  <b>{product.display_name}</b>\n"
+                    f"Original Name: {product.name}\n"
+                    f"New Name:      <b>{new_name_raw}</b>\n\n"
+                    "<i>Are you sure you want to rename this product?</i>"
+                )
+                self.client.send_message(
+                    chat_id,
+                    preview_text,
+                    keyboard([
+                        [('✅ Confirm', 'admin:catmgr_nameconf'), ('❌ Cancel', cancel_cb)]
+                    ])
+                )
+                return
+
             if state.get("action") == "awaiting_price_input":
                 slug = state.get("slug")
                 cancel_cb = f"admin:catmgr_price_cancel:{slug}" if slug else "admin:price_cancel"
@@ -1797,13 +1992,13 @@ class TelegramBot:
             session.pending_input_field = next_field.name
             db.commit()
             product = db.get(Product, session.product_id)
-            self._send_field_prompt(chat_id, session, next_field, product.name if product else "your product")
+            self._send_field_prompt(chat_id, session, next_field, product.display_name if product else "your product")
         else:
             # All fields collected — show confirmation screen
             session.pending_input_field = None
             db.commit()
             product = db.get(Product, session.product_id)
-            product_name = product.name if product else "your product"
+            product_name = product.display_name if product else "your product"
             confirm_text = InputCollectorService.confirmation_text(current, product_name)
             self.client.send_message(
                 chat_id,
@@ -2001,7 +2196,7 @@ class TelegramBot:
                     first_field = required_fields[0]
                     session.pending_input_field = first_field.name
                     db.commit()
-                    self._send_field_prompt(chat_id, session, first_field, product.name if product else "your product")
+                    self._send_field_prompt(chat_id, session, first_field, product.display_name if product else "your product")
                 else:
                     # CDK or no required inputs: proceed to wallet selection immediately.
                     self._choose_wallet(chat_id, session.id, message.get("message_id"))
@@ -2331,6 +2526,36 @@ class TelegramBot:
                         self._render_catmgr_product_detail(chat_id, db, pid, slug, page, message.get("message_id"))
                 else:
                     self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_rename:") and self._is_admin(user["id"]):
+                parts = data.split(":")
+                # format: admin:catmgr_rename:<id>:<slug>:<page>
+                if len(parts) == 5:
+                    try:
+                        pid  = int(parts[2])
+                        slug = parts[3]
+                        page = max(1, int(parts[4]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._handle_catmgr_rename_prompt(chat_id, db, pid, slug, page, user["id"], message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_resetname:") and self._is_admin(user["id"]):
+                parts = data.split(":")
+                # format: admin:catmgr_resetname:<id>:<slug>:<page>
+                if len(parts) == 5:
+                    try:
+                        pid  = int(parts[2])
+                        slug = parts[3]
+                        page = max(1, int(parts[4]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._handle_catmgr_reset_name(chat_id, db, pid, slug, page, user["id"], message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data == "admin:catmgr_nameconf" and self._is_admin(user["id"]):
+                self._handle_catmgr_rename_confirm_click(chat_id, db, user["id"], message.get("message_id"))
             # ── Phase 5C: Provider Catalog Menu & product-management actions ────
             elif data.startswith("admin:catmgr_menu:") and self._is_admin(user["id"]):
                 # format: admin:catmgr_menu:<slug>
@@ -2952,14 +3177,14 @@ class TelegramBot:
         rows = []
         for product in page_products:
             price = resolve_final_price(product)
-            emoji_id = get_product_custom_emoji_id(product.name)
+            emoji_id = get_product_custom_emoji_id(product.display_name) or get_product_custom_emoji_id(product.name)
             cap = capacities.get(product.id)
             avail_qty = cap.available_quantity if cap else 0
 
             if avail_qty > 0 and product.store_visible and product.is_active and product.availability:
-                button_text = f"🟢 ({avail_qty}) {product.name} — {price} {product.currency}"
+                button_text = f"🟢 ({avail_qty}) {product.display_name} — {price} {product.currency}"
             else:
-                button_text = f"❌ {product.name} — {price} {product.currency}"
+                button_text = f"❌ {product.display_name} — {price} {product.currency}"
 
             logger.info(
                 "CATEGORY_PRODUCT_BUTTON",
@@ -2967,6 +3192,7 @@ class TelegramBot:
                     "fields": {
                         "product_id": product.id,
                         "name": product.name,
+                        "display_name": product.display_name,
                         "supplier_product_id": product.supplier_product_id,
                         "cost_usdt": str(cap.supplier_cost_usdt) if cap else None,
                         "stock": cap.supplier_stock if cap else None,
@@ -3020,7 +3246,7 @@ class TelegramBot:
                 f"━━━━━━━━━━━━━━━━━━━━\n"
                 f"❌ Product Unavailable\n"
                 f"━━━━━━━━━━━━━━━━━━━━\n\n"
-                f"Product: {product.name}\n"
+                f"Product: {product.display_name}\n"
                 f"Status:  🔴 OUT OF STOCK\n\n"
                 f"This product is currently out of stock or unavailable for instant delivery.\n\n"
                 f"Possible reasons:\n"
@@ -3049,7 +3275,7 @@ class TelegramBot:
         
         text = (
             f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"✨ {product.name}\n"
+            f"✨ {product.display_name}\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"💰 Unit price: {final_price} {product.currency}{duration}{delivery}\n"
             f"🟢 Available:  {avail_qty} in stock\n\n"
@@ -3115,7 +3341,7 @@ class TelegramBot:
         text = (
             f"📦 Order {order.internal_order_id}\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"Product:    {product.name if product else 'Digital product'}\n"
+            f"Product:    {product.display_name if product else 'Digital product'}\n"
             f"Quantity:   {order.quantity}\n"
             f"Unit price: {order.customer_price} {order.currency}\n"
             f"Total:      {order.customer_amount} {order.currency}\n"
