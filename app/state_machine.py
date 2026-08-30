@@ -43,3 +43,28 @@ def validate_transition(current: str, target: OrderStatus) -> None:
     if target not in ALLOWED_TRANSITIONS[current_state]:
         raise InvalidTransition(f"Cannot transition {current_state} -> {target}")
 
+
+class GiveawayStatus(StrEnum):
+    DRAFT = "DRAFT"
+    SCHEDULED = "SCHEDULED"
+    ACTIVE = "ACTIVE"
+    PAUSED = "PAUSED"
+    ENDED = "ENDED"
+    CANCELLED = "CANCELLED"
+
+
+GIVEAWAY_ALLOWED_TRANSITIONS: dict[GiveawayStatus, set[GiveawayStatus]] = {
+    GiveawayStatus.DRAFT: {GiveawayStatus.SCHEDULED, GiveawayStatus.ACTIVE, GiveawayStatus.CANCELLED},
+    GiveawayStatus.SCHEDULED: {GiveawayStatus.ACTIVE, GiveawayStatus.CANCELLED},
+    GiveawayStatus.ACTIVE: {GiveawayStatus.PAUSED, GiveawayStatus.ENDED, GiveawayStatus.CANCELLED},
+    GiveawayStatus.PAUSED: {GiveawayStatus.ACTIVE, GiveawayStatus.CANCELLED},
+    GiveawayStatus.ENDED: set(),
+    GiveawayStatus.CANCELLED: set(),
+}
+
+
+def validate_giveaway_transition(current: str, target: GiveawayStatus) -> None:
+    current_state = GiveawayStatus(current)
+    if target not in GIVEAWAY_ALLOWED_TRANSITIONS[current_state]:
+        raise InvalidTransition(f"Cannot transition giveaway {current_state} -> {target}")
+

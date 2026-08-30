@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..logging_config import log_event
-from ..models import AuditLog, CheckoutSession, Order, Payment, Product, User
+from ..models import AuditLog, CheckoutSession, GiveawayWinner, Order, Payment, Product, User
 from ..pricing import (
     GATEWAY_FEE_ESTIMATED,
     GATEWAY_FEE_UNKNOWN,
@@ -392,3 +392,116 @@ class OrderService:
         validate_transition(old, target)
         order.status = target.value
         self.db.add(AuditLog(order_id=order.id, actor_type="system", actor_id=actor_id, event_type=event_type, from_state=old, to_state=target.value))
+
+    def create_giveaway_order(self, winner_id: int) -> Order:
+        """Create a zero-cost Order and completed Payment for an authorized GiveawayWinner grant.
+
+        Idempotent: If the winner already has an order_id, returns that existing order.
+        Concurrency-safe: Acquires a row lock on GiveawayWinner.
+        """
+        with self._lock_for(f"giveaway_winner:{winner_id}"):
+            winner = self.db.scalar(
+                select(GiveawayWinner).where(GiveawayWinner.id == winner_id).with_for_update()
+            )
+            if winner is None:
+                raise ValueError(f"GiveawayWinner {winner_id} not found")
+            if winner.order_id is not None:
+                existing = self.db.get(Order, winner.order_id)
+                if existing is not None:
+                    return existing
+
+            product = self.db.get(Product, winner.product_id)
+            if product is None:
+                raise ValueError(f"Product {winner.product_id} not found")
+            user = self.db.get(User, winner.user_id)
+            if user is None:
+                raise ValueError(f"User {winner.user_id} not found")
+
+            now = datetime.now(UTC)
+            supplier_cost = money(product.supplier_cost * 1)
+
+            # Snapshot exchange rate and USDT cost
+            meta = product.product_metadata or {}
+            supplier_cost_usdt: Decimal | None = None
+            exchange_rate_snapshot: Decimal | None = None
+
+            if meta.get("supplier_source_cost_usdt"):
+                try:
+                    supplier_cost_usdt = money(Decimal(str(meta["supplier_source_cost_usdt"])))
+                except (ValueError, TypeError):
+                    pass
+            elif meta.get("supplier_source_cost"):
+                try:
+                    supplier_cost_usdt = money(Decimal(str(meta["supplier_source_cost"])))
+                except (ValueError, TypeError):
+                    pass
+
+            if product.provider and product.provider.slug == "reseller" and self.settings and self.settings.reseller_api_unit_price_egp_rate > 0:
+                exchange_rate_snapshot = money(self.settings.reseller_api_unit_price_egp_rate)
+            elif self.settings and self.settings.insightx_usdt_to_customer_rate > 0:
+                exchange_rate_snapshot = money(self.settings.insightx_usdt_to_customer_rate)
+            elif meta.get("exchange_rate_at_sync"):
+                try:
+                    exchange_rate_snapshot = money(Decimal(str(meta["exchange_rate_at_sync"])))
+                except (ValueError, TypeError):
+                    pass
+
+            if supplier_cost_usdt is None and exchange_rate_snapshot is not None and exchange_rate_snapshot > Decimal("0") and product.supplier_cost > Decimal("0"):
+                supplier_cost_usdt = money(product.supplier_cost / exchange_rate_snapshot)
+
+            order = Order(
+                internal_order_id=f"SUBZ-GW-{winner.giveaway_id}-{winner.ticket_id}-{uuid.uuid4().hex[:6].upper()}",
+                user_id=user.id,
+                product_id=product.id,
+                checkout_session_id=None,
+                quantity=1,
+                status=OrderStatus.FULFILLMENT_PENDING.value,
+                customer_price=Decimal("0.00"),
+                customer_amount=Decimal("0.00"),
+                supplier_cost=supplier_cost,
+                payment_fee=Decimal("0.00"),
+                risk_reserve=Decimal("0.00"),
+                gross_profit=money(-supplier_cost),
+                net_profit=money(-supplier_cost),
+                currency=product.currency,
+                supplier_cost_usdt=supplier_cost_usdt,
+                exchange_rate_snapshot=exchange_rate_snapshot,
+                supplier_cost_egp=supplier_cost,
+                gateway_fee_egp=Decimal("0.00"),
+                risk_reserve_egp=Decimal("0.00"),
+                customer_price_egp=Decimal("0.00"),
+                profit_egp=money(-supplier_cost),
+                collected_inputs={},
+                payment_confirmed_at=now,
+            )
+            self.db.add(order)
+            self.db.flush()
+
+            payment = Payment(
+                order_id=order.id,
+                idempotency_key=order.internal_order_id,
+                amount=Decimal("0.00"),
+                currency=product.currency,
+                wallet_method="giveaway",
+                wallet_number_last4="FREE",
+                status="COMPLETED",
+            )
+            self.db.add(payment)
+            winner.order_id = order.id
+            winner.fulfillment_status = "PENDING"
+            winner.updated_at = now
+
+            self.db.add(
+                AuditLog(
+                    order_id=order.id,
+                    actor_type="giveaway",
+                    actor_id=str(user.telegram_user_id),
+                    event_type="GIVEAWAY_ORDER_CREATED",
+                    from_state=None,
+                    to_state=order.status,
+                    details={"giveaway_id": winner.giveaway_id, "ticket_id": winner.ticket_id},
+                )
+            )
+            self.db.commit()
+            log_event(__import__("logging").getLogger(__name__), "GIVEAWAY_ORDER_CREATED", order_id=order.internal_order_id, telegram_user_id=user.telegram_user_id)
+            return order

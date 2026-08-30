@@ -1,0 +1,992 @@
+"""app/services/giveaway_service.py
+
+Core Giveaway domain service engine.
+
+Architecture:
+  - Cryptographically secure ticket generation at creation time (secrets module).
+  - Atomic database-level ticket claim using conditional UPDATE statement.
+  - Strict database-backed participant acquisition & locking (SAVEPOINT + FOR UPDATE).
+  - Unbypassable 1-hour cooldown per user per giveaway on non-winning attempts.
+  - Winner uniqueness: a user can win each giveaway campaign at most once.
+  - Immutable ticket parameters once a giveaway is activated.
+  - Zero external I/O or Telegram/supplier calls inside database transactions.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+import logging
+import math
+import secrets
+from typing import Any
+
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
+
+from ..config import Settings
+from ..models import (
+    AuditLog,
+    Giveaway,
+    GiveawayAttempt,
+    GiveawayParticipant,
+    GiveawayTicket,
+    GiveawayWinner,
+    Product,
+    Provider,
+    User,
+)
+from ..providers.registry import get_supplier_provider
+from ..state_machine import GiveawayStatus, validate_giveaway_transition
+
+# MVP Limits
+MIN_TICKETS = 5
+MAX_TICKETS = 50
+MIN_WINNERS = 1
+MAX_WINNERS = 20
+COOLDOWN_SECONDS = 3600
+
+
+class AttemptResultType(StrEnum):
+    WIN = "WIN"
+    LOSS = "LOSS"
+    ALREADY_CLAIMED = "ALREADY_CLAIMED"
+    COOLDOWN_ACTIVE = "COOLDOWN_ACTIVE"
+    ALREADY_WON = "ALREADY_WON"
+    EXPIRED_OR_ENDED = "EXPIRED_OR_ENDED"
+    INVALID_TICKET = "INVALID_TICKET"
+    NOT_FOUND = "NOT_FOUND"
+
+
+@dataclass(frozen=True)
+class AttemptResult:
+    type: AttemptResultType
+    giveaway_id: int
+    user_id: int
+    ticket_number: int | None = None
+    ticket_id: int | None = None
+    winner_id: int | None = None
+    remaining_cooldown_seconds: int = 0
+    message: str = ""
+
+
+@dataclass(frozen=True)
+class GiveawayStatistics:
+    giveaway_id: int
+    name: str
+    status: str
+    total_tickets: int
+    winner_count: int
+    claimed_winners: int
+    remaining_prizes: int
+    total_attempts: int
+    unique_participants: int
+    losses: int
+    wins: int
+    already_claimed: int
+    win_probability_percent: float
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _ensure_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+class GiveawayService:
+    """Core domain engine for SubZone Giveaway campaigns."""
+
+    def __init__(self, db: Session, settings: Settings | None = None) -> None:
+        self.db = db
+        self.settings = settings
+
+    # -----------------------------------------------------------------------
+    # Product Fulfillability Gate
+    # -----------------------------------------------------------------------
+    def assert_product_fulfillable(self, product_id: int) -> Product:
+        """Verify that the prize product exists, is active, in-stock, and fulfillable."""
+        product = self.db.get(Product, product_id)
+        if product is None:
+            raise ValueError(f"Product with ID {product_id} does not exist.")
+        if not product.is_active:
+            raise ValueError(f"Product '{product.name}' is deactivated.")
+        if not product.availability:
+            raise ValueError(f"Product '{product.name}' is currently out of stock.")
+        if not product.supplier_product_id:
+            raise ValueError(f"Product '{product.name}' has no supplier product code.")
+        if not product.provider or not product.provider.is_active:
+            raise ValueError(f"Product '{product.name}' is linked to an inactive provider.")
+
+        # If settings provided, check provider configuration
+        if self.settings is not None:
+            try:
+                get_supplier_provider(product.provider, self.settings)
+            except (ValueError, RuntimeError) as exc:
+                raise ValueError(f"Product '{product.name}' provider is not properly configured: {exc}") from exc
+
+        return product
+
+    # -----------------------------------------------------------------------
+    # Campaign Creation & Ticket Generation
+    # -----------------------------------------------------------------------
+    def create_giveaway(
+        self,
+        name: str,
+        product_id: int,
+        ticket_count: int,
+        winner_count: int,
+        description: str | None = None,
+        starts_at: datetime | None = None,
+        ends_at: datetime | None = None,
+        created_by: int | None = None,
+    ) -> Giveaway:
+        """Create a new Giveaway campaign and atomically pre-generate all tickets."""
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("Giveaway name cannot be empty.")
+
+        # Validate counts
+        if ticket_count < MIN_TICKETS or ticket_count > MAX_TICKETS:
+            raise ValueError(f"Ticket count must be between {MIN_TICKETS} and {MAX_TICKETS}. Got {ticket_count}.")
+        if winner_count < MIN_WINNERS or winner_count > min(ticket_count, MAX_WINNERS):
+            raise ValueError(
+                f"Winner count must be between {MIN_WINNERS} and {min(ticket_count, MAX_WINNERS)}. Got {winner_count}."
+            )
+
+        # Validate dates
+        if starts_at is not None and ends_at is not None and ends_at <= starts_at:
+            raise ValueError("Giveaway end time must be strictly after start time.")
+
+        # Verify product fulfillability
+        self.assert_product_fulfillable(product_id)
+
+        # Cryptographically select winning ticket numbers (secrets module)
+        winning_numbers = set(
+            secrets.SystemRandom().sample(range(1, ticket_count + 1), winner_count)
+        )
+
+        now = utc_now()
+        giveaway = Giveaway(
+            name=clean_name,
+            product_id=product_id,
+            description=description.strip() if description else None,
+            winner_count=winner_count,
+            ticket_count=ticket_count,
+            status=GiveawayStatus.DRAFT.value,
+            starts_at=starts_at,
+            ends_at=ends_at,
+            created_by=created_by,
+            created_at=now,
+            updated_at=now,
+        )
+        self.db.add(giveaway)
+        self.db.flush()
+
+        # Pre-generate persistent tickets
+        tickets = [
+            GiveawayTicket(
+                giveaway_id=giveaway.id,
+                number=num,
+                is_winner=(num in winning_numbers),
+                claimed_by_user_id=None,
+                claimed_at=None,
+                created_at=now,
+            )
+            for num in range(1, ticket_count + 1)
+        ]
+        self.db.add_all(tickets)
+
+        # Audit log entry
+        self.db.add(
+            AuditLog(
+                order_id=None,
+                actor_type="admin",
+                actor_id=str(created_by) if created_by else "system",
+                event_type="GIVEAWAY_CREATED",
+                from_state=None,
+                to_state=GiveawayStatus.DRAFT.value,
+                details={
+                    "giveaway_id": giveaway.id,
+                    "name": clean_name,
+                    "product_id": product_id,
+                    "ticket_count": ticket_count,
+                    "winner_count": winner_count,
+                },
+            )
+        )
+        self.db.commit()
+        return giveaway
+
+    # -----------------------------------------------------------------------
+    # Lifecycle Management
+    # -----------------------------------------------------------------------
+    def activate_giveaway(self, giveaway_id: int, admin_user_id: int | None = None) -> Giveaway:
+        """Transition giveaway from DRAFT or PAUSED/SCHEDULED to ACTIVE."""
+        gw = self.db.get(Giveaway, giveaway_id)
+        if gw is None:
+            raise ValueError(f"Giveaway {giveaway_id} not found.")
+
+        target = GiveawayStatus.ACTIVE
+        now = utc_now()
+        if gw.starts_at and gw.starts_at > now and gw.status == GiveawayStatus.DRAFT.value:
+            target = GiveawayStatus.SCHEDULED
+
+        validate_giveaway_transition(gw.status, target)
+        from_state = gw.status
+        gw.status = target.value
+        gw.updated_at = now
+
+        self.db.add(
+            AuditLog(
+                order_id=None,
+                actor_type="admin",
+                actor_id=str(admin_user_id) if admin_user_id else "system",
+                event_type="GIVEAWAY_STATUS_CHANGED",
+                from_state=from_state,
+                to_state=target.value,
+                details={"giveaway_id": gw.id, "action": "activate"},
+            )
+        )
+        self.db.commit()
+        return gw
+
+    def schedule_giveaway(
+        self, giveaway_id: int, starts_at: datetime, admin_user_id: int | None = None
+    ) -> Giveaway:
+        """Schedule a DRAFT giveaway to activate at starts_at."""
+        gw = self.db.get(Giveaway, giveaway_id)
+        if gw is None:
+            raise ValueError(f"Giveaway {giveaway_id} not found.")
+
+        now = utc_now()
+        if starts_at <= now:
+            raise ValueError("starts_at must be in the future.")
+        if gw.ends_at and gw.ends_at <= starts_at:
+            raise ValueError("ends_at must be strictly after starts_at.")
+
+        validate_giveaway_transition(gw.status, GiveawayStatus.SCHEDULED)
+        from_state = gw.status
+        gw.starts_at = starts_at
+        gw.status = GiveawayStatus.SCHEDULED.value
+        gw.updated_at = now
+
+        self.db.add(
+            AuditLog(
+                order_id=None,
+                actor_type="admin",
+                actor_id=str(admin_user_id) if admin_user_id else "system",
+                event_type="GIVEAWAY_STATUS_CHANGED",
+                from_state=from_state,
+                to_state=GiveawayStatus.SCHEDULED.value,
+                details={"giveaway_id": gw.id, "starts_at": starts_at.isoformat()},
+            )
+        )
+        self.db.commit()
+        return gw
+
+    def pause_giveaway(self, giveaway_id: int, admin_user_id: int | None = None) -> Giveaway:
+        """Pause an ACTIVE giveaway."""
+        gw = self.db.get(Giveaway, giveaway_id)
+        if gw is None:
+            raise ValueError(f"Giveaway {giveaway_id} not found.")
+
+        validate_giveaway_transition(gw.status, GiveawayStatus.PAUSED)
+        from_state = gw.status
+        gw.status = GiveawayStatus.PAUSED.value
+        gw.updated_at = utc_now()
+
+        self.db.add(
+            AuditLog(
+                order_id=None,
+                actor_type="admin",
+                actor_id=str(admin_user_id) if admin_user_id else "system",
+                event_type="GIVEAWAY_STATUS_CHANGED",
+                from_state=from_state,
+                to_state=GiveawayStatus.PAUSED.value,
+                details={"giveaway_id": gw.id, "action": "pause"},
+            )
+        )
+        self.db.commit()
+        return gw
+
+    def resume_giveaway(self, giveaway_id: int, admin_user_id: int | None = None) -> Giveaway:
+        """Resume a PAUSED giveaway."""
+        gw = self.db.get(Giveaway, giveaway_id)
+        if gw is None:
+            raise ValueError(f"Giveaway {giveaway_id} not found.")
+
+        validate_giveaway_transition(gw.status, GiveawayStatus.ACTIVE)
+        from_state = gw.status
+        gw.status = GiveawayStatus.ACTIVE.value
+        gw.updated_at = utc_now()
+
+        self.db.add(
+            AuditLog(
+                order_id=None,
+                actor_type="admin",
+                actor_id=str(admin_user_id) if admin_user_id else "system",
+                event_type="GIVEAWAY_STATUS_CHANGED",
+                from_state=from_state,
+                to_state=GiveawayStatus.ACTIVE.value,
+                details={"giveaway_id": gw.id, "action": "resume"},
+            )
+        )
+        self.db.commit()
+        return gw
+
+    def cancel_giveaway(self, giveaway_id: int, admin_user_id: int | None = None) -> Giveaway:
+        """Cancel a giveaway campaign permanently."""
+        gw = self.db.get(Giveaway, giveaway_id)
+        if gw is None:
+            raise ValueError(f"Giveaway {giveaway_id} not found.")
+
+        validate_giveaway_transition(gw.status, GiveawayStatus.CANCELLED)
+        from_state = gw.status
+        gw.status = GiveawayStatus.CANCELLED.value
+        gw.ended_at = utc_now()
+        gw.updated_at = utc_now()
+
+        self.db.add(
+            AuditLog(
+                order_id=None,
+                actor_type="admin",
+                actor_id=str(admin_user_id) if admin_user_id else "system",
+                event_type="GIVEAWAY_STATUS_CHANGED",
+                from_state=from_state,
+                to_state=GiveawayStatus.CANCELLED.value,
+                details={"giveaway_id": gw.id, "action": "cancel"},
+            )
+        )
+        self.db.commit()
+        return gw
+
+    def end_giveaway(self, giveaway_id: int, admin_user_id: int | None = None) -> Giveaway:
+        """Manually end an active giveaway campaign."""
+        gw = self.db.get(Giveaway, giveaway_id)
+        if gw is None:
+            raise ValueError(f"Giveaway {giveaway_id} not found.")
+
+        validate_giveaway_transition(gw.status, GiveawayStatus.ENDED)
+        from_state = gw.status
+        gw.status = GiveawayStatus.ENDED.value
+        gw.ended_at = utc_now()
+        gw.updated_at = utc_now()
+
+        self.db.add(
+            AuditLog(
+                order_id=None,
+                actor_type="admin",
+                actor_id=str(admin_user_id) if admin_user_id else "system",
+                event_type="GIVEAWAY_STATUS_CHANGED",
+                from_state=from_state,
+                to_state=GiveawayStatus.ENDED.value,
+                details={"giveaway_id": gw.id, "action": "manual_end"},
+            )
+        )
+        self.db.commit()
+        return gw
+
+    # -----------------------------------------------------------------------
+    # Participant Acquisition & Locking Protocol
+    # -----------------------------------------------------------------------
+    def _acquire_and_lock_participant(
+        self, giveaway_id: int, user_id: int, now: datetime
+    ) -> tuple[GiveawayParticipant, bool]:
+        """Acquire and lock the canonical participant row with DB-level concurrency safety.
+
+        Returns:
+            (participant, is_first_ever_attempt)
+        """
+        # Attempt to find and lock existing row
+        participant = self.db.scalar(
+            select(GiveawayParticipant)
+            .where(
+                GiveawayParticipant.giveaway_id == giveaway_id,
+                GiveawayParticipant.user_id == user_id,
+            )
+            .with_for_update()
+        )
+        if participant is not None:
+            return participant, False
+
+        # Row does not exist. Insert using a SAVEPOINT.
+        try:
+            with self.db.begin_nested():
+                participant = GiveawayParticipant(
+                    giveaway_id=giveaway_id,
+                    user_id=user_id,
+                    last_attempted_at=now,
+                    is_winner=False,
+                    created_at=now,
+                    updated_at=now,
+                )
+                self.db.add(participant)
+                self.db.flush()
+                return participant, True
+        except IntegrityError:
+            # Another concurrent thread won the race to insert.
+            # Re-select and acquire lock on the canonical row.
+            participant = self.db.scalar(
+                select(GiveawayParticipant)
+                .where(
+                    GiveawayParticipant.giveaway_id == giveaway_id,
+                    GiveawayParticipant.user_id == user_id,
+                )
+                .with_for_update()
+            )
+            if participant is None:
+                raise RuntimeError("Failed to acquire canonical giveaway participant row.")
+            return participant, False
+
+    # -----------------------------------------------------------------------
+    # Core Participation & Ticket Evaluation Engine
+    # -----------------------------------------------------------------------
+    def process_ticket_attempt(
+        self,
+        giveaway_id: int,
+        user_id: int,
+        ticket_number: int,
+    ) -> AttemptResult:
+        """Process a user's ticket selection with database-enforced atomicity and cooldown."""
+        now = utc_now()
+        giveaway = self.db.get(Giveaway, giveaway_id)
+        if giveaway is None:
+            return AttemptResult(
+                type=AttemptResultType.NOT_FOUND,
+                giveaway_id=giveaway_id,
+                user_id=user_id,
+                message="Giveaway not found.",
+            )
+
+        # Lazy activation: if SCHEDULED and starts_at reached
+        gw_starts = _ensure_utc(giveaway.starts_at)
+        if giveaway.status == GiveawayStatus.SCHEDULED.value and gw_starts and gw_starts <= now:
+            giveaway.status = GiveawayStatus.ACTIVE.value
+            giveaway.updated_at = now
+            self.db.flush()
+
+        # Check expiration
+        gw_ends = _ensure_utc(giveaway.ends_at)
+        if gw_ends and gw_ends <= now:
+            if giveaway.status == GiveawayStatus.ACTIVE.value:
+                giveaway.status = GiveawayStatus.ENDED.value
+                giveaway.ended_at = now
+                giveaway.updated_at = now
+                self.db.commit()
+            return AttemptResult(
+                type=AttemptResultType.EXPIRED_OR_ENDED,
+                giveaway_id=giveaway_id,
+                user_id=user_id,
+                message="This giveaway has expired.",
+            )
+
+        # Check status
+        if giveaway.status != GiveawayStatus.ACTIVE.value:
+            return AttemptResult(
+                type=AttemptResultType.EXPIRED_OR_ENDED,
+                giveaway_id=giveaway_id,
+                user_id=user_id,
+                message=f"This giveaway is currently {giveaway.status.lower()}.",
+            )
+
+        # Validate ticket number bounds
+        if ticket_number < 1 or ticket_number > giveaway.ticket_count:
+            return AttemptResult(
+                type=AttemptResultType.INVALID_TICKET,
+                giveaway_id=giveaway_id,
+                user_id=user_id,
+                ticket_number=ticket_number,
+                message=f"Ticket #{ticket_number} is out of bounds (1..{giveaway.ticket_count}).",
+            )
+
+        # Acquire and lock participant row
+        participant, is_first = self._acquire_and_lock_participant(giveaway_id, user_id, now)
+
+        # Evaluate cooldown & prior win
+        if not is_first:
+            if participant.is_winner:
+                return AttemptResult(
+                    type=AttemptResultType.ALREADY_WON,
+                    giveaway_id=giveaway_id,
+                    user_id=user_id,
+                    ticket_number=ticket_number,
+                    message="You have already won this giveaway.",
+                )
+
+            last_attempt = _ensure_utc(participant.last_attempted_at)
+            elapsed = (now - last_attempt).total_seconds() if last_attempt else COOLDOWN_SECONDS
+            if elapsed < COOLDOWN_SECONDS:
+                remaining_secs = int(COOLDOWN_SECONDS - elapsed)
+                return AttemptResult(
+                    type=AttemptResultType.COOLDOWN_ACTIVE,
+                    giveaway_id=giveaway_id,
+                    user_id=user_id,
+                    ticket_number=ticket_number,
+                    remaining_cooldown_seconds=remaining_secs,
+                    message=f"Cooldown active. Please wait {math.ceil(remaining_secs / 60)} minutes.",
+                )
+
+        # Update participant timestamp on accepted attempt
+        participant.last_attempted_at = now
+        participant.updated_at = now
+        self.db.flush()
+
+        # Evaluate ticket
+        ticket = self.db.scalar(
+            select(GiveawayTicket).where(
+                GiveawayTicket.giveaway_id == giveaway_id,
+                GiveawayTicket.number == ticket_number,
+            )
+        )
+        if ticket is None:
+            return AttemptResult(
+                type=AttemptResultType.INVALID_TICKET,
+                giveaway_id=giveaway_id,
+                user_id=user_id,
+                ticket_number=ticket_number,
+                message="Ticket not found.",
+            )
+
+        # -------------------------------------------------------------------
+        # Scenario A: Losing Ticket
+        # -------------------------------------------------------------------
+        if not ticket.is_winner:
+            self.db.add(
+                GiveawayAttempt(
+                    giveaway_id=giveaway_id,
+                    user_id=user_id,
+                    ticket_number=ticket_number,
+                    result=AttemptResultType.LOSS.value,
+                    attempted_at=now,
+                )
+            )
+            self.db.commit()
+            return AttemptResult(
+                type=AttemptResultType.LOSS,
+                giveaway_id=giveaway_id,
+                user_id=user_id,
+                ticket_number=ticket_number,
+                ticket_id=ticket.id,
+                message="Hard luck! This number was empty.",
+            )
+
+        # -------------------------------------------------------------------
+        # Scenario B: Winning Ticket — Atomic Claim
+        # -------------------------------------------------------------------
+        claim_stmt = (
+            update(GiveawayTicket)
+            .where(
+                GiveawayTicket.giveaway_id == giveaway_id,
+                GiveawayTicket.number == ticket_number,
+                GiveawayTicket.is_winner.is_(True),
+                GiveawayTicket.claimed_by_user_id.is_(None),
+            )
+            .values(
+                claimed_by_user_id=user_id,
+                claimed_at=now,
+            )
+        )
+        result = self.db.execute(claim_stmt)
+
+        if result.rowcount == 1:
+            # Atomic claim succeeded!
+            participant.is_winner = True
+            self.db.add(
+                GiveawayAttempt(
+                    giveaway_id=giveaway_id,
+                    user_id=user_id,
+                    ticket_number=ticket_number,
+                    result=AttemptResultType.WIN.value,
+                    attempted_at=now,
+                )
+            )
+            winner = GiveawayWinner(
+                giveaway_id=giveaway_id,
+                user_id=user_id,
+                ticket_id=ticket.id,
+                product_id=giveaway.product_id,
+                order_id=None,
+                fulfillment_status="PENDING",
+                won_at=now,
+                created_at=now,
+                updated_at=now,
+            )
+            self.db.add(winner)
+            self.db.flush()
+
+            # Phase 1C: Create zero-cost grant Order and Payment
+            from .orders import OrderService
+            order_svc = OrderService(self.db, self.settings)
+            order_svc.create_giveaway_order(winner.id)
+
+            # Check if all prizes claimed -> auto-complete campaign
+            claimed_count = (
+                self.db.scalar(
+                    select(func.count(GiveawayWinner.id)).where(GiveawayWinner.giveaway_id == giveaway_id)
+                )
+                or 0
+            )
+            if claimed_count >= giveaway.winner_count:
+                giveaway.status = GiveawayStatus.ENDED.value
+                giveaway.ended_at = now
+                giveaway.updated_at = now
+
+            self.db.commit()
+            return AttemptResult(
+                type=AttemptResultType.WIN,
+                giveaway_id=giveaway_id,
+                user_id=user_id,
+                ticket_number=ticket_number,
+                ticket_id=ticket.id,
+                winner_id=winner.id,
+                message="Congratulations! You won the giveaway!",
+            )
+        else:
+            # Winning ticket was already claimed by another user
+            self.db.add(
+                GiveawayAttempt(
+                    giveaway_id=giveaway_id,
+                    user_id=user_id,
+                    ticket_number=ticket_number,
+                    result=AttemptResultType.ALREADY_CLAIMED.value,
+                    attempted_at=now,
+                )
+            )
+            self.db.commit()
+            return AttemptResult(
+                type=AttemptResultType.ALREADY_CLAIMED,
+                giveaway_id=giveaway_id,
+                user_id=user_id,
+                ticket_number=ticket_number,
+                ticket_id=ticket.id,
+                message="This winning number was already claimed by another user.",
+            )
+
+    # -----------------------------------------------------------------------
+    # Queries & Statistics
+    # -----------------------------------------------------------------------
+    def get_giveaway(self, giveaway_id: int) -> Giveaway | None:
+        """Return a giveaway by ID."""
+        return self.db.get(Giveaway, giveaway_id)
+
+    def get_active_giveaways(self) -> list[Giveaway]:
+        """Return all currently active giveaways (READ-ONLY)."""
+        return list(
+            self.db.scalars(
+                select(Giveaway)
+                .where(Giveaway.status == GiveawayStatus.ACTIVE.value)
+                .order_by(Giveaway.created_at.desc())
+            )
+        )
+
+    def sync_giveaway_lifecycle(self, now: datetime | None = None) -> dict[str, int]:
+        """Synchronize giveaway lifecycle states (SCHEDULED -> ACTIVE, ACTIVE -> ENDED, etc.).
+
+        This method is concurrency-safe, idempotent, and performs transactional conditional updates.
+        Returns:
+            {"activated": int, "expired": int, "completed": int, "cancelled": int}
+        """
+        if now is None:
+            now = utc_now()
+
+        stats = {"activated": 0, "expired": 0, "completed": 0, "cancelled": 0}
+
+        # 1. SCHEDULED -> CANCELLED (Anomaly: ends_at <= now before starts_at window opened)
+        try:
+            stale_scheduled_ids = list(
+                self.db.scalars(
+                    select(Giveaway.id).where(
+                        Giveaway.status == GiveawayStatus.SCHEDULED.value,
+                        Giveaway.ends_at.is_not(None),
+                        Giveaway.ends_at <= now,
+                    )
+                )
+            )
+            for gw_id in stale_scheduled_ids:
+                try:
+                    res = self.db.execute(
+                        update(Giveaway)
+                        .where(
+                            Giveaway.id == gw_id,
+                            Giveaway.status == GiveawayStatus.SCHEDULED.value,
+                        )
+                        .values(
+                            status=GiveawayStatus.CANCELLED.value,
+                            ended_at=now,
+                            updated_at=now,
+                        )
+                    )
+                    if res.rowcount == 1:
+                        self.db.add(
+                            AuditLog(
+                                order_id=None,
+                                actor_type="system",
+                                actor_id="system",
+                                event_type="GIVEAWAY_STATUS_CHANGED",
+                                from_state=GiveawayStatus.SCHEDULED.value,
+                                to_state=GiveawayStatus.CANCELLED.value,
+                                details={
+                                    "giveaway_id": gw_id,
+                                    "reason": "scheduled_window_expired_before_start",
+                                },
+                            )
+                        )
+                        self.db.commit()
+                        stats["cancelled"] += 1
+                        logger.info("giveaway_lifecycle_scheduled_cancelled_expired_window: giveaway_id=%s", gw_id)
+                except Exception:
+                    self.db.rollback()
+                    logger.exception("giveaway_lifecycle_scheduled_cancel_failed: giveaway_id=%s", gw_id)
+        except Exception:
+            logger.exception("giveaway_lifecycle_stale_scheduled_query_failed")
+
+        # 2. SCHEDULED -> ACTIVE (starts_at <= now and (ends_at is None or ends_at > now))
+        try:
+            ready_scheduled_ids = list(
+                self.db.scalars(
+                    select(Giveaway.id).where(
+                        Giveaway.status == GiveawayStatus.SCHEDULED.value,
+                        Giveaway.starts_at.is_not(None),
+                        Giveaway.starts_at <= now,
+                        or_(Giveaway.ends_at.is_(None), Giveaway.ends_at > now),
+                    )
+                )
+            )
+            for gw_id in ready_scheduled_ids:
+                try:
+                    res = self.db.execute(
+                        update(Giveaway)
+                        .where(
+                            Giveaway.id == gw_id,
+                            Giveaway.status == GiveawayStatus.SCHEDULED.value,
+                        )
+                        .values(
+                            status=GiveawayStatus.ACTIVE.value,
+                            updated_at=now,
+                        )
+                    )
+                    if res.rowcount == 1:
+                        self.db.add(
+                            AuditLog(
+                                order_id=None,
+                                actor_type="system",
+                                actor_id="system",
+                                event_type="GIVEAWAY_STATUS_CHANGED",
+                                from_state=GiveawayStatus.SCHEDULED.value,
+                                to_state=GiveawayStatus.ACTIVE.value,
+                                details={
+                                    "giveaway_id": gw_id,
+                                    "reason": "scheduled_start",
+                                },
+                            )
+                        )
+                        self.db.commit()
+                        stats["activated"] += 1
+                        logger.info("giveaway_lifecycle_scheduled_activated: giveaway_id=%s", gw_id)
+                except Exception:
+                    self.db.rollback()
+                    logger.exception("giveaway_lifecycle_activate_failed: giveaway_id=%s", gw_id)
+        except Exception:
+            logger.exception("giveaway_lifecycle_ready_scheduled_query_failed")
+
+        # 3. ACTIVE -> ENDED (ends_at <= now)
+        try:
+            expired_active_ids = list(
+                self.db.scalars(
+                    select(Giveaway.id).where(
+                        Giveaway.status == GiveawayStatus.ACTIVE.value,
+                        Giveaway.ends_at.is_not(None),
+                        Giveaway.ends_at <= now,
+                    )
+                )
+            )
+            for gw_id in expired_active_ids:
+                try:
+                    res = self.db.execute(
+                        update(Giveaway)
+                        .where(
+                            Giveaway.id == gw_id,
+                            Giveaway.status == GiveawayStatus.ACTIVE.value,
+                        )
+                        .values(
+                            status=GiveawayStatus.ENDED.value,
+                            ended_at=now,
+                            updated_at=now,
+                        )
+                    )
+                    if res.rowcount == 1:
+                        self.db.add(
+                            AuditLog(
+                                order_id=None,
+                                actor_type="system",
+                                actor_id="system",
+                                event_type="GIVEAWAY_STATUS_CHANGED",
+                                from_state=GiveawayStatus.ACTIVE.value,
+                                to_state=GiveawayStatus.ENDED.value,
+                                details={
+                                    "giveaway_id": gw_id,
+                                    "reason": "automatic_expiry",
+                                },
+                            )
+                        )
+                        self.db.commit()
+                        stats["expired"] += 1
+                        logger.info("giveaway_lifecycle_active_expired: giveaway_id=%s", gw_id)
+                except Exception:
+                    self.db.rollback()
+                    logger.exception("giveaway_lifecycle_expiry_failed: giveaway_id=%s", gw_id)
+        except Exception:
+            logger.exception("giveaway_lifecycle_expired_active_query_failed")
+
+        # 4. ACTIVE -> ENDED (All winners claimed catch-up)
+        try:
+            active_gws = list(
+                self.db.scalars(
+                    select(Giveaway).where(Giveaway.status == GiveawayStatus.ACTIVE.value)
+                )
+            )
+            for gw in active_gws:
+                try:
+                    if len(gw.winners) >= gw.winner_count:
+                        res = self.db.execute(
+                            update(Giveaway)
+                            .where(
+                                Giveaway.id == gw.id,
+                                Giveaway.status == GiveawayStatus.ACTIVE.value,
+                            )
+                            .values(
+                                status=GiveawayStatus.ENDED.value,
+                                ended_at=now,
+                                updated_at=now,
+                            )
+                        )
+                        if res.rowcount == 1:
+                            self.db.add(
+                                AuditLog(
+                                    order_id=None,
+                                    actor_type="system",
+                                    actor_id="system",
+                                    event_type="GIVEAWAY_STATUS_CHANGED",
+                                    from_state=GiveawayStatus.ACTIVE.value,
+                                    to_state=GiveawayStatus.ENDED.value,
+                                    details={
+                                        "giveaway_id": gw.id,
+                                        "reason": "all_prizes_claimed",
+                                    },
+                                )
+                            )
+                            self.db.commit()
+                            stats["completed"] += 1
+                            logger.info("giveaway_lifecycle_all_prizes_claimed_ended: giveaway_id=%s", gw.id)
+                except Exception:
+                    self.db.rollback()
+                    logger.exception("giveaway_lifecycle_completion_check_failed: giveaway_id=%s", gw.id)
+        except Exception:
+            logger.exception("giveaway_lifecycle_active_completion_query_failed")
+
+        return stats
+
+    def get_all_giveaways(self) -> list[Giveaway]:
+        """Return all giveaways ordered by creation date."""
+        return list(self.db.scalars(select(Giveaway).order_by(Giveaway.created_at.desc())))
+
+    def get_giveaway_tickets(self, giveaway_id: int) -> list[GiveawayTicket]:
+        """Return all tickets for a giveaway ordered by number."""
+        return list(
+            self.db.scalars(
+                select(GiveawayTicket)
+                .where(GiveawayTicket.giveaway_id == giveaway_id)
+                .order_by(GiveawayTicket.number.asc())
+            )
+        )
+
+    def get_user_participation(self, giveaway_id: int, user_id: int) -> GiveawayParticipant | None:
+        """Return participant record for a user in a giveaway."""
+        return self.db.scalar(
+            select(GiveawayParticipant).where(
+                GiveawayParticipant.giveaway_id == giveaway_id,
+                GiveawayParticipant.user_id == user_id,
+            )
+        )
+
+    def get_giveaway_statistics(self, giveaway_id: int) -> GiveawayStatistics:
+        """Return aggregate operational statistics for a giveaway."""
+        gw = self.db.get(Giveaway, giveaway_id)
+        if gw is None:
+            raise ValueError(f"Giveaway {giveaway_id} not found.")
+
+        claimed_winners = (
+            self.db.scalar(
+                select(func.count(GiveawayWinner.id)).where(GiveawayWinner.giveaway_id == giveaway_id)
+            )
+            or 0
+        )
+        total_attempts = (
+            self.db.scalar(
+                select(func.count(GiveawayAttempt.id)).where(GiveawayAttempt.giveaway_id == giveaway_id)
+            )
+            or 0
+        )
+        unique_participants = (
+            self.db.scalar(
+                select(func.count(func.distinct(GiveawayAttempt.user_id))).where(
+                    GiveawayAttempt.giveaway_id == giveaway_id
+                )
+            )
+            or 0
+        )
+        losses = (
+            self.db.scalar(
+                select(func.count(GiveawayAttempt.id)).where(
+                    GiveawayAttempt.giveaway_id == giveaway_id,
+                    GiveawayAttempt.result == AttemptResultType.LOSS.value,
+                )
+            )
+            or 0
+        )
+        wins = (
+            self.db.scalar(
+                select(func.count(GiveawayAttempt.id)).where(
+                    GiveawayAttempt.giveaway_id == giveaway_id,
+                    GiveawayAttempt.result == AttemptResultType.WIN.value,
+                )
+            )
+            or 0
+        )
+        already_claimed = (
+            self.db.scalar(
+                select(func.count(GiveawayAttempt.id)).where(
+                    GiveawayAttempt.giveaway_id == giveaway_id,
+                    GiveawayAttempt.result == AttemptResultType.ALREADY_CLAIMED.value,
+                )
+            )
+            or 0
+        )
+
+        remaining_prizes = max(0, gw.winner_count - claimed_winners)
+        win_odds = (gw.winner_count / gw.ticket_count) * 100 if gw.ticket_count > 0 else 0.0
+
+        return GiveawayStatistics(
+            giveaway_id=gw.id,
+            name=gw.name,
+            status=gw.status,
+            total_tickets=gw.ticket_count,
+            winner_count=gw.winner_count,
+            claimed_winners=claimed_winners,
+            remaining_prizes=remaining_prizes,
+            total_attempts=total_attempts,
+            unique_participants=unique_participants,
+            losses=losses,
+            wins=wins,
+            already_claimed=already_claimed,
+            win_probability_percent=round(win_odds, 1),
+        )

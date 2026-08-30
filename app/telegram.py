@@ -5,6 +5,7 @@ import logging
 import math
 import time
 import json
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -13,7 +14,7 @@ from sqlalchemy import func, select
 
 from .config import Settings
 from .db import SessionLocal
-from .models import AuditLog, Category, CheckoutSession, Order, Product, Provider, User
+from .models import AuditLog, Category, CheckoutSession, Giveaway, GiveawayTicket, GiveawayWinner, Order, Product, Provider, User
 from .pricing import money
 from .providers.insightx import InsightXProvider
 from .providers.payment_gateway import Sha7nawyPaymentProvider
@@ -28,6 +29,7 @@ from .services.input_collector import InputCollectorService, InputSchemaError
 from .services.notifications import NotificationService
 from .services.orders import CheckoutError, OrderService
 
+from .services.giveaway_service import AttemptResultType, GiveawayService, utc_now
 from .services.pricing_settings_service import PricingSettingsService
 from .services.promotions_service import DEFAULT_PROMOTIONS_TEXT, PromotionsService
 from .state_machine import OrderStatus
@@ -421,6 +423,8 @@ class TelegramBot:
             self._show_payments(chat_id)
         elif cmd in {"/offers", "/promotions"}:
             self._show_offers(chat_id, db=db)
+        elif cmd in {"/giveaways", "/giveaway"}:
+            self._show_giveaways(chat_id, db=db)
         elif cmd in {"/account", "/profile"}:
             self._show_account(chat_id, db, user)
         elif cmd in {"/support", "/help"}:
@@ -1400,6 +1404,7 @@ class TelegramBot:
             [('📊 Pricing Settings', 'admin_pricing')],
             [('📦 Catalog',           'admin:catmgr')],
             [('🎁 Promotions',        'admin:promotions')],
+            [('🎉 Giveaways',         'admin:giveaways')],
             [('📢 Broadcast Message', 'admin:broadcast')],
             [('🛍️ Store',              'store')],
         ]
@@ -1807,6 +1812,120 @@ class TelegramBot:
                 )
                 return
 
+            if action == "gw_create_name":
+                gw_name = text.strip()
+                if not gw_name:
+                    self.client.send_message(
+                        chat_id,
+                        "⚠️ Giveaway name cannot be empty.\n\nPlease send the campaign title:",
+                        keyboard([[('◀️ Cancel', 'admin:giveaways')]])
+                    )
+                    return
+                if len(gw_name) > 100:
+                    self.client.send_message(
+                        chat_id,
+                        f"⚠️ Giveaway name is too long ({len(gw_name)} characters, maximum 100).\n\nPlease send a shorter title:",
+                        keyboard([[('◀️ Cancel', 'admin:giveaways')]])
+                    )
+                    return
+                state["name"] = gw_name
+                state["action"] = "gw_create_desc"
+                self.client.send_message(
+                    chat_id,
+                    f"🎁 <b>Create Giveaway — Step 2/5: Description (Optional)</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"Campaign Title: <b>{gw_name}</b>\n\n"
+                    "Please send a brief description to show customers, or tap Skip:",
+                    keyboard([
+                        [('⏩ Skip Description', 'admin:gw:skip_desc')],
+                        [('◀️ Cancel', 'admin:giveaways')],
+                    ])
+                )
+                return
+
+            if action == "gw_create_desc":
+                gw_desc = text.strip()
+                if len(gw_desc) > 1000:
+                    self.client.send_message(
+                        chat_id,
+                        f"⚠️ Description is too long ({len(gw_desc)} characters, maximum 1000).\n\nPlease send a shorter description:",
+                        keyboard([
+                            [('⏩ Skip Description', 'admin:gw:skip_desc')],
+                            [('◀️ Cancel', 'admin:giveaways')],
+                        ])
+                    )
+                    return
+                state["description"] = gw_desc
+                state["action"] = "gw_create_tickets"
+                self.client.send_message(
+                    chat_id,
+                    "🎟 <b>Create Giveaway — Step 3/5: Total Tickets</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    "How many total ticket numbers should this giveaway have?\n\n"
+                    "💡 <i>Enter a number between 5 and 50 (e.g. 20):</i>",
+                    keyboard([[('◀️ Cancel', 'admin:giveaways')]])
+                )
+                return
+
+            if action == "gw_create_tickets":
+                try:
+                    ticket_count = int(text.strip())
+                    if not (5 <= ticket_count <= 50):
+                        raise ValueError("Ticket count must be between 5 and 50.")
+                except ValueError:
+                    self.client.send_message(
+                        chat_id,
+                        "❌ Ticket count must be between 5 and 50.\n\nPlease enter a valid number (5-50):",
+                        keyboard([[('◀️ Cancel', 'admin:giveaways')]])
+                    )
+                    return
+                state["ticket_count"] = ticket_count
+                state["action"] = "gw_create_winners"
+                max_w = min(ticket_count, 20)
+                self.client.send_message(
+                    chat_id,
+                    f"🏆 <b>Create Giveaway — Step 4/5: Number of Winners</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"Total Tickets: <b>{ticket_count}</b>\n\n"
+                    f"How many winning tickets should be hidden among the {ticket_count} tickets?\n\n"
+                    f"💡 <i>Enter a number between 1 and {max_w} (e.g. {min(5, max_w)}):</i>",
+                    keyboard([[('◀️ Cancel', 'admin:giveaways')]])
+                )
+                return
+
+            if action == "gw_create_winners":
+                ticket_count = state.get("ticket_count", 20)
+                max_w = min(ticket_count, 20)
+                try:
+                    winner_count = int(text.strip())
+                    if winner_count > ticket_count:
+                        raise ValueError("Winner count cannot exceed the number of tickets.")
+                    if not (1 <= winner_count <= max_w):
+                        raise ValueError(f"Winner count must be between 1 and {max_w}.")
+                except ValueError as exc:
+                    self.client.send_message(
+                        chat_id,
+                        f"❌ {exc}\n\nPlease enter a valid number (1-{max_w}):",
+                        keyboard([[('◀️ Cancel', 'admin:giveaways')]])
+                    )
+                    return
+                state["winner_count"] = winner_count
+                state["action"] = "gw_create_duration"
+                self.client.send_message(
+                    chat_id,
+                    f"📅 <b>Create Giveaway — Step 5/5: Schedule & Duration</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"Tickets: <b>{ticket_count}</b> | Winners: <b>{winner_count}</b>\n\n"
+                    "Choose how this giveaway should run:",
+                    keyboard([
+                        [('🟢 Start Now (24 Hours)', 'admin:gw:dur:24'), ('🟢 Start Now (3 Days)', 'admin:gw:dur:72')],
+                        [('🟢 Start Now (7 Days)', 'admin:gw:dur:168'), ('🟢 Start Now (No Expiry)', 'admin:gw:dur:0')],
+                        [('⏰ Schedule for Later (In 24h, Runs 3 Days)', 'admin:gw:sched:24:72')],
+                        [('◀️ Cancel', 'admin:giveaways')],
+                    ])
+                )
+                return
+
         # -----------------------------------------------------------------------
         # Priority 2: Active input collection
         # A CheckoutSession is ACTIVE and has pending_input_field set, meaning the
@@ -2151,7 +2270,7 @@ class TelegramBot:
             if not data.startswith("admin") and data not in ("admin_menu", "admin_pricing"):
                 self._admin_states.pop(user["id"], None)
             # Navigation and admin callbacks abandon any active checkout session
-            if data in ("store", "orders", "payments", "offers", "account", "support", "admin_menu") or data.startswith("admin"):
+            if data in ("store", "orders", "payments", "offers", "giveaways", "account", "support", "admin_menu") or data.startswith("admin"):
                 self._abandon_active_checkout_session(db, user["id"])
             if data == "store":
                 self._show_store(chat_id, db, message.get("message_id"))
@@ -2287,6 +2406,20 @@ class TelegramBot:
                 self._show_payments(chat_id, message.get("message_id"))
             elif data == "offers":
                 self._show_offers(chat_id, message.get("message_id"), db=db)
+            elif data == "giveaways":
+                self._show_giveaways(chat_id, db=db, message_id=message.get("message_id"))
+            elif data.startswith("giveaway:pick:"):
+                parts = data.split(":")
+                if len(parts) == 4 and parts[2].isdigit() and parts[3].isdigit():
+                    self._handle_giveaway_ticket_pick(chat_id, db, user, int(parts[2]), int(parts[3]), message.get("message_id"))
+                else:
+                    self._show_giveaways(chat_id, db=db, message_id=message.get("message_id"))
+            elif data.startswith("giveaway:"):
+                gw_id_str = data[len("giveaway:"):]
+                if gw_id_str.isdigit():
+                    self._show_giveaway_detail(chat_id, db, user, int(gw_id_str), message.get("message_id"))
+                else:
+                    self._show_giveaways(chat_id, db=db, message_id=message.get("message_id"))
             elif data == "account":
                 self._show_account(chat_id, db, user, message.get("message_id"))
             elif data == "support":
@@ -2397,6 +2530,72 @@ class TelegramBot:
                 self._admin_states.pop(user["id"], None)
                 PromotionsService(db).reset_text(admin_user_id=user["id"])
                 self._render_admin_promotions(chat_id, db, message.get("message_id"))
+            # ── Admin Giveaway Management Callbacks ────
+            elif data == "admin:giveaways" and self._is_admin(user["id"]):
+                self._admin_states.pop(user["id"], None)
+                self._render_admin_giveaways_menu(chat_id, db, message.get("message_id"))
+            elif data == "admin:gw:create_start" and self._is_admin(user["id"]):
+                self._admin_states.pop(user["id"], None)
+                self._render_admin_gw_product_select(chat_id, db, user["id"], 1, message.get("message_id"))
+            elif data.startswith("admin:gw:create_prod_page:") and self._is_admin(user["id"]):
+                page_str = data.split(":")[3]
+                page = int(page_str) if page_str.isdigit() else 1
+                self._render_admin_gw_product_select(chat_id, db, user["id"], page, message.get("message_id"))
+            elif data.startswith("admin:gw:sel_prod:") and self._is_admin(user["id"]):
+                pid = int(data.split(":")[3])
+                self._handle_admin_gw_select_product(chat_id, db, user["id"], pid, message.get("message_id"))
+            elif data == "admin:gw:skip_desc" and self._is_admin(user["id"]):
+                self._handle_admin_gw_skip_desc(chat_id, user["id"], message.get("message_id"))
+            elif data.startswith("admin:gw:dur:") and self._is_admin(user["id"]):
+                hours = int(data.split(":")[3])
+                self._handle_admin_gw_duration_select(chat_id, db, user["id"], hours, message.get("message_id"))
+            elif data.startswith("admin:gw:sched:") and self._is_admin(user["id"]):
+                parts = data.split(":")
+                delay_h = int(parts[3])
+                dur_h = int(parts[4])
+                self._handle_admin_gw_schedule_select(chat_id, db, user["id"], delay_h, dur_h, message.get("message_id"))
+            elif data.startswith("admin:gw:create_confirm:") and self._is_admin(user["id"]):
+                action_type = data.split(":")[3]
+                self._handle_admin_gw_create_confirm(chat_id, db, user["id"], action_type, message.get("message_id"))
+            elif data.startswith("admin:gw:list:") and self._is_admin(user["id"]):
+                page_str = data.split(":")[3]
+                page = int(page_str) if page_str.isdigit() else 1
+                self._render_admin_giveaway_list(chat_id, db, page, message.get("message_id"))
+            elif data.startswith("admin:gw:manage:") and self._is_admin(user["id"]):
+                parts = data.split(":")
+                gw_id = int(parts[3])
+                page = int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 1
+                self._render_admin_giveaway_detail(chat_id, db, gw_id, page, message.get("message_id"))
+            elif data.startswith("admin:gw:pause:") and self._is_admin(user["id"]):
+                gw_id = int(data.split(":")[3])
+                self._handle_admin_gw_pause(chat_id, db, user["id"], gw_id, message.get("message_id"))
+            elif data.startswith("admin:gw:resume:") and self._is_admin(user["id"]):
+                gw_id = int(data.split(":")[3])
+                self._handle_admin_gw_resume(chat_id, db, user["id"], gw_id, message.get("message_id"))
+            elif data.startswith("admin:gw:activate:") and self._is_admin(user["id"]):
+                gw_id = int(data.split(":")[3])
+                self._handle_admin_gw_activate_scheduled(chat_id, db, user["id"], gw_id, message.get("message_id"))
+            elif data.startswith("admin:gw:end_conf:") and self._is_admin(user["id"]):
+                gw_id = int(data.split(":")[3])
+                self._render_admin_gw_end_confirm(chat_id, db, gw_id, message.get("message_id"))
+            elif data.startswith("admin:gw:end:") and self._is_admin(user["id"]):
+                gw_id = int(data.split(":")[3])
+                self._handle_admin_gw_end(chat_id, db, user["id"], gw_id, message.get("message_id"))
+            elif data.startswith("admin:gw:cancel_conf:") and self._is_admin(user["id"]):
+                gw_id = int(data.split(":")[3])
+                self._render_admin_gw_cancel_confirm(chat_id, db, gw_id, message.get("message_id"))
+            elif data.startswith("admin:gw:cancel:") and self._is_admin(user["id"]):
+                gw_id = int(data.split(":")[3])
+                self._handle_admin_gw_cancel(chat_id, db, user["id"], gw_id, message.get("message_id"))
+            elif data.startswith("admin:gw:stats:") and self._is_admin(user["id"]):
+                gw_id = int(data.split(":")[3])
+                self._render_admin_gw_stats(chat_id, db, gw_id, message.get("message_id"))
+            elif data.startswith("admin:gw:winners:") and self._is_admin(user["id"]):
+                gw_id = int(data.split(":")[3])
+                self._render_admin_gw_winners(chat_id, db, gw_id, message.get("message_id"))
+            elif data.startswith("admin:gw:tickets:") and self._is_admin(user["id"]):
+                gw_id = int(data.split(":")[3])
+                self._render_admin_gw_tickets(chat_id, db, gw_id, message.get("message_id"))
             elif data == "admin:broadcast" and self._is_admin(user["id"]):
                 self._admin_states[user["id"]] = {
                     "action": "awaiting_broadcast_text",
@@ -3123,8 +3322,8 @@ class TelegramBot:
                 rows.append([(f"📂 {category.name} ({len(cat_prods)})", f"cat:{category.id}")])
 
         rows.append([('📦 My Orders', 'orders'), ('💳 Payment Methods', 'payments')])
-        rows.append([('🎁 Promotions', 'offers'), ('👤 My Account', 'account')])
-        rows.append([self._support_button('📞 Support')])
+        rows.append([('🎁 Promotions', 'offers'), ('🎉 Giveaways', 'giveaways')])
+        rows.append([('👤 My Account', 'account'), self._support_button('📞 Support')])
 
         text = (
             "🛍️ SubZone Store\n\n"
@@ -3498,6 +3697,826 @@ class TelegramBot:
             if should_close:
                 db.close()
         self._send_or_edit(chat_id, message_id, text, keyboard([[('🛍️ View Catalog', 'store'), ('🏠 Main Menu', 'store')]]))
+
+    def _show_giveaways(self, chat_id: int, db: Any = None, message_id: int | None = None) -> None:
+        should_close = False
+        if db is None:
+            db = self.db_factory()
+            should_close = (self.db_factory is SessionLocal)
+        try:
+            gw_svc = GiveawayService(db, self.settings)
+            active_giveaways = gw_svc.get_active_giveaways()
+
+            if not active_giveaways:
+                text = (
+                    "🎉 No active giveaways right now.\n\n"
+                    "Check back later! 🍀"
+                )
+                self._send_or_edit(
+                    chat_id,
+                    message_id,
+                    text,
+                    keyboard([[('◀️ Back to Store', 'store')]])
+                )
+                return
+
+            text_parts = [
+                "🎉 <b>Active Giveaways</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+            ]
+            rows: list[list[Any]] = []
+
+            for gw in active_giveaways:
+                prob = (gw.winner_count / gw.ticket_count) * 100 if gw.ticket_count > 0 else 0
+                prob_str = f"{prob:g}"
+                text_parts.append(
+                    f"🎁 <b>{gw.name}</b>\n\n"
+                    f"🏆 {gw.winner_count} Winner{'s' if gw.winner_count > 1 else ''}\n"
+                    f"🎟 {gw.ticket_count} Numbers\n"
+                    f"🎯 {prob_str}% Chance to Win\n"
+                )
+                rows.append([(f"🎁 Participate — {gw.name}", f"giveaway:{gw.id}")])
+
+            rows.append([('◀️ Back to Store', 'store')])
+            self._send_or_edit(chat_id, message_id, "\n".join(text_parts), keyboard(rows))
+        finally:
+            if should_close:
+                db.close()
+
+    def _show_giveaway_detail(
+        self,
+        chat_id: int,
+        db: Any,
+        user: dict,
+        giveaway_id: int,
+        message_id: int | None = None,
+    ) -> None:
+        gw_svc = GiveawayService(db, self.settings)
+        gw = gw_svc.get_giveaway(giveaway_id)
+        if gw is None or gw.status != "ACTIVE":
+            self._send_or_edit(
+                chat_id,
+                message_id,
+                "🎉 <b>This Giveaway has ended.</b>\n\nAll prizes have already been claimed or the Giveaway is no longer accepting entries.",
+                keyboard([[('🎉 Back to Giveaways', 'giveaways')]])
+            )
+            return
+
+        db_user = db.scalar(select(User).where(User.telegram_user_id == user["id"]))
+        if db_user:
+            participant = gw_svc.get_user_participation(gw.id, db_user.id)
+            if participant and participant.is_winner:
+                prod_name = gw.product.name if gw.product else gw.name
+                self._send_or_edit(
+                    chat_id,
+                    message_id,
+                    f"🏆 <b>You already won this Giveaway!</b>\n\n"
+                    f"🎁 <b>{prod_name}</b>\n\n"
+                    f"📦 Your prize is secured in your orders.",
+                    keyboard([
+                        [('📦 My Orders', 'orders')],
+                        [('🎉 Back to Giveaways', 'giveaways')],
+                    ])
+                )
+                return
+
+        prob = (gw.winner_count / gw.ticket_count) * 100 if gw.ticket_count > 0 else 0
+        prob_str = f"{prob:g}"
+
+        desc_block = f"{gw.description}\n\n" if gw.description else ""
+        text = (
+            f"🎁 <b>{gw.name}</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"{desc_block}"
+            f"🏆 Winners: <b>{gw.winner_count}</b>\n"
+            f"🎟 Numbers: <b>{gw.ticket_count}</b>\n"
+            f"🎯 Chance to Win: <b>{prob_str}%</b>\n\n"
+            "Choose your lucky number:"
+        )
+
+        ticket_rows: list[list[Any]] = []
+        row: list[Any] = []
+        cols_per_row = 4 if gw.ticket_count <= 20 else 5
+
+        for num in range(1, gw.ticket_count + 1):
+            btn_text = f"{num:02d}"
+            row.append((btn_text, f"giveaway:pick:{gw.id}:{num}"))
+            if len(row) == cols_per_row:
+                ticket_rows.append(row)
+                row = []
+        if row:
+            ticket_rows.append(row)
+
+        ticket_rows.append([('◀️ Back to Giveaways', 'giveaways')])
+        self._send_or_edit(chat_id, message_id, text, keyboard(ticket_rows))
+
+    def _handle_giveaway_ticket_pick(
+        self,
+        chat_id: int,
+        db: Any,
+        user: dict,
+        giveaway_id: int,
+        ticket_number: int,
+        message_id: int | None = None,
+    ) -> None:
+        db_user = db.scalar(select(User).where(User.telegram_user_id == user["id"]))
+        if db_user is None:
+            db_user = OrderService(db, self.settings).upsert_user(
+                user["id"], user.get("username"), user.get("first_name"), user.get("last_name"), user.get("language_code")
+            )
+
+        gw_svc = GiveawayService(db, self.settings)
+        result = gw_svc.process_ticket_attempt(giveaway_id, db_user.id, ticket_number)
+
+        if result.type == AttemptResultType.WIN:
+            gw = gw_svc.get_giveaway(giveaway_id)
+            prod_name = gw.product.name if gw and gw.product else (gw.name if gw else "Prize")
+            text = (
+                "🎉 <b>CONGRATULATIONS!</b> 🎉\n\n"
+                "You won!\n\n"
+                f"🎁 <b>{prod_name}</b>\n"
+                f"🎟 Winning Number: <b>#{ticket_number:02d}</b>\n\n"
+                "✅ Prize secured!\n"
+                "Your subscription is being delivered."
+            )
+            buttons = [
+                [('📦 My Orders', 'orders')],
+                [('🎉 Back to Giveaways', 'giveaways')],
+            ]
+            self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+        elif result.type == AttemptResultType.LOSS:
+            text = (
+                "😔 <b>Hard Luck!</b>\n\n"
+                f"You picked <b>#{ticket_number:02d}</b>.\n\n"
+                f"#{ticket_number:02d} wasn't a winning number.\n\n"
+                "⏱ Next attempt: in 1 hour"
+            )
+            buttons = [[('🎉 Back to Giveaways', 'giveaways')]]
+            self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+        elif result.type == AttemptResultType.ALREADY_CLAIMED:
+            text = (
+                "🔒 <b>Too late!</b>\n\n"
+                f"Winning number <b>#{ticket_number:02d}</b> was just claimed\n"
+                "by another participant.\n\n"
+                "⏱ You can try again in 1 hour."
+            )
+            buttons = [[('🎉 Back to Giveaways', 'giveaways')]]
+            self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+        elif result.type == AttemptResultType.COOLDOWN_ACTIVE:
+            rem_mins = math.ceil(result.remaining_cooldown_seconds / 60)
+            time_str = f"{rem_mins} minute{'s' if rem_mins != 1 else ''}"
+            text = (
+                "⏱ <b>You're on cooldown.</b>\n\n"
+                f"You can try again in:\n<b>{time_str}</b>"
+            )
+            buttons = [[('🎉 Back to Giveaways', 'giveaways')]]
+            self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+        elif result.type == AttemptResultType.ALREADY_WON:
+            gw = gw_svc.get_giveaway(giveaway_id)
+            prod_name = gw.product.name if gw and gw.product else (gw.name if gw else "Prize")
+            text = (
+                "🏆 <b>You already won this Giveaway!</b>\n\n"
+                f"🎁 <b>{prod_name}</b>\n\n"
+                "📦 Prize status: In My Orders"
+            )
+            buttons = [
+                [('📦 My Orders', 'orders')],
+                [('🎉 Back to Giveaways', 'giveaways')],
+            ]
+            self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+        elif result.type == AttemptResultType.EXPIRED_OR_ENDED:
+            text = (
+                "🎉 <b>This Giveaway has ended.</b>\n\n"
+                "All prizes have already been claimed\n"
+                "or the Giveaway is no longer accepting entries."
+            )
+            buttons = [[('🎉 Back to Giveaways', 'giveaways')]]
+            self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+        else:
+            text = "⚠️ Invalid ticket selection or giveaway unavailable."
+            buttons = [[('🎉 Back to Giveaways', 'giveaways')]]
+            self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    # ===========================================================================
+    # Admin Giveaway Management (Phase 1E)
+    # ===========================================================================
+
+    def _render_admin_giveaways_menu(self, chat_id: int, db, message_id: int | None = None) -> None:
+        text = (
+            "🎉 <b>Giveaway Management</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Create and manage promotional giveaway campaigns.\n\n"
+            "Select an option below:"
+        )
+        buttons = [
+            [('➕ Create Giveaway', 'admin:gw:create_start')],
+            [('📋 Manage Giveaways', 'admin:gw:list:1')],
+            [('◀️ Admin Menu', 'admin_menu')],
+        ]
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    def _render_admin_gw_product_select(
+        self, chat_id: int, db, admin_uid: int, page: int = 1, message_id: int | None = None
+    ) -> None:
+        products = list(
+            db.scalars(
+                select(Product)
+                .where(Product.is_active.is_(True), Product.availability.is_(True))
+                .order_by(Product.name)
+            )
+        )
+        if not products:
+            text = (
+                "⚠️ <b>No Eligible Products</b>\n\n"
+                "There are no active, available products in the catalog to use as giveaway prizes."
+            )
+            self._send_or_edit(chat_id, message_id, text, keyboard([[('◀️ Back', 'admin:giveaways')]]))
+            return
+
+        total_items = len(products)
+        page_size = 6
+        total_pages = max(1, math.ceil(total_items / page_size))
+        page = max(1, min(page, total_pages))
+        page_items = products[(page - 1) * page_size : page * page_size]
+
+        rows: list[list[Any]] = []
+        for prod in page_items:
+            cost_str = f"{prod.supplier_cost} EGP" if prod.supplier_cost else "N/A"
+            btn_text = f"🎁 {prod.name} (Cost: {cost_str})"
+            rows.append([(btn_text, f"admin:gw:sel_prod:{prod.id}")])
+
+        if total_pages > 1:
+            prev_btn = ('◀️', f'admin:gw:create_prod_page:{page - 1}') if page > 1 else (' ', 'noop')
+            page_btn = (f'{page} / {total_pages}', 'noop')
+            next_btn = ('▶️', f'admin:gw:create_prod_page:{page + 1}') if page < total_pages else (' ', 'noop')
+            rows.append([prev_btn, page_btn, next_btn])
+
+        rows.append([('◀️ Cancel', 'admin:giveaways')])
+        text = (
+            "🎁 <b>Create Giveaway — Step 1/5: Select Prize Product</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Choose an active product from your catalog to award as the giveaway prize:"
+        )
+        self._send_or_edit(chat_id, message_id, text, keyboard(rows))
+
+    def _handle_admin_gw_select_product(
+        self, chat_id: int, db, admin_uid: int, product_id: int, message_id: int | None = None
+    ) -> None:
+        product = db.get(Product, product_id)
+        if product is None or not product.is_active or not product.availability:
+            self._send_or_edit(
+                chat_id,
+                message_id,
+                "⚠️ Selected product is no longer available. Please select another product.",
+                keyboard([[('◀️ Select Product', 'admin:gw:create_start')]])
+            )
+            return
+
+        self._admin_states[admin_uid] = {
+            "action": "gw_create_name",
+            "product_id": product_id,
+            "created_at": time.time(),
+        }
+        text = (
+            f"🎁 <b>Create Giveaway — Step 1/5: Campaign Title</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"Selected Prize: <b>{product.name}</b>\n"
+            f"Wholesale Cost: <b>{product.supplier_cost} EGP</b>\n\n"
+            "Please send the campaign title for this Giveaway (e.g. \"Gemini Pro — 18 Months\"):"
+        )
+        self._send_or_edit(chat_id, message_id, text, keyboard([[('◀️ Cancel', 'admin:giveaways')]]))
+
+    def _handle_admin_gw_skip_desc(self, chat_id: int, admin_uid: int, message_id: int | None = None) -> None:
+        state = self._admin_states.get(admin_uid)
+        if not state:
+            self._render_admin_giveaways_menu(chat_id, self.db_factory(), message_id)
+            return
+        state["description"] = None
+        state["action"] = "gw_create_tickets"
+        text = (
+            "🎟 <b>Create Giveaway — Step 3/5: Total Tickets</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "How many total ticket numbers should this giveaway have?\n\n"
+            "💡 <i>Enter a number between 5 and 50 (e.g. 20):</i>"
+        )
+        self._send_or_edit(chat_id, message_id, text, keyboard([[('◀️ Cancel', 'admin:giveaways')]]))
+
+    def _handle_admin_gw_duration_select(
+        self, chat_id: int, db, admin_uid: int, hours: int, message_id: int | None = None
+    ) -> None:
+        state = self._admin_states.get(admin_uid)
+        if not state:
+            self._render_admin_giveaways_menu(chat_id, db, message_id)
+            return
+        now = utc_now()
+        state["starts_at"] = now.isoformat()
+        state["ends_at"] = (now + timedelta(hours=hours)).isoformat() if hours > 0 else None
+        state["is_scheduled"] = False
+        self._render_admin_gw_preview(chat_id, db, admin_uid, message_id)
+
+    def _handle_admin_gw_schedule_select(
+        self, chat_id: int, db, admin_uid: int, delay_hours: int, duration_hours: int, message_id: int | None = None
+    ) -> None:
+        state = self._admin_states.get(admin_uid)
+        if not state:
+            self._render_admin_giveaways_menu(chat_id, db, message_id)
+            return
+        starts_at = utc_now() + timedelta(hours=delay_hours)
+        ends_at = starts_at + timedelta(hours=duration_hours)
+        state["starts_at"] = starts_at.isoformat()
+        state["ends_at"] = ends_at.isoformat()
+        state["is_scheduled"] = True
+        self._render_admin_gw_preview(chat_id, db, admin_uid, message_id)
+
+    def _render_admin_gw_preview(
+        self, chat_id: int, db, admin_uid: int, message_id: int | None = None
+    ) -> None:
+        state = self._admin_states.get(admin_uid)
+        if not state:
+            self._render_admin_giveaways_menu(chat_id, db, message_id)
+            return
+
+        product = db.get(Product, state["product_id"])
+        prod_name = product.name if product else "N/A"
+        name = state["name"]
+        desc = state.get("description") or ""
+        ticket_count = state["ticket_count"]
+        winner_count = state["winner_count"]
+        prob = (winner_count / ticket_count) * 100 if ticket_count > 0 else 0
+        prob_str = f"{prob:g}"
+
+        starts_at = datetime.fromisoformat(state["starts_at"]) if state.get("starts_at") else utc_now()
+        ends_at = datetime.fromisoformat(state["ends_at"]) if state.get("ends_at") else None
+        is_scheduled = state.get("is_scheduled", False)
+
+        starts_str = starts_at.strftime('%Y-%m-%d %H:%M UTC')
+        ends_str = ends_at.strftime('%Y-%m-%d %H:%M UTC') if ends_at else "Until all prizes claimed"
+        status_str = "🟡 SCHEDULED" if is_scheduled else "🟢 ACTIVE (Immediate)"
+
+        desc_block = f"<i>{desc}</i>\n\n" if desc else ""
+        text = (
+            "🎉 <b>Giveaway Preview</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"🎁 <b>{name}</b>\n"
+            f"{desc_block}"
+            f"📦 <b>Prize:</b> {prod_name}\n"
+            f"🏆 <b>Winners:</b> {winner_count}\n"
+            f"🎟 <b>Tickets:</b> {ticket_count}\n"
+            f"🎯 <b>Win Chance:</b> {prob_str}%\n"
+            f"📅 <b>Starts:</b> {starts_str}\n"
+            f"📅 <b>Ends:</b> {ends_str}\n"
+            f"📊 <b>Status:</b> {status_str}\n\n"
+            "⚠️ <i>Winning numbers are generated cryptographically and cannot be changed after creation.</i>"
+        )
+        confirm_cb = "admin:gw:create_confirm:schedule" if is_scheduled else "admin:gw:create_confirm:activate"
+        confirm_btn_text = "⏰ Confirm & Schedule Giveaway" if is_scheduled else "✅ Confirm & Activate Giveaway"
+        buttons = [
+            [(confirm_btn_text, confirm_cb)],
+            [('❌ Cancel', 'admin:giveaways')],
+        ]
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    def _handle_admin_gw_create_confirm(
+        self, chat_id: int, db, admin_uid: int, action_type: str, message_id: int | None = None
+    ) -> None:
+        state = self._admin_states.pop(admin_uid, None)
+        if not state or not state.get("product_id") or not state.get("name"):
+            self._send_or_edit(
+                chat_id,
+                message_id,
+                "⚠️ Giveaway creation session expired. Please start again.",
+                keyboard([[('◀️ Back to Giveaways', 'admin:giveaways')]])
+            )
+            return
+
+        starts_at = datetime.fromisoformat(state["starts_at"]) if state.get("starts_at") else utc_now()
+        ends_at = datetime.fromisoformat(state["ends_at"]) if state.get("ends_at") else None
+
+        gw_svc = GiveawayService(db, self.settings)
+        try:
+            gw = gw_svc.create_giveaway(
+                name=state["name"],
+                product_id=state["product_id"],
+                ticket_count=state["ticket_count"],
+                winner_count=state["winner_count"],
+                starts_at=starts_at,
+                ends_at=ends_at,
+                description=state.get("description"),
+            )
+            if action_type == "activate":
+                gw = gw_svc.activate_giveaway(gw.id)
+                event_type = "GIVEAWAY_ACTIVATED"
+            elif action_type == "schedule":
+                gw = gw_svc.schedule_giveaway(gw.id, starts_at=starts_at, admin_user_id=admin_uid)
+                event_type = "GIVEAWAY_SCHEDULED"
+            else:
+                event_type = "GIVEAWAY_CREATED"
+
+            audit = AuditLog(
+                actor_type="admin",
+                actor_id=str(admin_uid),
+                event_type=event_type,
+                details={
+                    "giveaway_id": gw.id,
+                    "name": gw.name,
+                    "product_id": gw.product_id,
+                    "ticket_count": gw.ticket_count,
+                    "winner_count": gw.winner_count,
+                    "status": gw.status,
+                },
+            )
+            db.add(audit)
+            db.commit()
+
+            self._render_admin_giveaway_detail(chat_id, db, gw.id, 1, message_id)
+        except Exception as exc:
+            logger.error("admin_giveaway_creation_failed: %s", exc, exc_info=True)
+            self._send_or_edit(
+                chat_id,
+                message_id,
+                f"⚠️ Failed to create giveaway: {exc}",
+                keyboard([[('◀️ Back to Giveaways', 'admin:giveaways')]])
+            )
+
+    def _render_admin_giveaway_list(
+        self, chat_id: int, db, page: int = 1, message_id: int | None = None
+    ) -> None:
+        gws = list(db.scalars(select(Giveaway).order_by(Giveaway.created_at.desc())))
+        if not gws:
+            text = (
+                "🎉 <b>Giveaways List</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                "No giveaways found in the system.\n\n"
+                "Create your first giveaway campaign below:"
+            )
+            buttons = [
+                [('➕ Create Giveaway', 'admin:gw:create_start')],
+                [('◀️ Back', 'admin:giveaways')],
+            ]
+            self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+            return
+
+        total_items = len(gws)
+        page_size = 6
+        total_pages = max(1, math.ceil(total_items / page_size))
+        page = max(1, min(page, total_pages))
+        page_items = gws[(page - 1) * page_size : page * page_size]
+
+        status_emojis = {
+            "ACTIVE": "🟢",
+            "SCHEDULED": "🟡",
+            "DRAFT": "⚪",
+            "PAUSED": "⏸️",
+            "ENDED": "🏁",
+            "CANCELLED": "❌",
+        }
+
+        rows: list[list[Any]] = []
+        for gw in page_items:
+            emoji = status_emojis.get(gw.status, "⚪")
+            claimed = len(gw.winners)
+            btn_text = f"{emoji} {gw.name} ({claimed}/{gw.winner_count} 🏆)"
+            rows.append([(btn_text, f"admin:gw:manage:{gw.id}:{page}")])
+
+        if total_pages > 1:
+            prev_btn = ('◀️', f'admin:gw:list:{page - 1}') if page > 1 else (' ', 'noop')
+            page_btn = (f'{page} / {total_pages}', 'noop')
+            next_btn = ('▶️', f'admin:gw:list:{page + 1}') if page < total_pages else (' ', 'noop')
+            rows.append([prev_btn, page_btn, next_btn])
+
+        rows.append([('➕ Create Giveaway', 'admin:gw:create_start')])
+        rows.append([('◀️ Back', 'admin:giveaways')])
+
+        text = (
+            f"🎉 <b>Giveaways ({total_items})</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Select a giveaway to inspect or manage:"
+        )
+        self._send_or_edit(chat_id, message_id, text, keyboard(rows))
+
+    def _render_admin_giveaway_detail(
+        self, chat_id: int, db, giveaway_id: int, list_page: int = 1, message_id: int | None = None
+    ) -> None:
+        gw_svc = GiveawayService(db, self.settings)
+        gw = gw_svc.get_giveaway(giveaway_id)
+        if gw is None:
+            self._send_or_edit(
+                chat_id,
+                message_id,
+                "⚠️ Giveaway not found.",
+                keyboard([[('◀️ Back to List', f'admin:gw:list:{list_page}')]])
+            )
+            return
+
+        status_emojis = {
+            "ACTIVE": "🟢 ACTIVE",
+            "SCHEDULED": "🟡 SCHEDULED",
+            "DRAFT": "⚪ DRAFT",
+            "PAUSED": "⏸️ PAUSED",
+            "ENDED": "🏁 ENDED",
+            "CANCELLED": "❌ CANCELLED",
+        }
+        status_badge = status_emojis.get(gw.status, gw.status)
+        prod_name = gw.product.name if gw.product else "N/A"
+        stats = gw_svc.get_giveaway_statistics(gw.id)
+
+        starts_str = gw.starts_at.strftime('%Y-%m-%d %H:%M UTC') if gw.starts_at else "N/A"
+        ends_str = gw.ends_at.strftime('%Y-%m-%d %H:%M UTC') if gw.ends_at else "Until claimed"
+
+        desc_block = f"<i>{gw.description}</i>\n\n" if gw.description else ""
+        text = (
+            f"🎉 <b>{gw.name}</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"{desc_block}"
+            f"📦 <b>Product:</b> {prod_name}\n"
+            f"📊 <b>Status:</b> {status_badge}\n"
+            f"🏆 <b>Winners:</b> {stats.claimed_winners} / {stats.winner_count}\n"
+            f"🎟 <b>Tickets:</b> {stats.total_tickets}\n"
+            f"📈 <b>Attempts:</b> {stats.total_attempts}\n"
+            f"👥 <b>Participants:</b> {stats.unique_participants}\n"
+            f"🎯 <b>Win Chance:</b> {stats.win_probability_percent}%\n"
+            f"📅 <b>Starts:</b> {starts_str}\n"
+            f"📅 <b>Ends:</b> {ends_str}"
+        )
+
+        rows: list[list[Any]] = []
+        if gw.status == "ACTIVE":
+            rows.append([
+                ('⏸️ Pause', f'admin:gw:pause:{gw.id}'),
+                ('⛔ End', f'admin:gw:end_conf:{gw.id}'),
+                ('❌ Cancel', f'admin:gw:cancel_conf:{gw.id}')
+            ])
+            rows.append([
+                ('📊 Statistics', f'admin:gw:stats:{gw.id}'),
+                ('🏆 Winners', f'admin:gw:winners:{gw.id}'),
+            ])
+            rows.append([('🎟 Tickets', f'admin:gw:tickets:{gw.id}')])
+        elif gw.status == "PAUSED":
+            rows.append([
+                ('▶️ Resume', f'admin:gw:resume:{gw.id}'),
+                ('❌ Cancel', f'admin:gw:cancel_conf:{gw.id}'),
+            ])
+            rows.append([
+                ('📊 Statistics', f'admin:gw:stats:{gw.id}'),
+                ('🏆 Winners', f'admin:gw:winners:{gw.id}'),
+            ])
+            rows.append([('🎟 Tickets', f'admin:gw:tickets:{gw.id}')])
+        elif gw.status == "SCHEDULED":
+            rows.append([
+                ('▶️ Activate Now', f'admin:gw:activate:{gw.id}'),
+                ('❌ Cancel', f'admin:gw:cancel_conf:{gw.id}'),
+            ])
+            rows.append([('📊 Statistics', f'admin:gw:stats:{gw.id}')])
+        elif gw.status == "ENDED":
+            rows.append([
+                ('📊 Statistics', f'admin:gw:stats:{gw.id}'),
+                ('🏆 Winners', f'admin:gw:winners:{gw.id}'),
+            ])
+            rows.append([('🎟 Tickets Audit', f'admin:gw:tickets:{gw.id}')])
+        elif gw.status == "CANCELLED":
+            rows.append([
+                ('📊 Statistics', f'admin:gw:stats:{gw.id}'),
+                ('🏆 Winners', f'admin:gw:winners:{gw.id}'),
+            ])
+
+        rows.append([('◀️ Back to List', f'admin:gw:list:{list_page}')])
+        self._send_or_edit(chat_id, message_id, text, keyboard(rows))
+
+    def _handle_admin_gw_pause(
+        self, chat_id: int, db, admin_uid: int, giveaway_id: int, message_id: int | None = None
+    ) -> None:
+        gw_svc = GiveawayService(db, self.settings)
+        try:
+            gw_svc.pause_giveaway(giveaway_id)
+            db.add(AuditLog(
+                actor_type="admin",
+                actor_id=str(admin_uid),
+                event_type="GIVEAWAY_PAUSED",
+                details={"giveaway_id": giveaway_id},
+            ))
+            db.commit()
+        except Exception as exc:
+            logger.warning("admin_pause_giveaway_failed: %s", exc)
+        self._render_admin_giveaway_detail(chat_id, db, giveaway_id, 1, message_id)
+
+    def _handle_admin_gw_resume(
+        self, chat_id: int, db, admin_uid: int, giveaway_id: int, message_id: int | None = None
+    ) -> None:
+        gw_svc = GiveawayService(db, self.settings)
+        try:
+            gw_svc.activate_giveaway(giveaway_id)
+            db.add(AuditLog(
+                actor_type="admin",
+                actor_id=str(admin_uid),
+                event_type="GIVEAWAY_RESUMED",
+                details={"giveaway_id": giveaway_id},
+            ))
+            db.commit()
+        except Exception as exc:
+            logger.warning("admin_resume_giveaway_failed: %s", exc)
+        self._render_admin_giveaway_detail(chat_id, db, giveaway_id, 1, message_id)
+
+    def _handle_admin_gw_activate_scheduled(
+        self, chat_id: int, db, admin_uid: int, giveaway_id: int, message_id: int | None = None
+    ) -> None:
+        gw_svc = GiveawayService(db, self.settings)
+        try:
+            gw_svc.activate_giveaway(giveaway_id)
+            db.add(AuditLog(
+                actor_type="admin",
+                actor_id=str(admin_uid),
+                event_type="GIVEAWAY_ACTIVATED",
+                details={"giveaway_id": giveaway_id},
+            ))
+            db.commit()
+        except Exception as exc:
+            logger.warning("admin_activate_scheduled_failed: %s", exc)
+        self._render_admin_giveaway_detail(chat_id, db, giveaway_id, 1, message_id)
+
+    def _render_admin_gw_end_confirm(
+        self, chat_id: int, db, giveaway_id: int, message_id: int | None = None
+    ) -> None:
+        gw = db.get(Giveaway, giveaway_id)
+        name = gw.name if gw else f"Giveaway #{giveaway_id}"
+        text = (
+            f"⚠️ <b>End Giveaway?</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"Are you sure you want to end <b>{name}</b>?\n\n"
+            "After ending:\n"
+            "• No new participants or attempts will be accepted.\n"
+            "• Unclaimed winning tickets will remain unclaimed.\n"
+            "• Winning numbers cannot change."
+        )
+        buttons = [
+            [('⚠️ Yes, End Giveaway', f'admin:gw:end:{giveaway_id}')],
+            [('↩️ Back', f'admin:gw:manage:{giveaway_id}:1')],
+        ]
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    def _handle_admin_gw_end(
+        self, chat_id: int, db, admin_uid: int, giveaway_id: int, message_id: int | None = None
+    ) -> None:
+        gw_svc = GiveawayService(db, self.settings)
+        try:
+            gw_svc.end_giveaway(giveaway_id)
+            db.add(AuditLog(
+                actor_type="admin",
+                actor_id=str(admin_uid),
+                event_type="GIVEAWAY_ENDED",
+                details={"giveaway_id": giveaway_id},
+            ))
+            db.commit()
+        except Exception as exc:
+            logger.warning("admin_end_giveaway_failed: %s", exc)
+        self._render_admin_giveaway_detail(chat_id, db, giveaway_id, 1, message_id)
+
+    def _render_admin_gw_cancel_confirm(
+        self, chat_id: int, db, giveaway_id: int, message_id: int | None = None
+    ) -> None:
+        gw = db.get(Giveaway, giveaway_id)
+        name = gw.name if gw else f"Giveaway #{giveaway_id}"
+        text = (
+            f"⚠️ <b>Cancel Giveaway?</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"Are you sure you want to cancel <b>{name}</b>?\n\n"
+            "The campaign will be permanently marked as CANCELLED."
+        )
+        buttons = [
+            [('⚠️ Yes, Cancel Giveaway', f'admin:gw:cancel:{giveaway_id}')],
+            [('↩️ Back', f'admin:gw:manage:{giveaway_id}:1')],
+        ]
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    def _handle_admin_gw_cancel(
+        self, chat_id: int, db, admin_uid: int, giveaway_id: int, message_id: int | None = None
+    ) -> None:
+        gw_svc = GiveawayService(db, self.settings)
+        try:
+            gw_svc.cancel_giveaway(giveaway_id)
+            db.add(AuditLog(
+                actor_type="admin",
+                actor_id=str(admin_uid),
+                event_type="GIVEAWAY_CANCELLED",
+                details={"giveaway_id": giveaway_id},
+            ))
+            db.commit()
+        except Exception as exc:
+            logger.warning("admin_cancel_giveaway_failed: %s", exc)
+        self._render_admin_giveaway_detail(chat_id, db, giveaway_id, 1, message_id)
+
+    def _render_admin_gw_stats(
+        self, chat_id: int, db, giveaway_id: int, message_id: int | None = None
+    ) -> None:
+        gw_svc = GiveawayService(db, self.settings)
+        gw = gw_svc.get_giveaway(giveaway_id)
+        if gw is None:
+            self._send_or_edit(
+                chat_id,
+                message_id,
+                "⚠️ Giveaway not found.",
+                keyboard([[('◀️ Back', 'admin:gw:list:1')]])
+            )
+            return
+
+        stats = gw_svc.get_giveaway_statistics(gw.id)
+        text = (
+            f"📊 <b>Giveaway Statistics</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"🎁 <b>{gw.name}</b>\n\n"
+            f"🎟 Total tickets: <b>{stats.total_tickets}</b>\n"
+            f"🏆 Total winners: <b>{stats.winner_count}</b>\n"
+            f"✅ Claimed prizes: <b>{stats.claimed_winners}</b>\n"
+            f"⏳ Remaining prizes: <b>{stats.remaining_prizes}</b>\n\n"
+            f"👥 Unique participants: <b>{stats.unique_participants}</b>\n"
+            f"🎯 Total attempts: <b>{stats.total_attempts}</b>\n\n"
+            f"😔 Losses: <b>{stats.losses}</b>\n"
+            f"🏆 Wins: <b>{stats.wins}</b>\n"
+            f"🔒 Already claimed: <b>{stats.already_claimed}</b>\n\n"
+            f"🎯 Win probability: <b>{stats.win_probability_percent}%</b>"
+        )
+        buttons = [[('◀️ Back', f'admin:gw:manage:{gw.id}:1')]]
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    def _render_admin_gw_winners(
+        self, chat_id: int, db, giveaway_id: int, message_id: int | None = None
+    ) -> None:
+        gw = db.get(Giveaway, giveaway_id)
+        if gw is None:
+            self._send_or_edit(
+                chat_id,
+                message_id,
+                "⚠️ Giveaway not found.",
+                keyboard([[('◀️ Back', 'admin:gw:list:1')]])
+            )
+            return
+
+        text_lines = [
+            f"🏆 <b>Giveaway Winners — {gw.name}</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"Claimed: <b>{len(gw.winners)} / {gw.winner_count}</b>\n"
+        ]
+
+        if not gw.winners:
+            text_lines.append("<i>No prizes claimed yet.</i>")
+        else:
+            for w in gw.winners:
+                u_name = w.user.first_name if w.user and w.user.first_name else (f"@{w.user.username}" if w.user and w.user.username else f"User #{w.user_id}")
+                text_lines.append(
+                    f"🎟 Ticket <b>#{w.ticket.number:02d}</b>\n"
+                    f"👤 Winner: <b>{u_name}</b>\n"
+                    f"📦 Prize Status: <b>{w.fulfillment_status}</b>\n"
+                )
+
+        buttons = [[('◀️ Back', f'admin:gw:manage:{gw.id}:1')]]
+        self._send_or_edit(chat_id, message_id, "\n".join(text_lines), keyboard(buttons))
+
+    def _render_admin_gw_tickets(
+        self, chat_id: int, db, giveaway_id: int, message_id: int | None = None
+    ) -> None:
+        gw = db.get(Giveaway, giveaway_id)
+        if gw is None:
+            self._send_or_edit(
+                chat_id,
+                message_id,
+                "⚠️ Giveaway not found.",
+                keyboard([[('◀️ Back', 'admin:gw:list:1')]])
+            )
+            return
+
+        tickets = sorted(gw.tickets, key=lambda t: t.number)
+        is_ended = (gw.status == "ENDED")
+
+        text_lines = [
+            f"🎟 <b>Ticket Overview — {gw.name}</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+        ]
+
+        if not is_ended:
+            text_lines.append("🔒 <i>Winning numbers are hidden while the giveaway is active/paused/scheduled.</i>\n")
+            for t in tickets:
+                status_str = "Claimed" if t.claimed_by_user_id is not None else "Available"
+                text_lines.append(f"#{t.number:02d} — {status_str}")
+        else:
+            text_lines.append("🏁 <b>Final Ticket Audit:</b>\n")
+            for t in tickets:
+                if t.is_winner:
+                    if t.claimed_by_user_id is not None and t.winner_record:
+                        u_name = t.winner_record.user.first_name if t.winner_record.user else f"User #{t.winner_record.user_id}"
+                        status_str = f"🏆 WIN ({u_name})"
+                    else:
+                        status_str = "🏆 WIN (Unclaimed)"
+                else:
+                    status_str = "LOSS"
+                text_lines.append(f"#{t.number:02d} — {status_str}")
+
+        buttons = [[('◀️ Back', f'admin:gw:manage:{gw.id}:1')]]
+        self._send_or_edit(chat_id, message_id, "\n".join(text_lines), keyboard(buttons))
 
     def _show_account(self, chat_id: int, db, user: dict, message_id: int | None = None) -> None:
         uid = user["id"]

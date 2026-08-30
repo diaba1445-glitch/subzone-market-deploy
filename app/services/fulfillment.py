@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from ..config import Settings
 from ..logging_config import log_event
-from ..models import AuditLog, Order, Provider as ProviderRow, SupplierOrder, SupplierTransaction
+from ..models import AuditLog, GiveawayWinner, Order, Provider as ProviderRow, SupplierOrder, SupplierTransaction
 from ..pricing import calculate_profit, money
 from ..providers.base import (
     AuthenticationError,
@@ -248,7 +248,8 @@ class FulfillmentService:
 
             current_cost = money(order.product.supplier_cost * order.quantity)
             current_profit = calculate_profit(order.customer_amount, current_cost, order.payment_fee, order.risk_reserve)
-            if current_profit < money(self.settings.min_profit):
+            is_giveaway = (order.payment is not None and order.payment.wallet_method == "giveaway")
+            if not is_giveaway and current_profit < money(self.settings.min_profit):
                 if order.status != OrderStatus.FULFILLMENT_REVIEW.value:
                     self._transition(order, OrderStatus.FULFILLMENT_REVIEW, "margin-protection", "FULFILLMENT_REVIEW")
                 order.failure_reason = "Current margin is below the configured minimum"
@@ -571,3 +572,15 @@ class FulfillmentService:
         validate_transition(old, target)
         order.status = target.value
         self.db.add(AuditLog(order_id=order.id, actor_type="system", actor_id=actor_id, event_type=event_type, from_state=old, to_state=target.value))
+        self._sync_giveaway_winner_status(order, target)
+
+    def _sync_giveaway_winner_status(self, order: Order, target: OrderStatus) -> None:
+        winner = self.db.scalar(select(GiveawayWinner).where(GiveawayWinner.order_id == order.id))
+        if winner is not None:
+            if target == OrderStatus.FULFILLED:
+                winner.fulfillment_status = "FULFILLED"
+            elif target in {OrderStatus.FULFILLMENT_REVIEW, OrderStatus.FAILED}:
+                winner.fulfillment_status = "FAILED"
+            elif target in {OrderStatus.FULFILLMENT_PROCESSING, OrderStatus.FULFILLMENT_PENDING}:
+                winner.fulfillment_status = "PROCESSING" if target == OrderStatus.FULFILLMENT_PROCESSING else "PENDING"
+            winner.updated_at = datetime.now(UTC)

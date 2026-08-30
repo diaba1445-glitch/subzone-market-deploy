@@ -3,10 +3,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, JSON, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
+from .state_machine import GiveawayStatus
 
 
 def utc_now() -> datetime:
@@ -516,3 +517,118 @@ class SupportMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     conversation: Mapped["SupportConversation"] = relationship(back_populates="messages")
+
+
+class Giveaway(Base):
+    __tablename__ = "giveaways"
+    __table_args__ = (
+        CheckConstraint("winner_count >= 1 AND ticket_count >= 1 AND winner_count <= ticket_count", name="chk_giveaways_counts"),
+        Index("ix_giveaways_status", "status"),
+        Index("ix_giveaways_status_dates", "status", "starts_at", "ends_at"),
+        Index("ix_giveaways_product_id", "product_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="RESTRICT"), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    winner_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    ticket_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default=GiveawayStatus.DRAFT.value, server_default="DRAFT", nullable=False)
+    starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    product: Mapped["Product"] = relationship()
+    tickets: Mapped[list["GiveawayTicket"]] = relationship(back_populates="giveaway", cascade="all, delete-orphan")
+    participants: Mapped[list["GiveawayParticipant"]] = relationship(back_populates="giveaway", cascade="all, delete-orphan")
+    winners: Mapped[list["GiveawayWinner"]] = relationship(back_populates="giveaway", cascade="all, delete-orphan")
+    attempts: Mapped[list["GiveawayAttempt"]] = relationship(back_populates="giveaway", cascade="all, delete-orphan")
+
+
+class GiveawayTicket(Base):
+    __tablename__ = "giveaway_tickets"
+    __table_args__ = (
+        UniqueConstraint("giveaway_id", "number", name="uq_giveaway_tickets_gw_num"),
+        Index("ix_giveaway_tickets_winner_claimed", "giveaway_id", "is_winner", "claimed_by_user_id"),
+        Index("ix_giveaway_tickets_claimed_user", "claimed_by_user_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    giveaway_id: Mapped[int] = mapped_column(ForeignKey("giveaways.id", ondelete="CASCADE"), nullable=False)
+    number: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_winner: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    claimed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    giveaway: Mapped["Giveaway"] = relationship(back_populates="tickets")
+    claimed_by: Mapped["User | None"] = relationship()
+    winner_record: Mapped["GiveawayWinner | None"] = relationship(back_populates="ticket", uselist=False)
+
+
+class GiveawayParticipant(Base):
+    __tablename__ = "giveaway_participants"
+    __table_args__ = (
+        UniqueConstraint("giveaway_id", "user_id", name="uq_giveaway_participants_gw_user"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    giveaway_id: Mapped[int] = mapped_column(ForeignKey("giveaways.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    last_attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    is_winner: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    giveaway: Mapped["Giveaway"] = relationship(back_populates="participants")
+    user: Mapped["User"] = relationship()
+
+
+class GiveawayWinner(Base):
+    __tablename__ = "giveaway_winners"
+    __table_args__ = (
+        UniqueConstraint("giveaway_id", "user_id", name="uq_giveaway_winners_gw_user"),
+        UniqueConstraint("ticket_id", name="uq_giveaway_winners_ticket"),
+        UniqueConstraint("order_id", name="uq_giveaway_winners_order"),
+        Index("ix_giveaway_winners_gw_status", "giveaway_id", "fulfillment_status"),
+        Index("ix_giveaway_winners_user", "user_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    giveaway_id: Mapped[int] = mapped_column(ForeignKey("giveaways.id", ondelete="RESTRICT"), nullable=False)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    ticket_id: Mapped[int] = mapped_column(ForeignKey("giveaway_tickets.id", ondelete="RESTRICT"), nullable=False)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="RESTRICT"), nullable=False)
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id", ondelete="SET NULL"), nullable=True)
+    fulfillment_status: Mapped[str] = mapped_column(String(30), default="PENDING", server_default="PENDING", nullable=False)
+    won_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    giveaway: Mapped["Giveaway"] = relationship(back_populates="winners")
+    user: Mapped["User"] = relationship()
+    ticket: Mapped["GiveawayTicket"] = relationship(back_populates="winner_record")
+    product: Mapped["Product"] = relationship()
+    order: Mapped["Order | None"] = relationship()
+
+
+class GiveawayAttempt(Base):
+    __tablename__ = "giveaway_attempts"
+    __table_args__ = (
+        Index("ix_giveaway_attempts_gw_user_time", "giveaway_id", "user_id", "attempted_at"),
+        Index("ix_giveaway_attempts_gw_result", "giveaway_id", "result"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    giveaway_id: Mapped[int] = mapped_column(ForeignKey("giveaways.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    ticket_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    result: Mapped[str] = mapped_column(String(20), nullable=False)  # WIN, LOSS, ALREADY_CLAIMED
+    attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    giveaway: Mapped["Giveaway"] = relationship(back_populates="attempts")
+    user: Mapped["User"] = relationship()

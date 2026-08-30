@@ -13,6 +13,7 @@ from .providers.payment_gateway import Sha7nawyPaymentProvider
 from .providers.registry import get_supplier_provider
 from .services.catalog import CatalogService
 from .services.fulfillment import FulfillmentService
+from .services.giveaway_service import GiveawayService
 from .services.notifications import NotificationService
 from .services.payments import PaymentService
 
@@ -153,6 +154,15 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
                     )
                 finally:
                     db.close()
+
+        # ---- Giveaway Lifecycle Synchronization (Phase 1F) ----
+        db = SessionLocal()
+        try:
+            GiveawayService(db, settings).sync_giveaway_lifecycle()
+        except Exception:
+            logger.exception("giveaway_lifecycle_sync_job_failed")
+        finally:
+            db.close()
 
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=settings.fulfillment_poll_seconds)
