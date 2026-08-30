@@ -952,6 +952,11 @@ class TelegramBot:
             return None, None
         return product, prov
 
+    def _extract_product_cost_usdt(self, db, product: Product) -> Decimal | None:
+        """Extract the unit supplier acquisition cost in USDT if available."""
+        return SupplierCapacityService(db, self.settings).extract_supplier_cost_usdt(product)
+
+
     def _render_catmgr_providers(self, chat_id: int, db, message_id: int | None = None) -> None:
         """Provider selection screen — shows every active provider with product count and global store reorder."""
         providers = list(
@@ -1778,12 +1783,16 @@ class TelegramBot:
                 state["action"] = "confirm_price_change"
                 state["new_price"] = new_price
 
+                cost_usdt = state.get("cost_usdt")
+                cost_line = f"Original price:\n{cost_usdt} USDT\n\n" if cost_usdt is not None else ""
+
                 confirm_text = (
                     f"⚠️ Confirm Price Change\n\n"
                     f"Product:\n"
                     f"{state['product_name']}\n\n"
                     f"Old price:\n"
                     f"{state['current_price']} {state['currency']}\n\n"
+                    f"{cost_line}"
                     f"New price:\n"
                     f"{new_price} {state['currency']}\n\n"
                     f"Are you sure?"
@@ -2790,22 +2799,26 @@ class TelegramBot:
             return
 
         current_price = resolve_final_price(product)
+        cost_usdt = self._extract_product_cost_usdt(db, product)
         self._admin_states[admin_user_id] = {
             "action": "awaiting_price_input",
             "product_id": product.id,
             "product_name": product.name,
             "current_price": current_price,
             "currency": product.currency,
+            "cost_usdt": cost_usdt,
             "slug": slug,
             "chat_id": chat_id,
             "message_id": message_id,
             "created_at": time.time(),
         }
+        cost_line = f"Original price:\n{cost_usdt} USDT\n\n" if cost_usdt is not None else ""
         text = (
             f"\U0001f4b0 Change Price\n\n"
             f"{product.name}\n\n"
             f"Current price:\n"
             f"{current_price} {product.currency}\n\n"
+            f"{cost_line}"
             f"Send the new price:"
         )
         self._send_or_edit(chat_id, message_id, text,
@@ -3748,22 +3761,26 @@ class TelegramBot:
             return
 
         current_price = resolve_final_price(product)
+        cost_usdt = self._extract_product_cost_usdt(db, product)
         self._admin_states[admin_user_id] = {
             "action": "awaiting_price_input",
             "product_id": product.id,
             "product_name": product.name,
             "current_price": current_price,
             "currency": product.currency,
+            "cost_usdt": cost_usdt,
             "chat_id": chat_id,
             "message_id": message_id,
             "created_at": time.time(),
         }
 
+        cost_line = f"Original price:\n{cost_usdt} USDT\n\n" if cost_usdt is not None else ""
         text = (
             f"💰 Change Price\n\n"
             f"{product.name}\n\n"
             f"Current price:\n"
             f"{current_price} {product.currency}\n\n"
+            f"{cost_line}"
             f"Send the new price:"
         )
         self._send_or_edit(

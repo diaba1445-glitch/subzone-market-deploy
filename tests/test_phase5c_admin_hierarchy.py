@@ -709,6 +709,33 @@ class TestCatmgrPriceList:
         assert "Price Updated" in content
         assert "250" in content
 
+    def test_catmgr_price_change_shows_original_usdt_cost(self, bot_setup):
+        """When changing price, prompt and confirmation must show the original provider cost in USDT."""
+        _, client, bot, db = bot_setup
+        ix = _make_provider(db, "insightx", "InsightX", 1)
+        prod = _make_product(db, ix, name="Bolt Pro 1 Year", price=Decimal("1495.00"), visible=True)
+        prod.product_metadata = {
+            "supplier_currency": "USDT",
+            "supplier_source_cost": "18.00",
+            "supplier_source_cost_usdt": "18.00",
+        }
+        db.commit()
+
+        # Step 1: Admin taps product to change price
+        _callback(bot, ADMIN, f"admin:catmgr_chprice:{prod.id}:insightx")
+        content = _msg_content(client)
+        assert "Change Price" in content
+        assert "Bolt Pro 1 Year" in content
+        assert "Current price:\n1495.00 EGP" in content
+        assert "Original price:\n18.00 USDT" in content
+
+        # Step 2: Admin inputs new price number
+        _text(bot, ADMIN, "1600.00")
+        confirm_content = client.sent_messages[-1]["text"]
+        assert "Confirm Price Change" in confirm_content
+        assert "Original price:\n18.00 USDT" in confirm_content
+        assert "1600.00 EGP" in confirm_content
+
     def test_catmgr_price_change_cancel_cleans_state(self, bot_setup):
         """Admin clicking cancel during price input aborts and cleans state."""
         _, client, bot, db = bot_setup
