@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import math
 import time
@@ -130,7 +131,7 @@ class TelegramClient:
         return payload.get("result")
 
     def send_message(self, telegram_user_id: int, text: str, reply_markup: dict | None = None) -> Any:
-        data: dict[str, Any] = {"chat_id": telegram_user_id, "text": text}
+        data: dict[str, Any] = {"chat_id": telegram_user_id, "text": text, "parse_mode": "HTML"}
         if reply_markup:
             data["reply_markup"] = reply_markup
         return self._call("sendMessage", data)
@@ -173,7 +174,7 @@ class TelegramClient:
         return payload.get("result")
 
     def edit_message_text(self, chat_id: int, message_id: int, text: str, reply_markup: dict | None = None) -> Any:
-        data: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id, "text": text}
+        data: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id, "text": text, "parse_mode": "HTML"}
         if reply_markup:
             data["reply_markup"] = reply_markup
         try:
@@ -3729,12 +3730,14 @@ class TelegramBot:
             for gw in active_giveaways:
                 prob = (gw.winner_count / gw.ticket_count) * 100 if gw.ticket_count > 0 else 0
                 prob_str = f"{prob:g}"
+                gw_name_safe = html.escape(gw.name)
                 text_parts.append(
-                    f"🎁 <b>{gw.name}</b>\n\n"
+                    f"🎁 <b>{gw_name_safe}</b>\n\n"
                     f"🏆 {gw.winner_count} Winner{'s' if gw.winner_count > 1 else ''}\n"
                     f"🎟 {gw.ticket_count} Numbers\n"
                     f"🎯 {prob_str}% Chance to Win\n"
                 )
+                # Button labels are not HTML-parsed by Telegram — use raw name
                 rows.append([(f"🎁 Participate — {gw.name}", f"giveaway:{gw.id}")])
 
             rows.append([('◀️ Back to Store', 'store')])
@@ -3766,12 +3769,12 @@ class TelegramBot:
         if db_user:
             participant = gw_svc.get_user_participation(gw.id, db_user.id)
             if participant and participant.is_winner:
-                prod_name = gw.product.name if gw.product else gw.name
+                prod_name_safe = html.escape(gw.product.name if gw.product else gw.name)
                 self._send_or_edit(
                     chat_id,
                     message_id,
                     f"🏆 <b>You already won this Giveaway!</b>\n\n"
-                    f"🎁 <b>{prod_name}</b>\n\n"
+                    f"🎁 <b>{prod_name_safe}</b>\n\n"
                     f"📦 Your prize is secured in your orders.",
                     keyboard([
                         [('📦 My Orders', 'orders')],
@@ -3783,9 +3786,10 @@ class TelegramBot:
         prob = (gw.winner_count / gw.ticket_count) * 100 if gw.ticket_count > 0 else 0
         prob_str = f"{prob:g}"
 
-        desc_block = f"{gw.description}\n\n" if gw.description else ""
+        gw_name_safe = html.escape(gw.name)
+        desc_block = f"{html.escape(gw.description)}\n\n" if gw.description else ""
         text = (
-            f"🎁 <b>{gw.name}</b>\n"
+            f"🎁 <b>{gw_name_safe}</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"{desc_block}"
             f"🏆 Winners: <b>{gw.winner_count}</b>\n"
@@ -3830,11 +3834,11 @@ class TelegramBot:
 
         if result.type == AttemptResultType.WIN:
             gw = gw_svc.get_giveaway(giveaway_id)
-            prod_name = gw.product.name if gw and gw.product else (gw.name if gw else "Prize")
+            prod_name_safe = html.escape(gw.product.name if gw and gw.product else (gw.name if gw else "Prize"))
             text = (
                 "🎉 <b>CONGRATULATIONS!</b> 🎉\n\n"
                 "You won!\n\n"
-                f"🎁 <b>{prod_name}</b>\n"
+                f"🎁 <b>{prod_name_safe}</b>\n"
                 f"🎟 Winning Number: <b>#{ticket_number:02d}</b>\n\n"
                 "✅ Prize secured!\n"
                 "Your subscription is being delivered."
@@ -3877,10 +3881,10 @@ class TelegramBot:
 
         elif result.type == AttemptResultType.ALREADY_WON:
             gw = gw_svc.get_giveaway(giveaway_id)
-            prod_name = gw.product.name if gw and gw.product else (gw.name if gw else "Prize")
+            prod_name_safe = html.escape(gw.product.name if gw and gw.product else (gw.name if gw else "Prize"))
             text = (
                 "🏆 <b>You already won this Giveaway!</b>\n\n"
-                f"🎁 <b>{prod_name}</b>\n\n"
+                f"🎁 <b>{prod_name_safe}</b>\n\n"
                 "📦 Prize status: In My Orders"
             )
             buttons = [
@@ -4229,12 +4233,13 @@ class TelegramBot:
         starts_str = gw.starts_at.strftime('%Y-%m-%d %H:%M UTC') if gw.starts_at else "N/A"
         ends_str = gw.ends_at.strftime('%Y-%m-%d %H:%M UTC') if gw.ends_at else "Until claimed"
 
-        desc_block = f"<i>{gw.description}</i>\n\n" if gw.description else ""
+        gw_name_safe = html.escape(gw.name)
+        desc_block = f"<i>{html.escape(gw.description)}</i>\n\n" if gw.description else ""
         text = (
-            f"🎉 <b>{gw.name}</b>\n"
+            f"🎉 <b>{gw_name_safe}</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"{desc_block}"
-            f"📦 <b>Product:</b> {prod_name}\n"
+            f"📦 <b>Product:</b> {html.escape(prod_name)}\n"
             f"📊 <b>Status:</b> {status_badge}\n"
             f"🏆 <b>Winners:</b> {stats.claimed_winners} / {stats.winner_count}\n"
             f"🎟 <b>Tickets:</b> {stats.total_tickets}\n"
@@ -4456,8 +4461,9 @@ class TelegramBot:
             )
             return
 
+        gw_name_safe = html.escape(gw.name)
         text_lines = [
-            f"🏆 <b>Giveaway Winners — {gw.name}</b>\n"
+            f"🏆 <b>Giveaway Winners — {gw_name_safe}</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"Claimed: <b>{len(gw.winners)} / {gw.winner_count}</b>\n"
         ]
@@ -4466,11 +4472,12 @@ class TelegramBot:
             text_lines.append("<i>No prizes claimed yet.</i>")
         else:
             for w in gw.winners:
-                u_name = w.user.first_name if w.user and w.user.first_name else (f"@{w.user.username}" if w.user and w.user.username else f"User #{w.user_id}")
+                raw_u_name = w.user.first_name if w.user and w.user.first_name else (f"@{w.user.username}" if w.user and w.user.username else f"User #{w.user_id}")
+                u_name = html.escape(raw_u_name)
                 text_lines.append(
                     f"🎟 Ticket <b>#{w.ticket.number:02d}</b>\n"
                     f"👤 Winner: <b>{u_name}</b>\n"
-                    f"📦 Prize Status: <b>{w.fulfillment_status}</b>\n"
+                    f"📦 Prize Status: <b>{html.escape(w.fulfillment_status)}</b>\n"
                 )
 
         buttons = [[('◀️ Back', f'admin:gw:manage:{gw.id}:1')]]
@@ -4479,6 +4486,17 @@ class TelegramBot:
     def _render_admin_gw_tickets(
         self, chat_id: int, db, giveaway_id: int, message_id: int | None = None
     ) -> None:
+        """Admin-only ticket overview.
+
+        Security: caller MUST verify self._is_admin(user_id) before calling.
+        Winning ticket visibility is scoped strictly to this admin path.
+        Customer-facing handlers never call this method.
+
+        For ACTIVE / PAUSED / SCHEDULED: shows winning tickets to admins so
+        they can monitor the campaign in real time.
+        For ENDED: shows the final audit view with WIN/LOSS labels.
+        """
+
         gw = db.get(Giveaway, giveaway_id)
         if gw is None:
             self._send_or_edit(
@@ -4490,29 +4508,59 @@ class TelegramBot:
             return
 
         tickets = sorted(gw.tickets, key=lambda t: t.number)
-        is_ended = (gw.status == "ENDED")
+        is_ended = gw.status == "ENDED"
 
-        text_lines = [
-            f"🎟 <b>Ticket Overview — {gw.name}</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-        ]
+        gw_name_safe = html.escape(gw.name)
 
-        if not is_ended:
-            text_lines.append("🔒 <i>Winning numbers are hidden while the giveaway is active/paused/scheduled.</i>\n")
-            for t in tickets:
-                status_str = "Claimed" if t.claimed_by_user_id is not None else "Available"
-                text_lines.append(f"#{t.number:02d} — {status_str}")
-        else:
-            text_lines.append("🏁 <b>Final Ticket Audit:</b>\n")
+        if is_ended:
+            # --- Final audit view ---
+            text_lines = [
+                f"🎟 <b>Ticket Audit — {gw_name_safe}</b>",
+                "━━━━━━━━━━━━━━━━━━━━",
+                "🏁 <b>Final Ticket Audit:</b>",
+                "",
+            ]
             for t in tickets:
                 if t.is_winner:
                     if t.claimed_by_user_id is not None and t.winner_record:
-                        u_name = t.winner_record.user.first_name if t.winner_record.user else f"User #{t.winner_record.user_id}"
-                        status_str = f"🏆 WIN ({u_name})"
+                        u = t.winner_record.user
+                        raw_name = u.first_name if u else f"User #{t.winner_record.user_id}"
+                        u_name = html.escape(str(raw_name))
+                        status_str = f"🏆 WIN — {u_name}"
                     else:
                         status_str = "🏆 WIN (Unclaimed)"
                 else:
                     status_str = "LOSS"
+                text_lines.append(f"#{t.number:02d} — {status_str}")
+        else:
+            # --- Live view: admins can see winning tickets ---
+            total = len(tickets)
+            winning_count = sum(1 for t in tickets if t.is_winner)
+            claimed_count = sum(1 for t in tickets if t.claimed_by_user_id is not None)
+            claimed_winners = sum(
+                1 for t in tickets if t.is_winner and t.claimed_by_user_id is not None
+            )
+            remaining_prizes = winning_count - claimed_winners
+
+            text_lines = [
+                f"🎟 <b>Ticket Overview — {gw_name_safe}</b>",
+                "━━━━━━━━━━━━━━━━━━━━",
+                f"🏆 Winners: <b>{claimed_winners} / {winning_count}</b>",
+                f"🎟 Claimed: <b>{claimed_count} / {total}</b>",
+                f"🎁 Remaining prizes: <b>{remaining_prizes}</b>",
+                "",
+            ]
+            for t in tickets:
+                if t.is_winner:
+                    if t.claimed_by_user_id is not None and t.winner_record:
+                        u = t.winner_record.user
+                        raw_name = u.first_name if u else f"User #{t.winner_record.user_id}"
+                        u_name = html.escape(str(raw_name))
+                        status_str = f"🏆 WIN — {u_name}"
+                    else:
+                        status_str = "🏆 Winning"
+                else:
+                    status_str = "Claimed" if t.claimed_by_user_id is not None else "Available"
                 text_lines.append(f"#{t.number:02d} — {status_str}")
 
         buttons = [[('◀️ Back', f'admin:gw:manage:{gw.id}:1')]]

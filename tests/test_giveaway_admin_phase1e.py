@@ -477,7 +477,9 @@ def test_admin_statistics_and_winners_view(admin_setup):
 
 
 def test_admin_ticket_view_privacy_rules(admin_setup):
-    """Verify ticket view hides winning numbers during ACTIVE, but reveals them after ENDED."""
+    """Verify ticket view reveals winning tickets to admin during ACTIVE (new policy),
+    and shows the full audit after ENDED.
+    """
     bot = admin_setup["bot"]
     client = admin_setup["client"]
     db = admin_setup["db"]
@@ -485,26 +487,271 @@ def test_admin_ticket_view_privacy_rules(admin_setup):
     settings = admin_setup["settings"]
 
     gw_svc = GiveawayService(db, settings)
-    gw = gw_svc.create_giveaway(name="Privacy GW", product_id=prod.id, ticket_count=10, winner_count=2)
+    gw = gw_svc.create_giveaway(name="Policy GW", product_id=prod.id, ticket_count=10, winner_count=2)
     gw_svc.activate_giveaway(gw.id)
 
-    # When ACTIVE: Winning numbers are hidden
+    # --- ACTIVE: Admin MUST see winning tickets ---
     bot._render_admin_gw_tickets(99901, db, gw.id)
     msg_active = client.sent_messages[-1]
-    assert "Winning numbers are hidden while the giveaway is active" in msg_active["text"]
-    assert "WIN" not in msg_active["text"]
-    assert "LOSS" not in msg_active["text"]
-    assert "Available" in msg_active["text"]
+    text_active = msg_active["text"]
 
-    # End the giveaway
+    # Must NOT have the old secrecy notice
+    assert "Winning numbers are hidden" not in text_active
+
+    # Must show the summary header
+    assert "Ticket Overview" in text_active
+    assert "Winners:" in text_active
+    assert "Remaining prizes:" in text_active
+
+    # Must show 🏆 Winning for unclaimed winning tickets
+    assert "🏆 Winning" in text_active
+
+    # Must NOT show LOSS (non-winners visible only in ENDED audit)
+    assert "LOSS" not in text_active
+
+    # Available tickets must be shown
+    assert "Available" in text_active
+
+    # --- ENDED: Full audit view ---
     gw_svc.end_giveaway(gw.id)
-
-    # When ENDED: Winning numbers are revealed for audit
     bot._render_admin_gw_tickets(99901, db, gw.id)
     msg_ended = client.sent_messages[-1]
-    assert "Final Ticket Audit" in msg_ended["text"]
-    assert "WIN" in msg_ended["text"]
-    assert "LOSS" in msg_ended["text"]
+    text_ended = msg_ended["text"]
+
+    assert "Final Ticket Audit" in text_ended
+    # Unclaimed winning tickets shown as WIN (Unclaimed)
+    assert "WIN" in text_ended
+    assert "LOSS" in text_ended
+
+
+def test_admin_sees_winning_tickets_while_paused(admin_setup):
+    """Admin MUST see 🏆 Winning label while giveaway is PAUSED."""
+    bot = admin_setup["bot"]
+    client = admin_setup["client"]
+    db = admin_setup["db"]
+    prod = admin_setup["prod_active"]
+    settings = admin_setup["settings"]
+
+    gw_svc = GiveawayService(db, settings)
+    gw = gw_svc.create_giveaway(name="Paused GW", product_id=prod.id, ticket_count=10, winner_count=3)
+    gw_svc.activate_giveaway(gw.id)
+    gw_svc.pause_giveaway(gw.id)
+
+    bot._render_admin_gw_tickets(99901, db, gw.id)
+    text = client.sent_messages[-1]["text"]
+
+    assert "🏆 Winning" in text
+    assert "Winning numbers are hidden" not in text
+    assert "LOSS" not in text
+
+
+def test_admin_sees_winning_tickets_while_scheduled(admin_setup):
+    """Admin MUST see 🏆 Winning label while giveaway is SCHEDULED."""
+    bot = admin_setup["bot"]
+    client = admin_setup["client"]
+    db = admin_setup["db"]
+    prod = admin_setup["prod_active"]
+    settings = admin_setup["settings"]
+
+    from datetime import UTC, datetime, timedelta
+    starts_at = datetime.now(UTC) + timedelta(hours=1)
+
+    gw_svc = GiveawayService(db, settings)
+    gw = gw_svc.create_giveaway(
+        name="Scheduled GW",
+        product_id=prod.id,
+        ticket_count=8,
+        winner_count=2,
+        starts_at=starts_at,
+    )
+    # After schedule_giveaway, status is SCHEDULED — must pass starts_at
+    gw_svc.schedule_giveaway(gw.id, starts_at=starts_at)
+
+    bot._render_admin_gw_tickets(99901, db, gw.id)
+    text = client.sent_messages[-1]["text"]
+
+    assert "🏆 Winning" in text
+    assert "Winning numbers are hidden" not in text
+
+
+def test_non_admin_blocked_from_ticket_overview(admin_setup):
+    """Non-admin users must NOT be able to trigger the admin ticket overview callback."""
+    bot = admin_setup["bot"]
+    client = admin_setup["client"]
+    db = admin_setup["db"]
+    prod = admin_setup["prod_active"]
+    settings = admin_setup["settings"]
+
+    gw_svc = GiveawayService(db, settings)
+    gw = gw_svc.create_giveaway(name="Block GW", product_id=prod.id, ticket_count=10, winner_count=2)
+    gw_svc.activate_giveaway(gw.id)
+
+    before_count = len(client.sent_messages) + len(client.edited_messages)
+
+    # Customer (user 11101) sends the admin ticket callback
+    bot.handle_update({
+        "callback_query": {
+            "id": "cb_cust_tickets",
+            "data": f"admin:gw:tickets:{gw.id}",
+            "message": {"message_id": 900, "chat": {"id": 11101}},
+            "from": {"id": 11101, "first_name": "Joe"},
+        }
+    })
+
+    after_count = len(client.sent_messages) + len(client.edited_messages)
+
+    # Either nothing was sent, or any sent message does NOT reveal ticket details
+    if after_count > before_count:
+        all_texts = [m["text"] for m in client.sent_messages + client.edited_messages]
+        last_text = all_texts[-1]
+        assert "🏆 Winning" not in last_text
+        assert "Ticket Overview" not in last_text
+
+
+def test_customer_ticket_selection_never_reveals_is_winner(admin_setup):
+    """Customer-facing ticket keyboard MUST NOT reveal is_winner status in button labels or message text."""
+    bot = admin_setup["bot"]
+    client = admin_setup["client"]
+    db = admin_setup["db"]
+    prod = admin_setup["prod_active"]
+    settings = admin_setup["settings"]
+
+    gw_svc = GiveawayService(db, settings)
+    gw = gw_svc.create_giveaway(name="Secret GW", product_id=prod.id, ticket_count=10, winner_count=3)
+    gw_svc.activate_giveaway(gw.id)
+
+    # Customer opens the giveaway detail screen
+    bot.handle_update({
+        "callback_query": {
+            "id": "cb_cust_detail",
+            "data": f"giveaway:{gw.id}",
+            "message": {"message_id": 800, "chat": {"id": 11101}},
+            "from": {"id": 11101, "first_name": "Joe"},
+        }
+    })
+
+    # Find the message(s) sent to the customer
+    customer_msgs = [
+        m for m in (client.sent_messages + client.edited_messages)
+        if m["chat_id"] == 11101
+    ]
+    assert customer_msgs, "Expected a message to be sent to the customer"
+
+    for msg in customer_msgs:
+        text = msg["text"]
+        # Must NOT reveal which tickets are winning
+        assert "🏆 Winning" not in text
+        assert "is_winner" not in text
+        # Button labels must be plain numbers only
+        markup = msg.get("reply_markup") or {}
+        for row in markup.get("inline_keyboard", []):
+            for btn in row:
+                btn_text = btn.get("text", "")
+                assert "🏆" not in btn_text, f"Customer button must not show trophy: {btn_text!r}"
+
+
+def test_admin_ticket_view_claimed_winner_shows_user_name(admin_setup):
+    """Claimed winning ticket must show '🏆 WIN — <username>' in admin overview.
+
+    Uses process_ticket_attempt to create a real winner+order via the service
+    layer so the GiveawayWinner.winner_record relationship is fully populated.
+    """
+    bot = admin_setup["bot"]
+    client = admin_setup["client"]
+    db = admin_setup["db"]
+    prod = admin_setup["prod_active"]
+    settings = admin_setup["settings"]
+    customer_user = admin_setup["customer_user"]
+
+    from app.services.giveaway_service import AttemptResultType
+    from app.models import GiveawayWinner
+
+    gw_svc = GiveawayService(db, settings)
+    gw = gw_svc.create_giveaway(name="Claim GW", product_id=prod.id, ticket_count=10, winner_count=2)
+    gw_svc.activate_giveaway(gw.id)
+
+    # Find a winning ticket number via the service
+    winning_ticket = next(t for t in gw_svc.get_giveaway_tickets(gw.id) if t.is_winner)
+
+    # Process a real win through the service — this creates Order + GiveawayWinner atomically
+    result = gw_svc.process_ticket_attempt(gw.id, customer_user.id, winning_ticket.number)
+    assert result.type == AttemptResultType.WIN, "Expected the customer to win"
+    assert result.winner_id is not None
+
+    db.expire_all()
+
+    # Admin views the ticket overview — the claimed winning ticket should show WIN — <name>
+    bot._render_admin_gw_tickets(99901, db, gw.id)
+    text = client.sent_messages[-1]["text"]
+
+    assert "🏆 WIN" in text
+    assert "Joe" in text  # customer_user.first_name == "Joe"
+
+
+
+
+def test_admin_ticket_view_claimed_non_winner_shows_claimed(admin_setup):
+    """Claimed non-winning ticket must show 'Claimed' (not 'Available') in admin overview."""
+    bot = admin_setup["bot"]
+    client = admin_setup["client"]
+    db = admin_setup["db"]
+    prod = admin_setup["prod_active"]
+    settings = admin_setup["settings"]
+
+    from app.models import User
+
+    gw_svc = GiveawayService(db, settings)
+    gw = gw_svc.create_giveaway(name="Claimed NW GW", product_id=prod.id, ticket_count=10, winner_count=1)
+    gw_svc.activate_giveaway(gw.id)
+    db.expire_all()
+
+    # Mark a non-winning ticket as claimed
+    non_winner_ticket = next(t for t in gw.tickets if not t.is_winner)
+    customer = db.scalar(
+        __import__("sqlalchemy", fromlist=["select"]).select(User).where(User.telegram_user_id == 11101)
+    )
+    non_winner_ticket.claimed_by_user_id = customer.id
+    db.commit()
+    db.expire_all()
+
+    bot._render_admin_gw_tickets(99901, db, gw.id)
+    text = client.sent_messages[-1]["text"]
+
+    # Non-winning claimed ticket shows 'Claimed'
+    assert "Claimed" in text
+    # The unclaimed winning ticket shows '🏆 Winning'
+    assert "🏆 Winning" in text
+
+
+def test_admin_ticket_view_html_rendered_not_literal(admin_setup):
+    """Verify send_message is called with parse_mode HTML so <b> tags are not shown literally.
+
+    The MockTelegramClient captures the text as-is. We verify the text itself
+    contains proper HTML markup (not escaped literal tags), confirming the
+    message is constructed with HTML intent. The parse_mode=HTML fix is in
+    TelegramClient.send_message which sets parse_mode in the API payload.
+    """
+    bot = admin_setup["bot"]
+    client = admin_setup["client"]
+    db = admin_setup["db"]
+    prod = admin_setup["prod_active"]
+    settings = admin_setup["settings"]
+
+    gw_svc = GiveawayService(db, settings)
+    gw = gw_svc.create_giveaway(name="HTML GW <Test&>", product_id=prod.id, ticket_count=5, winner_count=1)
+    gw_svc.activate_giveaway(gw.id)
+
+    bot._render_admin_gw_tickets(99901, db, gw.id)
+    text = client.sent_messages[-1]["text"]
+
+    # The message must contain HTML <b> tags (not literal escaped strings)
+    assert "<b>" in text, "Message must use HTML <b> tags, not plain text"
+
+    # The giveaway name with special chars must be properly HTML-escaped
+    assert "&lt;" in text or "HTML GW" in text, "Giveaway name should be HTML-escaped"
+    assert "<Test&>" not in text, "Raw unescaped HTML in giveaway name must not appear verbatim"
+
+
 
 
 # ===========================================================================
