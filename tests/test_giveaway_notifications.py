@@ -94,7 +94,7 @@ def db(engine):
 
 
 def _settings(
-    support_chat_id: int = 99001,
+    support_chat_id: int = -10099001,
     group_chat_id: int | None = None,
     thread_id: int | None = None,
 ) -> Settings:
@@ -1167,3 +1167,189 @@ class TestEventTimeAndTransitionGuards:
             )
         )
         assert count_after == 1
+
+
+# ===========================================================================
+# Section: Destination Precedence & Private Chat Thread Normalization
+# ===========================================================================
+
+class TestGiveawayDestinationPrecedenceAndThreads:
+    """Verify destination priority and thread normalization for Giveaway notifications."""
+
+    def test_destination_1_support_group_chat_id_preferred(self, db):
+        """Test 1 — When SUPPORT_GROUP_CHAT_ID is set, it takes top priority."""
+        settings = Settings(
+            app_env="test",
+            database_url="sqlite://",
+            insightx_api_key="x",
+            insightx_api_base_url="https://mock.api",
+            support_group_chat_id=-100111,
+            support_chat_id=-100222,
+            admin_telegram_ids=[99901],
+        )
+        assert settings.effective_support_group_chat_id() == -100111
+
+        gw, _ = _seed_giveaway(db, settings)
+        enqueue_giveaway_notification(
+            db,
+            giveaway_id=gw.id,
+            notification_type=GIVEAWAY_EVENT_CREATED,
+            settings=settings,
+        )
+        db.commit()
+
+        nd = db.scalar(
+            select(NotificationDelivery).where(
+                NotificationDelivery.idempotency_key == f"giveaway:{gw.id}:CREATED"
+            )
+        )
+        assert nd is not None
+        assert nd.recipient == "-100111"
+
+    def test_destination_2_support_chat_id_fallback(self, db):
+        """Test 2 — When SUPPORT_GROUP_CHAT_ID is unset, SUPPORT_CHAT_ID is used."""
+        settings = Settings(
+            app_env="test",
+            database_url="sqlite://",
+            insightx_api_key="x",
+            insightx_api_base_url="https://mock.api",
+            support_group_chat_id=None,
+            support_chat_id=-100222,
+            admin_telegram_ids=[99901],
+        )
+        assert settings.effective_support_group_chat_id() == -100222
+
+        gw, _ = _seed_giveaway(db, settings)
+        enqueue_giveaway_notification(
+            db,
+            giveaway_id=gw.id,
+            notification_type=GIVEAWAY_EVENT_CREATED,
+            settings=settings,
+        )
+        db.commit()
+
+        nd = db.scalar(
+            select(NotificationDelivery).where(
+                NotificationDelivery.idempotency_key == f"giveaway:{gw.id}:CREATED"
+            )
+        )
+        assert nd is not None
+        assert nd.recipient == "-100222"
+
+    def test_destination_3_admin_telegram_ids_fallback(self, db):
+        """Test 3 — When neither support group nor support chat is set, ADMIN_TELEGRAM_IDS[0] is used."""
+        settings = Settings(
+            app_env="test",
+            database_url="sqlite://",
+            insightx_api_key="x",
+            insightx_api_base_url="https://mock.api",
+            support_group_chat_id=None,
+            support_chat_id=0,
+            admin_telegram_ids=[123456789, 987654321],
+        )
+        assert settings.effective_support_group_chat_id() == 123456789
+
+        gw, _ = _seed_giveaway(db, settings)
+        enqueue_giveaway_notification(
+            db,
+            giveaway_id=gw.id,
+            notification_type=GIVEAWAY_EVENT_CREATED,
+            settings=settings,
+        )
+        db.commit()
+
+        nd = db.scalar(
+            select(NotificationDelivery).where(
+                NotificationDelivery.idempotency_key == f"giveaway:{gw.id}:CREATED"
+            )
+        )
+        assert nd is not None
+        assert nd.recipient == "123456789"
+        assert nd.status == "PENDING"
+
+    def test_destination_4_no_destination_skips_enqueue(self, db):
+        """Test 4 — When no destination is configured, notification is skipped."""
+        settings = Settings(
+            app_env="test",
+            database_url="sqlite://",
+            insightx_api_key="x",
+            insightx_api_base_url="https://mock.api",
+            support_group_chat_id=None,
+            support_chat_id=0,
+            admin_telegram_ids=[],
+        )
+        assert settings.effective_support_group_chat_id() == 0
+
+        gw, _ = _seed_giveaway(db, settings)
+        enqueue_giveaway_notification(
+            db,
+            giveaway_id=gw.id,
+            notification_type=GIVEAWAY_EVENT_CREATED,
+            settings=settings,
+        )
+        db.commit()
+
+        nd = db.scalar(
+            select(NotificationDelivery).where(
+                NotificationDelivery.idempotency_key == f"giveaway:{gw.id}:CREATED"
+            )
+        )
+        assert nd is None
+
+    def test_destination_5_private_chat_thread_normalization(self, db):
+        """Test 5 — Private chat recipient (chat_id > 0) must normalize message_thread_id to None."""
+        settings = Settings(
+            app_env="test",
+            database_url="sqlite://",
+            insightx_api_key="x",
+            insightx_api_base_url="https://mock.api",
+            support_group_chat_id=None,
+            support_chat_id=0,
+            admin_telegram_ids=[123456789],
+            support_general_thread_id=42,
+        )
+        gw, _ = _seed_giveaway(db, settings)
+        enqueue_giveaway_notification(
+            db,
+            giveaway_id=gw.id,
+            notification_type=GIVEAWAY_EVENT_CREATED,
+            settings=settings,
+        )
+        db.commit()
+
+        nd = db.scalar(
+            select(NotificationDelivery).where(
+                NotificationDelivery.idempotency_key == f"giveaway:{gw.id}:CREATED"
+            )
+        )
+        assert nd is not None
+        assert nd.recipient == "123456789"
+        assert nd.message_thread_id is None
+
+    def test_destination_6_group_thread_preservation(self, db):
+        """Test 6 — Group chat recipient (chat_id < 0) preserves configured message_thread_id."""
+        settings = Settings(
+            app_env="test",
+            database_url="sqlite://",
+            insightx_api_key="x",
+            insightx_api_base_url="https://mock.api",
+            support_group_chat_id=-100123456789,
+            support_general_thread_id=42,
+        )
+        gw, _ = _seed_giveaway(db, settings)
+        enqueue_giveaway_notification(
+            db,
+            giveaway_id=gw.id,
+            notification_type=GIVEAWAY_EVENT_CREATED,
+            settings=settings,
+        )
+        db.commit()
+
+        nd = db.scalar(
+            select(NotificationDelivery).where(
+                NotificationDelivery.idempotency_key == f"giveaway:{gw.id}:CREATED"
+            )
+        )
+        assert nd is not None
+        assert nd.recipient == "-100123456789"
+        assert nd.message_thread_id == 42

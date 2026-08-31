@@ -311,6 +311,8 @@ def enqueue_giveaway_notification(
         return
 
     thread_id = settings.support_general_thread_id or None
+    if chat_id > 0:
+        thread_id = None
 
     # Deterministic idempotency key
     if notification_type == GIVEAWAY_EVENT_CREATED:

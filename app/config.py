@@ -195,10 +195,19 @@ class Settings(BaseSettings):
     def effective_support_group_chat_id(self) -> int:
         """Resolves the purchase notification destination chat ID.
 
-        Prefers SUPPORT_GROUP_CHAT_ID; falls back to SUPPORT_CHAT_ID.
-        Returns 0 if neither is configured (notifications will be skipped).
+        Destination priority:
+          1. SUPPORT_GROUP_CHAT_ID
+          2. SUPPORT_CHAT_ID
+          3. ADMIN_TELEGRAM_IDS[0]
+          4. 0 (notifications will be skipped)
         """
-        return int(self.support_group_chat_id or self.support_chat_id or 0)
+        if self.support_group_chat_id:
+            return int(self.support_group_chat_id)
+        if self.support_chat_id:
+            return int(self.support_chat_id)
+        if self.admin_telegram_ids:
+            return int(self.admin_telegram_ids[0])
+        return 0
 
     def effective_support_admin_ids(self) -> list[int]:
         """Union of SUPPORT_ADMIN_IDS and ADMIN_TELEGRAM_IDS.

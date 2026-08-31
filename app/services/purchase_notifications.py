@@ -92,6 +92,8 @@ def enqueue_purchase_notification(db: Session, order_id: int, settings: "Setting
         return
 
     thread_id: int | None = settings.support_general_thread_id or None
+    if chat_id > 0:
+        thread_id = None
     idem_key = f"{order_id}:{PURCHASE_NOTIFICATION_TYPE}"
 
     try:
@@ -167,6 +169,25 @@ async def deliver_pending_purchase_notifications(
                 "purchase_notification_attempt_unexpected_error",
                 extra={"fields": {"delivery_id": delivery_id}},
             )
+
+
+def _is_thread_error(exc: Exception) -> bool:
+    """Return True if exc indicates Telegram rejected sendMessage due to message_thread_id/topic."""
+    err_str = str(exc).lower()
+    thread_keywords = (
+        "message thread not found",
+        "thread not found",
+        "message_thread_id",
+        "topic not found",
+        "topic_deleted",
+        "topic deleted",
+        "topic_closed",
+        "topic closed",
+        "chat is not a forum",
+        "not a forum",
+        "forum is not enabled",
+    )
+    return any(kw in err_str for kw in thread_keywords)
 
 
 async def _attempt_delivery(
@@ -285,13 +306,36 @@ async def _attempt_delivery(
     # Step 6: Deliver — synchronous client offloaded to thread pool
     # -----------------------------------------------------------------------
     try:
-        result_msg = await asyncio.to_thread(
-            support_client.send_message,
-            chat_id,
-            text,
-            parse_mode="HTML",
-            message_thread_id=thread_id,
-        )
+        try:
+            result_msg = await asyncio.to_thread(
+                support_client.send_message,
+                chat_id,
+                text,
+                parse_mode="HTML",
+                message_thread_id=thread_id,
+            )
+        except Exception as send_exc:
+            if thread_id is not None and _is_thread_error(send_exc):
+                log_event(
+                    logger,
+                    "PURCHASE_NOTIFICATION_THREAD_FALLBACK",
+                    delivery_id=delivery_id,
+                    order_id=delivery.order_id,
+                    giveaway_id=delivery.giveaway_id,
+                    chat_id=chat_id,
+                    original_thread_id=thread_id,
+                    error=str(send_exc)[:200],
+                )
+                result_msg = await asyncio.to_thread(
+                    support_client.send_message,
+                    chat_id,
+                    text,
+                    parse_mode="HTML",
+                    message_thread_id=None,
+                )
+            else:
+                raise send_exc
+
         delivery.status = "SENT"
         delivery.sent_at = datetime.now(UTC)
         delivery.telegram_message_id = (result_msg or {}).get("message_id")

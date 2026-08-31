@@ -75,7 +75,7 @@ def db(engine):
 # Settings factories
 # ===========================================================================
 
-def _settings(support_chat_id: int = 99001, group_chat_id: int | None = None, thread_id: int | None = None) -> Settings:
+def _settings(support_chat_id: int = -10099001, group_chat_id: int | None = None, thread_id: int | None = None) -> Settings:
     return Settings(
         app_env="test",
         database_url="sqlite://",
@@ -96,6 +96,7 @@ def _settings_no_dest() -> Settings:
         insightx_api_base_url="https://mock.api",
         support_chat_id=0,
         support_group_chat_id=0,
+        admin_telegram_ids=[],
         payment_gateway_webhook_verify_status=False,
     )
 
@@ -810,3 +811,237 @@ class TestPaymentCanonicalInvariant:
         order, _, _ = _seed_confirmed_scenario(db)
         db.refresh(order)
         assert _is_payment_confirmed(order) is True
+
+
+# ===========================================================================
+# Destination Precedence & Private Chat Thread Normalization
+# ===========================================================================
+
+class TestPurchaseDestinationPrecedenceAndThreads:
+    """Verify destination priority and thread normalization for Purchase notifications."""
+
+    def test_destination_1_support_group_chat_id_preferred(self, db):
+        order, _, _ = _seed_confirmed_scenario(db)
+        settings = Settings(
+            app_env="test",
+            database_url="sqlite://",
+            insightx_api_key="x",
+            insightx_api_base_url="https://mock.api",
+            support_group_chat_id=-100111,
+            support_chat_id=-100222,
+            admin_telegram_ids=[99901],
+        )
+        assert settings.effective_support_group_chat_id() == -100111
+        enqueue_purchase_notification(db, order.id, settings)
+        db.commit()
+
+        nd = db.scalar(select(NotificationDelivery).where(
+            NotificationDelivery.order_id == order.id,
+            NotificationDelivery.notification_type == PURCHASE_NOTIFICATION_TYPE,
+        ))
+        assert nd is not None
+        assert nd.recipient == "-100111"
+
+    def test_destination_2_support_chat_id_fallback(self, db):
+        order, _, _ = _seed_confirmed_scenario(db)
+        settings = Settings(
+            app_env="test",
+            database_url="sqlite://",
+            insightx_api_key="x",
+            insightx_api_base_url="https://mock.api",
+            support_group_chat_id=None,
+            support_chat_id=-100222,
+            admin_telegram_ids=[99901],
+        )
+        assert settings.effective_support_group_chat_id() == -100222
+        enqueue_purchase_notification(db, order.id, settings)
+        db.commit()
+
+        nd = db.scalar(select(NotificationDelivery).where(
+            NotificationDelivery.order_id == order.id,
+            NotificationDelivery.notification_type == PURCHASE_NOTIFICATION_TYPE,
+        ))
+        assert nd is not None
+        assert nd.recipient == "-100222"
+
+    def test_destination_3_admin_telegram_ids_fallback(self, db):
+        order, _, _ = _seed_confirmed_scenario(db)
+        settings = Settings(
+            app_env="test",
+            database_url="sqlite://",
+            insightx_api_key="x",
+            insightx_api_base_url="https://mock.api",
+            support_group_chat_id=None,
+            support_chat_id=0,
+            admin_telegram_ids=[123456789, 987654321],
+        )
+        assert settings.effective_support_group_chat_id() == 123456789
+        enqueue_purchase_notification(db, order.id, settings)
+        db.commit()
+
+        nd = db.scalar(select(NotificationDelivery).where(
+            NotificationDelivery.order_id == order.id,
+            NotificationDelivery.notification_type == PURCHASE_NOTIFICATION_TYPE,
+        ))
+        assert nd is not None
+        assert nd.recipient == "123456789"
+        assert nd.status == "PENDING"
+
+    def test_destination_4_no_destination_skips_enqueue(self, db):
+        order, _, _ = _seed_confirmed_scenario(db)
+        settings = Settings(
+            app_env="test",
+            database_url="sqlite://",
+            insightx_api_key="x",
+            insightx_api_base_url="https://mock.api",
+            support_group_chat_id=None,
+            support_chat_id=0,
+            admin_telegram_ids=[],
+        )
+        assert settings.effective_support_group_chat_id() == 0
+        enqueue_purchase_notification(db, order.id, settings)
+        db.commit()
+
+        nd = db.scalar(select(NotificationDelivery).where(
+            NotificationDelivery.order_id == order.id,
+            NotificationDelivery.notification_type == PURCHASE_NOTIFICATION_TYPE,
+        ))
+        assert nd is None
+
+    def test_destination_5_private_chat_thread_removal(self, db):
+        order, _, _ = _seed_confirmed_scenario(db)
+        settings = Settings(
+            app_env="test",
+            database_url="sqlite://",
+            insightx_api_key="x",
+            insightx_api_base_url="https://mock.api",
+            support_group_chat_id=None,
+            support_chat_id=0,
+            admin_telegram_ids=[123456789],
+            support_general_thread_id=42,
+        )
+        enqueue_purchase_notification(db, order.id, settings)
+        db.commit()
+
+        nd = db.scalar(select(NotificationDelivery).where(
+            NotificationDelivery.order_id == order.id,
+            NotificationDelivery.notification_type == PURCHASE_NOTIFICATION_TYPE,
+        ))
+        assert nd is not None
+        assert nd.recipient == "123456789"
+        assert nd.message_thread_id is None
+
+
+# ===========================================================================
+# Thread/Topic Error Fallback Tests
+# ===========================================================================
+
+class TestThreadDeliveryFallback:
+    """Verify safe fallback behavior when Telegram rejects delivery due to thread/topic."""
+
+    def test_thread_delivery_succeeds_without_fallback(self, db):
+        """Test A — When thread delivery succeeds, client is called once with thread_id."""
+        from app.support_bot import SupportTelegramClient
+        order, _, _ = _seed_confirmed_scenario(db)
+        settings = _settings(group_chat_id=-100123, thread_id=42)
+        enqueue_purchase_notification(db, order.id, settings)
+        db.commit()
+
+        client = MagicMock(spec=SupportTelegramClient)
+        client.send_message.return_value = {"message_id": 5001}
+
+        _run(deliver_pending_purchase_notifications(db, client, settings))
+
+        assert client.send_message.call_count == 1
+        client.send_message.assert_called_once_with(
+            -100123,
+            _format_purchase_notification(order),
+            parse_mode="HTML",
+            message_thread_id=42,
+        )
+
+        nd = db.scalar(select(NotificationDelivery).where(
+            NotificationDelivery.order_id == order.id,
+            NotificationDelivery.notification_type == PURCHASE_NOTIFICATION_TYPE,
+        ))
+        assert nd.status == "SENT"
+        assert nd.telegram_message_id == 5001
+
+    def test_thread_error_triggers_fallback_to_main_chat(self, db):
+        """Test B — When thread delivery raises thread error, auto-fallback retries without thread."""
+        from app.support_bot import SupportApiError, SupportTelegramClient
+        order, _, _ = _seed_confirmed_scenario(db)
+        settings = _settings(group_chat_id=-100123, thread_id=42)
+        enqueue_purchase_notification(db, order.id, settings)
+        db.commit()
+
+        client = MagicMock(spec=SupportTelegramClient)
+        client.send_message.side_effect = [
+            SupportApiError("Telegram API rejected sendMessage: http=400 code=400 desc='Bad Request: message thread not found'"),
+            {"message_id": 5002},
+        ]
+
+        _run(deliver_pending_purchase_notifications(db, client, settings))
+
+        assert client.send_message.call_count == 2
+        # First call with thread_id=42
+        assert client.send_message.call_args_list[0].kwargs["message_thread_id"] == 42
+        # Second call with message_thread_id=None (main chat)
+        assert client.send_message.call_args_list[1].kwargs["message_thread_id"] is None
+
+        nd = db.scalar(select(NotificationDelivery).where(
+            NotificationDelivery.order_id == order.id,
+            NotificationDelivery.notification_type == PURCHASE_NOTIFICATION_TYPE,
+        ))
+        assert nd.status == "SENT"
+        assert nd.telegram_message_id == 5002
+
+    def test_unrelated_bad_request_does_not_trigger_fallback(self, db):
+        """Test C — Unrelated BadRequest (e.g. parse error) must NOT trigger thread fallback."""
+        from app.support_bot import SupportApiError, SupportTelegramClient
+        order, _, _ = _seed_confirmed_scenario(db)
+        settings = _settings(group_chat_id=-100123, thread_id=42)
+        enqueue_purchase_notification(db, order.id, settings)
+        db.commit()
+
+        client = MagicMock(spec=SupportTelegramClient)
+        client.send_message.side_effect = SupportApiError(
+            "Telegram API rejected sendMessage: http=400 code=400 desc='Bad Request: can\\'t parse entities: tag <b> is not closed'"
+        )
+
+        _run(deliver_pending_purchase_notifications(db, client, settings))
+
+        # MUST be called exactly once — no second attempt
+        assert client.send_message.call_count == 1
+        assert client.send_message.call_args_list[0].kwargs["message_thread_id"] == 42
+
+        nd = db.scalar(select(NotificationDelivery).where(
+            NotificationDelivery.order_id == order.id,
+            NotificationDelivery.notification_type == PURCHASE_NOTIFICATION_TYPE,
+        ))
+        assert nd.status == "FAILED"
+        assert "can\\'t parse entities" in (nd.last_error or "")
+
+    def test_thread_error_fallback_also_fails(self, db):
+        """Test D — When thread fallback is attempted but also fails, notification remains FAILED."""
+        from app.support_bot import SupportApiError, SupportTelegramClient
+        order, _, _ = _seed_confirmed_scenario(db)
+        settings = _settings(group_chat_id=-100123, thread_id=42)
+        enqueue_purchase_notification(db, order.id, settings)
+        db.commit()
+
+        client = MagicMock(spec=SupportTelegramClient)
+        client.send_message.side_effect = [
+            SupportApiError("Telegram API rejected sendMessage: http=400 code=400 desc='Bad Request: message thread not found'"),
+            SupportApiError("Telegram API rejected sendMessage: http=403 code=403 desc='Forbidden: bot was kicked from the supergroup'"),
+        ]
+
+        _run(deliver_pending_purchase_notifications(db, client, settings))
+
+        assert client.send_message.call_count == 2
+        nd = db.scalar(select(NotificationDelivery).where(
+            NotificationDelivery.order_id == order.id,
+            NotificationDelivery.notification_type == PURCHASE_NOTIFICATION_TYPE,
+        ))
+        assert nd.status == "FAILED"
+        assert "Forbidden: bot was kicked" in (nd.last_error or "")

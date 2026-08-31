@@ -61,6 +61,12 @@ def _make_ok_response(result: Any = None) -> MagicMock:
 class TestTelegramClientParseMode:
     """Verify parse_mode='HTML' is present in every outgoing API payload."""
 
+    @pytest.fixture(autouse=True)
+    def _unmock_client_call(self, monkeypatch):
+        from tests.conftest import _ORIG_TELEGRAM_CALL
+        if _ORIG_TELEGRAM_CALL:
+            monkeypatch.setattr(TelegramClient, "_call", _ORIG_TELEGRAM_CALL)
+
     def _make_client(self) -> TelegramClient:
         settings = Settings(
             app_env="test",

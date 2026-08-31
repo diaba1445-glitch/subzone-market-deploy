@@ -32,6 +32,18 @@ def auto_reset_capacity_cache():
     SupplierCapacityService.reset_cache()
 
 
+_ORIG_TELEGRAM_CALL = None
+_ORIG_SUPPORT_CALL = None
+
+try:
+    from app.telegram import TelegramClient as _TGClient
+    from app.support_bot import SupportTelegramClient as _SuppClient
+    _ORIG_TELEGRAM_CALL = _TGClient._call
+    _ORIG_SUPPORT_CALL = _SuppClient._call
+except Exception:
+    pass
+
+
 @pytest.fixture(autouse=True)
 def guard_telegram_network_calls(monkeypatch):
     """Safety guard: prevent any unmocked HTTP requests to Telegram API during tests."""
