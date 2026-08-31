@@ -355,7 +355,10 @@ class RefundTransaction(Base):
 
 class NotificationDelivery(Base):
     __tablename__ = "notification_deliveries"
-    __table_args__ = (UniqueConstraint("order_id", "notification_type", "channel", "recipient", name="uq_notification_delivery"),)
+    __table_args__ = (
+        UniqueConstraint("order_id", "notification_type", "channel", "recipient", name="uq_notification_delivery"),
+        UniqueConstraint("idempotency_key", name="uq_notification_idempotency_key"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), nullable=False)
@@ -367,6 +370,17 @@ class NotificationDelivery(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    # --- purchase notification fields (migration 0016) ---
+    # Telegram message_id returned by sendMessage(); used for reply threading.
+    telegram_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Timestamp when status transitions to SENDING; used for staleness detection.
+    sending_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Snapshotted Telegram forum topic ID (for group notifications only).
+    message_thread_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Per-event idempotency key; NULL for customer notifications (no constraint impact).
+    # Format: "{order_id}:PURCHASE_PAID" — ensures one purchase notification per order
+    # regardless of recipient/config changes after enqueue.
+    idempotency_key: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True)
 
 
 class AuditLog(Base):

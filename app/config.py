@@ -78,6 +78,18 @@ class Settings(BaseSettings):
     support_admin_ids: Any = Field(default_factory=list)
     support_enabled: bool = True
 
+    # ---- Purchase Notification configuration ----
+    # Optional override: use a different chat for purchase notifications.
+    # Falls back to support_chat_id if not set.  Coerced to int (0 = not configured).
+    support_group_chat_id: Any = Field(default=None)
+    # Optional: Telegram forum message_thread_id for the General topic.
+    # When set, purchase notifications are posted to that specific topic thread.
+    # Coerced to int | None (None = no thread / non-forum group).
+    support_general_thread_id: Any = Field(default=None)
+    # Seconds a delivery may remain in SENDING before being eligible for retry.
+    # Must be >= 30 to avoid aggressive re-claim loops.
+    purchase_notification_sending_stale_seconds: int = Field(default=120, ge=30)
+
     default_currency: str = "EGP"
     insightx_usdt_to_customer_rate: float = Field(default=0, ge=0)
     max_product_quantity: int = Field(default=10, ge=1, le=100)
@@ -158,6 +170,35 @@ class Settings(BaseSettings):
             return int(value)
         except (ValueError, TypeError):
             return 0
+
+    @field_validator("support_group_chat_id", mode="before")
+    @classmethod
+    def parse_support_group_chat_id(cls, value: Any) -> int:
+        if value in (None, ""):
+            return 0
+        try:
+            return int(value)
+        except (ValueError, TypeError):
+            return 0
+
+    @field_validator("support_general_thread_id", mode="before")
+    @classmethod
+    def parse_support_general_thread_id(cls, value: Any) -> "int | None":
+        if value in (None, ""):
+            return None
+        try:
+            result = int(value)
+            return result if result != 0 else None
+        except (ValueError, TypeError):
+            return None
+
+    def effective_support_group_chat_id(self) -> int:
+        """Resolves the purchase notification destination chat ID.
+
+        Prefers SUPPORT_GROUP_CHAT_ID; falls back to SUPPORT_CHAT_ID.
+        Returns 0 if neither is configured (notifications will be skipped).
+        """
+        return int(self.support_group_chat_id or self.support_chat_id or 0)
 
     def effective_support_admin_ids(self) -> list[int]:
         """Union of SUPPORT_ADMIN_IDS and ADMIN_TELEGRAM_IDS.

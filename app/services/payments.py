@@ -18,6 +18,7 @@ from ..security import digest_webhook_payload
 from ..state_machine import OrderStatus, validate_transition
 from .fulfillment import FulfillmentService
 from .notifications import NotificationService
+from .purchase_notifications import enqueue_purchase_notification
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +128,9 @@ class PaymentService:
                 log_event(logger, "PAYMENT_CONFIRMED", order_id=order.internal_order_id, payment_id=payment.gateway_transaction_id, telegram_user_id=order.user.telegram_user_id)
                 if self.notifications:
                     self.notifications.notify(order, "PAYMENT_CONFIRMED", f"✅ Payment confirmed\n\nOrder: {order.internal_order_id}\n⏳ Preparing your product...")
+                # Enqueue purchase notification into the same financial transaction.
+                # Uses a SAVEPOINT internally; never calls Telegram; does not commit.
+                enqueue_purchase_notification(self.db, order.id, self.settings)
             elif claimed_status in {"rejected", "failed", "cancelled"}:
                 payment.status = "FAILED"
                 payment.provider_status = claimed_status

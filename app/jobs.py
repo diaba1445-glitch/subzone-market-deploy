@@ -164,6 +164,26 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
         finally:
             db.close()
 
+        # ---- Purchase notification delivery worker ----
+        # Delivers any PENDING/FAILED/stale-SENDING purchase notifications to the
+        # SubZone Support Telegram group.  Runs in its own session so it is fully
+        # isolated from the payment and fulfillment sessions above.
+        # The Telegram API call happens via asyncio.to_thread() inside
+        # deliver_pending_purchase_notifications; it never blocks the event loop.
+        if settings.effective_support_group_chat_id():
+            db = SessionLocal()
+            try:
+                token = settings.support_bot_token or settings.telegram_bot_token
+                if token:
+                    from .support_bot import SupportTelegramClient
+                    from .services.purchase_notifications import deliver_pending_purchase_notifications
+                    support_client = SupportTelegramClient(token)
+                    await deliver_pending_purchase_notifications(db, support_client, settings)
+            except Exception:
+                logger.exception("purchase_notification_worker_failed")
+            finally:
+                db.close()
+
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=settings.fulfillment_poll_seconds)
         except asyncio.TimeoutError:
