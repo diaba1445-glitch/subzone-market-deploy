@@ -760,3 +760,91 @@ class TestCatalogAuditRemoved:
         })
         if client.sent_messages:
             assert "CATALOG AUDIT" not in client.sent_messages[-1].get("text", "").upper()
+
+
+# ---------------------------------------------------------------------------
+# 15. Manage Products -> Product Detail -> Change Price Workflow
+# ---------------------------------------------------------------------------
+
+class TestProductDetailPriceChange:
+    def test_product_detail_has_change_price_button(self, bot_setup):
+        _, client, bot, db = bot_setup
+        ix = _make_provider(db, "insightx", "InsightX", 1)
+        prod = _make_product(db, ix, name="Bolt Pro 1 Year", price=Decimal("1495.00"), visible=True)
+        db.commit()
+
+        _callback(bot, 1001, f"admin:catmgr_prod:{prod.id}:insightx:1")
+        msg = _last_message(client)
+        cbs = [b["callback_data"] for row in msg["reply_markup"]["inline_keyboard"] for b in row]
+        assert f"admin:catmgr_prod_price:{prod.id}:insightx:1" in cbs
+        assert not any("catmgr_prod_resetprice" in c for c in cbs)
+
+    def test_product_detail_price_change_full_lifecycle(self, bot_setup):
+        _, client, bot, db = bot_setup
+        ix = _make_provider(db, "insightx", "InsightX", 1)
+        prod = _make_product(db, ix, name="Bolt Pro 1 Year", price=Decimal("1495.00"), visible=True)
+        db.commit()
+
+        # 1. Admin taps '💰 Change Price'
+        _callback(bot, 1001, f"admin:catmgr_prod_price:{prod.id}:insightx:1")
+        msg1 = client.edited_messages[-1] if client.edited_messages else client.sent_messages[-1]
+        assert "Change Product Price" in msg1["text"]
+        assert "Bolt Pro 1 Year" in msg1["text"]
+        cbs1 = [b["callback_data"] for row in msg1["reply_markup"]["inline_keyboard"] for b in row]
+        assert f"admin:catmgr_prod:{prod.id}:insightx:1" in cbs1
+
+        # 2. Admin sends new price: 1600
+        bot.handle_update({
+            "update_id": 100,
+            "message": {
+                "message_id": 101, "chat": {"id": 1001},
+                "from": {"id": 1001}, "text": "1600",
+            },
+        })
+        msg2 = client.sent_messages[-1]
+        assert "Confirm Price Change" in msg2["text"]
+        assert "1600" in msg2["text"]
+        cbs2 = [b["callback_data"] for row in msg2["reply_markup"]["inline_keyboard"] for b in row]
+        assert f"admin:catmgr_priceconf:{prod.id}:insightx:1" in cbs2
+        assert f"admin:catmgr_prod:{prod.id}:insightx:1" in cbs2
+
+        # 3. Admin clicks confirm
+        _callback(bot, 1001, f"admin:catmgr_priceconf:{prod.id}:insightx:1")
+        msg3 = client.edited_messages[-1] if client.edited_messages else client.sent_messages[-1]
+        assert "Price Updated" in msg3["text"]
+        assert "1600" in msg3["text"]
+
+        # Verify DB product override
+        db.refresh(prod)
+        assert prod.customer_price_override_egp == Decimal("1600.00")
+
+        # 4. View product detail again -> shows (Manual Override) and '🔄 Reset Price' button
+        _callback(bot, 1001, f"admin:catmgr_prod:{prod.id}:insightx:1")
+        msg4 = client.edited_messages[-1] if client.edited_messages else client.sent_messages[-1]
+        assert "1600" in msg4["text"]
+        assert "Manual Override" in msg4["text"]
+        cbs4 = [b["callback_data"] for row in msg4["reply_markup"]["inline_keyboard"] for b in row]
+        assert f"admin:catmgr_prod_resetprice:{prod.id}:insightx:1" in cbs4
+
+        # 5. Admin clicks '🔄 Reset Price'
+        _callback(bot, 1001, f"admin:catmgr_prod_resetprice:{prod.id}:insightx:1")
+        msg5 = client.edited_messages[-1] if client.edited_messages else client.sent_messages[-1]
+        db.refresh(prod)
+        assert prod.customer_price_override_egp is None
+        assert "Manual Override" not in msg5["text"]
+        cbs5 = [b["callback_data"] for row in msg5["reply_markup"]["inline_keyboard"] for b in row]
+        assert not any("catmgr_prod_resetprice" in c for c in cbs5)
+
+    def test_non_admin_cannot_trigger_product_detail_price_change(self, bot_setup):
+        _, client, bot, db = bot_setup
+        ix = _make_provider(db, "insightx", "InsightX", 1)
+        prod = _make_product(db, ix, name="Bolt Pro 1 Year", price=Decimal("1495.00"), visible=True)
+        db.commit()
+
+        # Non-admin clicks price change prompt
+        _callback(bot, 9999, f"admin:catmgr_prod_price:{prod.id}:insightx:1")
+        assert len(client.sent_messages) == 0
+
+        # Non-admin clicks reset price
+        _callback(bot, 9999, f"admin:catmgr_prod_resetprice:{prod.id}:insightx:1")
+        assert len(client.sent_messages) == 0

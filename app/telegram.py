@@ -1108,13 +1108,19 @@ class TelegramBot:
         else:
             name_section = f"Name:       {product.name}"
 
+        is_price_overridden = product.customer_price_override_egp is not None
+        if is_price_overridden:
+            price_section = f"Price:      {price} {product.currency} 💰 (Manual Override)\nSuggested:  {product.suggested_price or 'N/A'} {product.currency}"
+        else:
+            price_section = f"Price:      {price} {product.currency}"
+
         text = (
             f"📦 Product Detail\n"
             f"━━━━━━━━━━━━━━━━\n"
             f"{name_section}\n"
             f"Provider:   {prov.name}\n"
             f"Type:       {type_display}\n"
-            f"Price:      {price} {product.currency}\n"
+            f"{price_section}\n"
             f"Avail:      {avail_label}\n"
             f"Visible:    {visible_label}\n"
             f"Synced:     {synced}"
@@ -1126,6 +1132,11 @@ class TelegramBot:
             name_btn_row.append(('🔄 Reset Name', f'admin:catmgr_resetname:{product.id}:{slug}:{page}'))
         action_rows.append(name_btn_row)
 
+        price_btn_row = [('💰 Change Price', f'admin:catmgr_prod_price:{product.id}:{slug}:{page}')]
+        if is_price_overridden:
+            price_btn_row.append(('🔄 Reset Price', f'admin:catmgr_prod_resetprice:{product.id}:{slug}:{page}'))
+        action_rows.append(price_btn_row)
+
         if not product.store_visible:
             action_rows.append([('👁 Publish to Store', f'admin:catmgr_pub:{product.id}:{slug}:{page}')])
         else:
@@ -1133,6 +1144,77 @@ class TelegramBot:
         action_rows.append([('◀️ Back', f'admin:catmgr:{slug}:{page}'), ('◀️ Admin Menu', 'admin_menu')])
 
         self._send_or_edit(chat_id, message_id, text, keyboard(action_rows))
+
+    def _handle_catmgr_prod_price_prompt(
+        self,
+        chat_id: int,
+        db,
+        product_id: int,
+        slug: str,
+        page: int,
+        admin_user_id: int,
+        message_id: int | None = None,
+    ) -> None:
+        """Prompt admin to enter a new selling price for a product from the product detail view."""
+        product, prov = self._catmgr_resolve(db, product_id, slug)
+        if product is None:
+            self._send_or_edit(
+                chat_id, message_id,
+                "⚠️ Product not found or provider mismatch.\n\nThe catalog may have changed.",
+                keyboard([[('◀️ Back', f'admin:catmgr:{slug}:{page}'), ('◀️ Catalog', 'admin:catmgr')]])
+            )
+            return
+
+        current_price = resolve_final_price(product)
+        cost_usdt = self._extract_product_cost_usdt(db, product)
+        self._admin_states[admin_user_id] = {
+            "action": "awaiting_price_input",
+            "product_id": product.id,
+            "product_name": product.display_name,
+            "current_price": current_price,
+            "currency": product.currency,
+            "cost_usdt": cost_usdt,
+            "slug": slug,
+            "page": page,
+            "from_prod_detail": True,
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "created_at": time.time(),
+        }
+        cost_line = f"Supplier Cost:  <b>{cost_usdt} USDT</b>\n" if cost_usdt is not None else f"Supplier Cost:  <b>{product.supplier_cost} {product.currency}</b>\n"
+        suggested_line = f"Suggested Price: <b>{product.suggested_price or current_price} {product.currency}</b>\n" if product.suggested_price else ""
+        text = (
+            f"💰 <b>Change Product Price</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"Product: <b>{product.display_name}</b>\n"
+            f"Current Price:  <b>{current_price} {product.currency}</b>\n"
+            f"{cost_line}"
+            f"{suggested_line}\n"
+            f"Please send the new selling price in {product.currency}:\n\n"
+            f"💡 <i>Example: 1500 or 1499.50</i>"
+        )
+        cancel_cb = f"admin:catmgr_prod:{product.id}:{slug}:{page}"
+        self._send_or_edit(chat_id, message_id, text, keyboard([[('◀️ Cancel', cancel_cb)]]))
+
+    def _handle_catmgr_prod_reset_price(
+        self,
+        chat_id: int,
+        db,
+        product_id: int,
+        slug: str,
+        page: int,
+        admin_user_id: int,
+        message_id: int | None = None,
+    ) -> None:
+        """Reset a product's price override back to canonical/suggested default."""
+        catalog = CatalogService(db, settings=self.settings)
+        try:
+            catalog.clear_price_override(product_id)
+        except Exception as exc:
+            logger.error("clear_price_override_failed product_id=%s exc=%s", product_id, exc, exc_info=True)
+
+        self._admin_states.pop(admin_user_id, None)
+        self._render_catmgr_product_detail(chat_id, db, product_id, slug, page, message_id)
 
     def _handle_catmgr_rename_prompt(
         self,
@@ -1787,7 +1869,15 @@ class TelegramBot:
 
             if state.get("action") == "awaiting_price_input":
                 slug = state.get("slug")
-                cancel_cb = f"admin:catmgr_price_cancel:{slug}" if slug else "admin:price_cancel"
+                pid = state.get("product_id")
+                page = state.get("page", 1)
+                from_prod_detail = state.get("from_prod_detail", False)
+
+                cancel_cb = (
+                    f"admin:catmgr_prod:{pid}:{slug}:{page}"
+                    if (from_prod_detail and pid and slug)
+                    else (f"admin:catmgr_price_cancel:{slug}" if slug else "admin:price_cancel")
+                )
                 try:
                     new_price = validate_admin_price_input(text)
                 except ValueError as exc:
@@ -1805,17 +1895,22 @@ class TelegramBot:
                 cost_line = f"Original price:\n{cost_usdt} USDT\n\n" if cost_usdt is not None else ""
 
                 confirm_text = (
-                    f"⚠️ Confirm Price Change\n\n"
+                    f"⚠️ <b>Confirm Price Change</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
                     f"Product:\n"
-                    f"{state['product_name']}\n\n"
-                    f"Old price:\n"
-                    f"{state['current_price']} {state['currency']}\n\n"
+                    f"<b>{state['product_name']}</b>\n\n"
+                    f"Old Price:\n"
+                    f"<b>{state['current_price']} {state['currency']}</b>\n\n"
                     f"{cost_line}"
-                    f"New price:\n"
-                    f"{new_price} {state['currency']}\n\n"
-                    f"Are you sure?"
+                    f"New Price:\n"
+                    f"<b>{new_price} {state['currency']}</b>\n\n"
+                    f"<i>Are you sure you want to update this price?</i>"
                 )
-                confirm_cb = f"admin:catmgr_priceconf:{state['product_id']}:{slug}" if slug else f"admin:price_confirm:{state['product_id']}"
+                confirm_cb = (
+                    f"admin:catmgr_priceconf:{pid}:{slug}:{page}"
+                    if (pid and slug)
+                    else (f"admin:catmgr_priceconf:{state['product_id']}:{slug}" if slug else f"admin:price_confirm:{state['product_id']}")
+                )
                 self.client.send_message(
                     chat_id,
                     confirm_text,
@@ -2785,6 +2880,34 @@ class TelegramBot:
                     self._render_catmgr_provider_menu(chat_id, db, slug, message.get("message_id"))
                 else:
                     self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_prod_price:") and self._is_admin(user["id"]):
+                # format: admin:catmgr_prod_price:<id>:<slug>:<page>
+                parts = data.split(":")
+                if len(parts) == 5:
+                    try:
+                        pid  = int(parts[2])
+                        slug = parts[3]
+                        page = max(1, int(parts[4]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._handle_catmgr_prod_price_prompt(chat_id, db, pid, slug, page, user["id"], message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            elif data.startswith("admin:catmgr_prod_resetprice:") and self._is_admin(user["id"]):
+                # format: admin:catmgr_prod_resetprice:<id>:<slug>:<page>
+                parts = data.split(":")
+                if len(parts) == 5:
+                    try:
+                        pid  = int(parts[2])
+                        slug = parts[3]
+                        page = max(1, int(parts[4]))
+                    except (ValueError, IndexError):
+                        self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+                    else:
+                        self._handle_catmgr_prod_reset_price(chat_id, db, pid, slug, page, user["id"], message.get("message_id"))
+                else:
+                    self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:catmgr_price:") and self._is_admin(user["id"]):
                 # format: admin:catmgr_price:<slug>:<page>
                 parts = data.split(":")
@@ -2810,15 +2933,17 @@ class TelegramBot:
                 else:
                     self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:catmgr_priceconf:") and self._is_admin(user["id"]):
-                # format: admin:catmgr_priceconf:<id>:<slug>
+                # format: admin:catmgr_priceconf:<id>:<slug> or admin:catmgr_priceconf:<id>:<slug>:<page>
                 parts = data.split(":")
-                if len(parts) == 4:
+                if len(parts) >= 4:
                     try:
-                        pid = int(parts[2]); slug = parts[3]
+                        pid = int(parts[2])
+                        slug = parts[3]
+                        page = max(1, int(parts[4])) if len(parts) >= 5 else 1
                     except (ValueError, IndexError):
                         self._render_catmgr_providers(chat_id, db, message.get("message_id"))
                     else:
-                        self._handle_catmgr_price_confirm_click(chat_id, db, pid, slug, user["id"], message.get("message_id"))
+                        self._handle_catmgr_price_confirm_click(chat_id, db, pid, slug, user["id"], message.get("message_id"), page=page)
                 else:
                     self._render_catmgr_providers(chat_id, db, message.get("message_id"))
             elif data.startswith("admin:catmgr_price_cancel:") and self._is_admin(user["id"]):
@@ -3073,15 +3198,15 @@ class TelegramBot:
 
     def _handle_catmgr_price_confirm_click(
         self, chat_id: int, db, product_id: int, slug: str, admin_user_id: int,
-        message_id: int | None = None
+        message_id: int | None = None, page: int = 1
     ) -> None:
         """Confirm and apply the pending price change for a provider-owned product."""
         state = self._admin_states.get(admin_user_id)
         if not state or state.get("action") != "confirm_price_change" or state.get("product_id") != product_id:
             self._send_or_edit(chat_id, message_id,
-                               "\u26a0\ufe0f No active pending price change found.\n\nPlease select a product and try again.",
-                               keyboard([[('\u25c0\ufe0f Back', f'admin:catmgr_price:{slug}:1'),
-                                          ('\u25c0\ufe0f Catalog', 'admin:catmgr')]]))
+                               "⚠️ No active pending price change found.\n\nPlease select a product and try again.",
+                               keyboard([[('◀️ Back', f'admin:catmgr_prod:{product_id}:{slug}:{page}'),
+                                          ('◀️ Catalog', 'admin:catmgr')]]))
             return
 
         # Server-side ownership re-check before mutation
@@ -3089,10 +3214,12 @@ class TelegramBot:
         if product is None:
             self._admin_states.pop(admin_user_id, None)
             self._send_or_edit(chat_id, message_id,
-                               "\u26a0\ufe0f Product state changed.\n\nPlease try again.",
-                               keyboard([[('\u25c0\ufe0f Back', f'admin:catmgr_price:{slug}:1')]]))
+                               "⚠️ Product state changed.\n\nPlease try again.",
+                               keyboard([[('◀️ Back', f'admin:catmgr:{slug}:{page}')]]))
             return
 
+        from_prod_detail = state.get("from_prod_detail", False)
+        page = state.get("page", page)
         new_price = state["new_price"]
         old_price = state["current_price"]
         currency  = state["currency"]
@@ -3101,18 +3228,31 @@ class TelegramBot:
             product, _ = catalog.set_price_override(product_id, new_price)
         except ValueError as exc:
             self._admin_states.pop(admin_user_id, None)
-            self._send_or_edit(chat_id, message_id, f"\u26a0\ufe0f Cannot set price: {exc}",
-                               keyboard([[('\u25c0\ufe0f Back', f'admin:catmgr_price:{slug}:1')]]))
+            back_err_cb = f'admin:catmgr_prod:{product_id}:{slug}:{page}' if from_prod_detail else f'admin:catmgr_price:{slug}:1'
+            self._send_or_edit(chat_id, message_id, f"⚠️ Cannot set price: {exc}",
+                               keyboard([[('◀️ Back', back_err_cb)]]))
             return
 
         self._admin_states.pop(admin_user_id, None)
+        if from_prod_detail:
+            buttons = [
+                [('📦 View in Catalog', f'admin:catmgr_prod:{product.id}:{slug}:{page}')],
+                [('📋 Manage Products', f'admin:catmgr:{slug}:{page}')],
+                [('◀️ Admin Menu', 'admin_menu')],
+            ]
+        else:
+            buttons = [
+                [('◀️ Back to Prices', f'admin:catmgr_price:{slug}:{page}')],
+                [('◀️ Provider Menu', f'admin:catmgr_menu:{slug}')],
+            ]
+
         self._send_or_edit(
             chat_id, message_id,
-            f"\u2705 Price Updated\n\n{product.name}\n\n{old_price} {currency} \u2192 {new_price} {currency}",
-            keyboard([
-                [('\u25c0\ufe0f Back to Prices', f'admin:catmgr_price:{slug}:1')],
-                [('\u25c0\ufe0f Provider Menu', f'admin:catmgr_menu:{slug}')],
-            ])
+            f"✅ <b>Price Updated Successfully!</b>\n\n"
+            f"Product: <b>{product.display_name}</b>\n"
+            f"Price: <b>{old_price} {currency} ➔ {new_price} {currency}</b>\n\n"
+            f"The new price is now active across the customer Store.",
+            keyboard(buttons)
         )
 
     # ---------------------------------------------------------------------------
