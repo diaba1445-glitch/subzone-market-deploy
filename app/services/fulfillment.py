@@ -577,10 +577,39 @@ class FulfillmentService:
     def _sync_giveaway_winner_status(self, order: Order, target: OrderStatus) -> None:
         winner = self.db.scalar(select(GiveawayWinner).where(GiveawayWinner.order_id == order.id))
         if winner is not None:
+            old_status = winner.fulfillment_status
             if target == OrderStatus.FULFILLED:
                 winner.fulfillment_status = "FULFILLED"
+                if old_status != "FULFILLED" and self.settings:
+                    from .giveaway_notifications import (
+                        GIVEAWAY_EVENT_PRIZE_DELIVERED,
+                        enqueue_giveaway_notification,
+                    )
+                    enqueue_giveaway_notification(
+                        self.db,
+                        giveaway_id=winner.giveaway_id,
+                        notification_type=GIVEAWAY_EVENT_PRIZE_DELIVERED,
+                        winner_id=winner.id,
+                        order_id=order.id,
+                        settings=self.settings,
+                    )
             elif target in {OrderStatus.FULFILLMENT_REVIEW, OrderStatus.FAILED}:
                 winner.fulfillment_status = "FAILED"
+                if old_status != "FAILED" and self.settings:
+                    from .giveaway_notifications import (
+                        GIVEAWAY_EVENT_PRIZE_DELIVERY_FAILED,
+                        enqueue_giveaway_notification,
+                    )
+                    enqueue_giveaway_notification(
+                        self.db,
+                        giveaway_id=winner.giveaway_id,
+                        notification_type=GIVEAWAY_EVENT_PRIZE_DELIVERY_FAILED,
+                        winner_id=winner.id,
+                        order_id=order.id,
+                        settings=self.settings,
+                        extra_data={"error": order.failure_reason},
+                    )
             elif target in {OrderStatus.FULFILLMENT_PROCESSING, OrderStatus.FULFILLMENT_PENDING}:
                 winner.fulfillment_status = "PROCESSING" if target == OrderStatus.FULFILLMENT_PROCESSING else "PENDING"
             winner.updated_at = datetime.now(UTC)
+

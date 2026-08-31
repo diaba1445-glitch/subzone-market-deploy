@@ -215,35 +215,64 @@ async def _attempt_delivery(
         return
 
     # -----------------------------------------------------------------------
-    # Step 2: Re-fetch delivery and load order with all needed relationships
+    # Step 2: Re-fetch delivery and determine notification type
     # -----------------------------------------------------------------------
     delivery = db.get(NotificationDelivery, delivery_id)
     if delivery is None:
         return
 
-    order = db.scalar(
-        select(Order)
-        .where(Order.id == delivery.order_id)
-        .options(
-            selectinload(Order.user),
-            selectinload(Order.product),
-            selectinload(Order.payment),
-        )
-    )
+    is_purchase = (delivery.notification_type == PURCHASE_NOTIFICATION_TYPE)
+    is_giveaway = delivery.notification_type.startswith("GIVEAWAY_")
 
-    # -----------------------------------------------------------------------
-    # Step 3: Payment canonical invariant check
-    # -----------------------------------------------------------------------
-    if not _is_payment_confirmed(order):
-        delivery.status = "FAILED"
-        delivery.last_error = "Order not in confirmed payment state at delivery time"
-        db.commit()
+    if is_purchase:
+        order = db.scalar(
+            select(Order)
+            .where(Order.id == delivery.order_id)
+            .options(
+                selectinload(Order.user),
+                selectinload(Order.product),
+                selectinload(Order.payment),
+            )
+        )
+
+        # Step 3: Payment canonical invariant check
+        if not _is_payment_confirmed(order):
+            delivery.status = "FAILED"
+            delivery.last_error = "Order not in confirmed payment state at delivery time"
+            db.commit()
+            log_event(
+                logger,
+                "PURCHASE_NOTIFICATION_SKIPPED_INVALID_PAYMENT_STATE",
+                order_id=delivery.order_id,
+                delivery_id=delivery_id,
+            )
+            return
+
+        text = _format_purchase_notification(order)
         log_event(
             logger,
-            "PURCHASE_NOTIFICATION_SKIPPED_INVALID_PAYMENT_STATE",
+            "PURCHASE_NOTIFICATION_SENDING",
             order_id=delivery.order_id,
             delivery_id=delivery_id,
+            attempt=delivery.attempts,
         )
+    elif is_giveaway:
+        from .giveaway_notifications import format_giveaway_admin_notification
+
+        text = format_giveaway_admin_notification(delivery, db=db)
+        log_event(
+            logger,
+            "GIVEAWAY_NOTIFICATION_SENDING",
+            giveaway_id=delivery.giveaway_id,
+            notification_type=delivery.notification_type,
+            delivery_id=delivery_id,
+            attempt=delivery.attempts,
+        )
+    else:
+        # Unknown notification type — mark failed and skip
+        delivery.status = "FAILED"
+        delivery.last_error = f"Unsupported notification type: {delivery.notification_type}"
+        db.commit()
         return
 
     # -----------------------------------------------------------------------
@@ -251,19 +280,6 @@ async def _attempt_delivery(
     # -----------------------------------------------------------------------
     chat_id = int(delivery.recipient)
     thread_id: int | None = delivery.message_thread_id
-
-    # -----------------------------------------------------------------------
-    # Step 5: Format message
-    # -----------------------------------------------------------------------
-    text = _format_purchase_notification(order)
-
-    log_event(
-        logger,
-        "PURCHASE_NOTIFICATION_SENDING",
-        order_id=delivery.order_id,
-        delivery_id=delivery_id,
-        attempt=delivery.attempts,
-    )
 
     # -----------------------------------------------------------------------
     # Step 6: Deliver — synchronous client offloaded to thread pool

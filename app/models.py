@@ -361,7 +361,7 @@ class NotificationDelivery(Base):
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), nullable=False)
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id"), nullable=True)
     notification_type: Mapped[str] = mapped_column(String(60), nullable=False)
     channel: Mapped[str] = mapped_column(String(30), nullable=False)
     recipient: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -378,9 +378,17 @@ class NotificationDelivery(Base):
     # Snapshotted Telegram forum topic ID (for group notifications only).
     message_thread_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # Per-event idempotency key; NULL for customer notifications (no constraint impact).
-    # Format: "{order_id}:PURCHASE_PAID" — ensures one purchase notification per order
-    # regardless of recipient/config changes after enqueue.
+    # Format: "{order_id}:PURCHASE_PAID" or "giveaway:{giveaway_id}:{EVENT}[:{winner_id}]"
     idempotency_key: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True)
+    # --- giveaway admin notification fields (migration 0017) ---
+    giveaway_id: Mapped[int | None] = mapped_column(ForeignKey("giveaways.id", ondelete="SET NULL"), nullable=True)
+    giveaway_winner_id: Mapped[int | None] = mapped_column(ForeignKey("giveaway_winners.id", ondelete="SET NULL"), nullable=True)
+    payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+    order: Mapped["Order | None"] = relationship()
+    giveaway: Mapped["Giveaway | None"] = relationship()
+    giveaway_winner: Mapped["GiveawayWinner | None"] = relationship()
+
 
 
 class AuditLog(Base):

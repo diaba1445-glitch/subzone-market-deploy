@@ -41,6 +41,13 @@ from ..models import (
 )
 from ..providers.registry import get_supplier_provider
 from ..state_machine import GiveawayStatus, validate_giveaway_transition
+from .giveaway_notifications import (
+    GIVEAWAY_EVENT_CANCELLED,
+    GIVEAWAY_EVENT_COMPLETED,
+    GIVEAWAY_EVENT_CREATED,
+    GIVEAWAY_EVENT_WINNER_SELECTED,
+    enqueue_giveaway_notification,
+)
 
 # MVP Limits
 MIN_TICKETS = 5
@@ -223,6 +230,13 @@ class GiveawayService:
                 },
             )
         )
+        if self.settings:
+            enqueue_giveaway_notification(
+                self.db,
+                giveaway_id=giveaway.id,
+                notification_type=GIVEAWAY_EVENT_CREATED,
+                settings=self.settings,
+            )
         self.db.commit()
         return giveaway
 
@@ -366,6 +380,13 @@ class GiveawayService:
                 details={"giveaway_id": gw.id, "action": "cancel"},
             )
         )
+        if from_state != GiveawayStatus.CANCELLED.value and self.settings:
+            enqueue_giveaway_notification(
+                self.db,
+                giveaway_id=gw.id,
+                notification_type=GIVEAWAY_EVENT_CANCELLED,
+                settings=self.settings,
+            )
         self.db.commit()
         return gw
 
@@ -392,6 +413,13 @@ class GiveawayService:
                 details={"giveaway_id": gw.id, "action": "manual_end"},
             )
         )
+        if from_state != GiveawayStatus.ENDED.value and self.settings:
+            enqueue_giveaway_notification(
+                self.db,
+                giveaway_id=gw.id,
+                notification_type=GIVEAWAY_EVENT_COMPLETED,
+                settings=self.settings,
+            )
         self.db.commit()
         return gw
 
@@ -635,10 +663,32 @@ class GiveawayService:
                 )
                 or 0
             )
+            was_auto_completed = False
             if claimed_count >= giveaway.winner_count:
-                giveaway.status = GiveawayStatus.ENDED.value
-                giveaway.ended_at = now
-                giveaway.updated_at = now
+                if giveaway.status != GiveawayStatus.ENDED.value:
+                    giveaway.status = GiveawayStatus.ENDED.value
+                    giveaway.ended_at = now
+                    giveaway.updated_at = now
+                    was_auto_completed = True
+
+            # Enqueue winner selected notification
+            if self.settings:
+                enqueue_giveaway_notification(
+                    self.db,
+                    giveaway_id=giveaway_id,
+                    notification_type=GIVEAWAY_EVENT_WINNER_SELECTED,
+                    winner_id=winner.id,
+                    order_id=winner.order_id,
+                    settings=self.settings,
+                )
+
+                if was_auto_completed:
+                    enqueue_giveaway_notification(
+                        self.db,
+                        giveaway_id=giveaway_id,
+                        notification_type=GIVEAWAY_EVENT_COMPLETED,
+                        settings=self.settings,
+                    )
 
             self.db.commit()
             return AttemptResult(
@@ -740,6 +790,14 @@ class GiveawayService:
                                 },
                             )
                         )
+                        if self.settings:
+                            enqueue_giveaway_notification(
+                                self.db,
+                                giveaway_id=gw_id,
+                                notification_type=GIVEAWAY_EVENT_CANCELLED,
+                                settings=self.settings,
+                                extra_data={"reason": "scheduled_window_expired_before_start"},
+                            )
                         self.db.commit()
                         stats["cancelled"] += 1
                         logger.info("giveaway_lifecycle_scheduled_cancelled_expired_window: giveaway_id=%s", gw_id)
@@ -838,6 +896,13 @@ class GiveawayService:
                                 },
                             )
                         )
+                        if self.settings:
+                            enqueue_giveaway_notification(
+                                self.db,
+                                giveaway_id=gw_id,
+                                notification_type=GIVEAWAY_EVENT_COMPLETED,
+                                settings=self.settings,
+                            )
                         self.db.commit()
                         stats["expired"] += 1
                         logger.info("giveaway_lifecycle_active_expired: giveaway_id=%s", gw_id)
@@ -884,6 +949,13 @@ class GiveawayService:
                                     },
                                 )
                             )
+                            if self.settings:
+                                enqueue_giveaway_notification(
+                                    self.db,
+                                    giveaway_id=gw.id,
+                                    notification_type=GIVEAWAY_EVENT_COMPLETED,
+                                    settings=self.settings,
+                                )
                             self.db.commit()
                             stats["completed"] += 1
                             logger.info("giveaway_lifecycle_all_prizes_claimed_ended: giveaway_id=%s", gw.id)
