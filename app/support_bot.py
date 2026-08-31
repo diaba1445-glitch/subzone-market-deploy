@@ -436,18 +436,19 @@ class SupportBot:
             if mapping is None:
                 return  # duplicate update, already relayed
 
-            # --- Context header AFTER the copied message, in the same topic ---
-            # Informational only — NOT the reply target.
-            header = self._build_context_header(ctx, conv, is_new_conversation)
-            try:
-                self.client.send_message(
-                    chat_id=support_chat_id,
-                    text=header,
-                    reply_to_message_id=support_msg_id,
-                    message_thread_id=topic_id,
-                )
-            except SupportApiError as exc:
-                logger.warning("support_context_header_failed: %s", exc)
+            # --- Context header AFTER the copied message on new conversation opening ---
+            # Informational only — NOT the reply target. Sent once on first message.
+            if is_new_conversation:
+                header = self._build_context_header(ctx, conv, is_new_conversation)
+                try:
+                    self.client.send_message(
+                        chat_id=support_chat_id,
+                        text=header,
+                        reply_to_message_id=support_msg_id,
+                        message_thread_id=topic_id,
+                    )
+                except SupportApiError as exc:
+                    logger.warning("support_context_header_failed: %s", exc)
 
             logger.debug("DIAG step=commit conv_id=%s", conv.id)
             db.commit()

@@ -1203,6 +1203,22 @@ class TestForumTopicCreation:
         assert len(support_copies) == 2
         assert all(c["message_thread_id"] == topic_id for c in support_copies)
 
+    def test_follow_up_message_does_not_repeat_context_header(self, db):
+        """Follow-up messages in an open topic must NOT repeat the context header card."""
+        client, bot = self._make_bot(db)
+        bot.handle_update(_make_customer_update(user_id=1001, message_id=1, text="First msg"))
+        bot.handle_update(_make_customer_update(user_id=1001, message_id=2, text="Second msg"))
+        bot.handle_update(_make_customer_update(user_id=1001, message_id=3, text="Third msg"))
+
+        topic_id = client.topics_created[0]["message_thread_id"]
+        support_copies = [c for c in client.copies if c["chat_id"] == -10001]
+        assert len(support_copies) == 3
+
+        # Exactly 1 context header sent to the support topic (on the first message only)
+        support_sent_headers = [s for s in client.sent if s["chat_id"] == -10001 and s["message_thread_id"] == topic_id]
+        assert len(support_sent_headers) == 1
+        assert "NEW SUPPORT CONVERSATION" in support_sent_headers[0]["text"]
+
     def test_topic_name_with_username_no_order(self, db):
         """Topic name is 🟢 ... — New Customer when no order exists.
 
