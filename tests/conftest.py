@@ -32,6 +32,28 @@ def auto_reset_capacity_cache():
     SupplierCapacityService.reset_cache()
 
 
+@pytest.fixture(autouse=True)
+def guard_telegram_network_calls(monkeypatch):
+    """Safety guard: prevent any unmocked HTTP requests to Telegram API during tests."""
+    from app.telegram import TelegramClient
+    from app.support_bot import SupportTelegramClient
+
+    def _guarded_telegram_call(self, method: str, data: dict):
+        raise RuntimeError(
+            f"Blocked unmocked TelegramClient._call('{method}') during test execution. "
+            "Please mock TelegramClient in tests."
+        )
+
+    def _guarded_support_call(self, method: str, data: dict):
+        raise RuntimeError(
+            f"Blocked unmocked SupportTelegramClient._call('{method}') during test execution. "
+            "Please mock SupportTelegramClient or configure support_group_chat_id=None."
+        )
+
+    monkeypatch.setattr(TelegramClient, "_call", _guarded_telegram_call)
+    monkeypatch.setattr(SupportTelegramClient, "_call", _guarded_support_call)
+
+
 @pytest.fixture()
 def settings() -> Settings:
     return Settings(
@@ -41,6 +63,11 @@ def settings() -> Settings:
         payment_gateway_base_url="",
         payment_gateway_public_key="",
         payment_gateway_secret_key="",
+        telegram_bot_token="test:token",
+        support_bot_token="",
+        support_group_chat_id=None,
+        support_channel_chat_id=None,
+        support_general_thread_id=None,
         default_currency="EGP",
         default_markup_type="fixed",
         default_markup_value=Decimal("10"),
