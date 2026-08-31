@@ -3768,20 +3768,37 @@ class TelegramBot:
         db_user = db.scalar(select(User).where(User.telegram_user_id == user["id"]))
         if db_user:
             participant = gw_svc.get_user_participation(gw.id, db_user.id)
-            if participant and participant.is_winner:
-                prod_name_safe = html.escape(gw.product.name if gw.product else gw.name)
-                self._send_or_edit(
-                    chat_id,
-                    message_id,
-                    f"🏆 <b>You already won this Giveaway!</b>\n\n"
-                    f"🎁 <b>{prod_name_safe}</b>\n\n"
-                    f"📦 Your prize is secured in your orders.",
-                    keyboard([
-                        [('📦 My Orders', 'orders')],
-                        [('🎉 Back to Giveaways', 'giveaways')],
-                    ])
-                )
-                return
+            if participant:
+                if participant.is_winner:
+                    prod_name_safe = html.escape(gw.product.name if gw.product else gw.name)
+                    self._send_or_edit(
+                        chat_id,
+                        message_id,
+                        f"🏆 <b>You already won this Giveaway!</b>\n\n"
+                        f"🎁 <b>{prod_name_safe}</b>\n\n"
+                        f"📦 Your prize is secured in your orders.",
+                        keyboard([
+                            [('📦 My Orders', 'orders')],
+                            [('🎉 Back to Giveaways', 'giveaways')],
+                        ])
+                    )
+                    return
+
+                rem_secs = gw_svc.get_remaining_cooldown(gw.id, db_user.id)
+                if rem_secs > 0:
+                    rem_mins = math.ceil(rem_secs / 60)
+                    time_str = f"{rem_mins} minute{'s' if rem_mins != 1 else ''}"
+                    text = (
+                        "⏱ <b>You're on cooldown.</b>\n\n"
+                        f"You can try again in:\n<b>{time_str}</b>"
+                    )
+                    self._send_or_edit(
+                        chat_id,
+                        message_id,
+                        text,
+                        keyboard([[('🎉 Back to Giveaways', 'giveaways')]])
+                    )
+                    return
 
         prob = (gw.winner_count / gw.ticket_count) * 100 if gw.ticket_count > 0 else 0
         prob_str = f"{prob:g}"

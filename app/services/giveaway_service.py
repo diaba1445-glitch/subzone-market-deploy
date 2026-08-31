@@ -990,6 +990,25 @@ class GiveawayService:
             )
         )
 
+    def get_remaining_cooldown(
+        self,
+        giveaway_id: int,
+        user_id: int,
+        now: datetime | None = None,
+    ) -> int:
+        """Return remaining cooldown seconds for user in giveaway (0 if no active cooldown)."""
+        participant = self.get_user_participation(giveaway_id, user_id)
+        if participant is None or participant.is_winner or participant.last_attempted_at is None:
+            return 0
+        current_time = _ensure_utc(now) if now is not None else utc_now()
+        last_attempt = _ensure_utc(participant.last_attempted_at)
+        if last_attempt is None:
+            return 0
+        elapsed = (current_time - last_attempt).total_seconds()
+        if elapsed < COOLDOWN_SECONDS:
+            return max(0, int(COOLDOWN_SECONDS - elapsed))
+        return 0
+
     def get_giveaway_statistics(self, giveaway_id: int) -> GiveawayStatistics:
         """Return aggregate operational statistics for a giveaway."""
         gw = self.db.get(Giveaway, giveaway_id)
