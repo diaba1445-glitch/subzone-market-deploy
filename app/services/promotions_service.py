@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from ..models import AuditLog, PromotionsSettings
 
 DEFAULT_PROMOTIONS_TEXT = (
-    "🎁 Special Offers & Promotions\n"
+    "🏷️ Special Offers & Promotions\n"
     "━━━━━━━━━━━━━━━━━━━━\n"
     "✨ Best Deals available today in SubZone:\n\n"
     "• Magic Pattern Starter 1 Year\n"

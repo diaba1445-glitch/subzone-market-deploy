@@ -75,7 +75,7 @@ def test_admin_menu_contains_promotions_button(db, custom_settings, admin_user_i
     assert "admin:promotions" in callbacks
     # Verify button label
     promotions_btn = next(btn for row in keyboard for btn in row if btn["callback_data"] == "admin:promotions")
-    assert "🎁 Promotions" in promotions_btn["text"]
+    assert "🏷️ Promotions" in promotions_btn["text"]
 
 
 # ===========================================================================
@@ -95,7 +95,7 @@ def test_non_admin_cannot_open_promotions_manager(db, customer_user_id, bot_and_
     })
     # Non-admin is ignored / redirected to store; no promotions manager displayed
     for msg in client.sent_messages + client.edited_messages:
-        assert "🎁 Promotions Manager" not in msg.get("text", "")
+        assert "🏷️ Promotions Manager" not in msg.get("text", "")
 
 
 def test_non_admin_cannot_trigger_edit_callback(db, customer_user_id, bot_and_client):
@@ -169,7 +169,7 @@ def test_customer_show_offers_renders_canonical_default(db, customer_user_id, bo
     assert len(client.sent_messages) == 1
     msg = client.sent_messages[0]
     assert msg["text"] == DEFAULT_PROMOTIONS_TEXT
-    assert "🎁 Special Offers & Promotions" in msg["text"]
+    assert "🏷️ Special Offers & Promotions" in msg["text"]
 
 
 def test_promotions_manager_renders_default_status(db, admin_user_id, bot_and_client):
@@ -184,7 +184,7 @@ def test_promotions_manager_renders_default_status(db, admin_user_id, bot_and_cl
         },
     })
     msg = client.edited_messages[-1] if client.edited_messages else client.sent_messages[-1]
-    assert "🎁 Promotions Manager" in msg["text"]
+    assert "🏷️ Promotions Manager" in msg["text"]
     assert "Status: Default" in msg["text"]
     assert DEFAULT_PROMOTIONS_TEXT in msg["text"]
     # Verify Reset button is NOT shown when in default state
@@ -249,7 +249,7 @@ def test_admin_edit_promotions_flow_success(db, admin_user_id, customer_user_id,
     assert bot._admin_states.get(admin_user_id, {}).get("action") == "confirm_promotions_text"
     assert bot._admin_states.get(admin_user_id, {}).get("text") == new_promo
     preview_msg = client.sent_messages[-1]
-    assert "🎁 <b>Promotions Preview</b>" in preview_msg["text"]
+    assert "🏷️ <b>Promotions Preview</b>" in preview_msg["text"]
     assert new_promo in preview_msg["text"]
     preview_kb = preview_msg["reply_markup"]["inline_keyboard"]
     preview_cbs = [btn["callback_data"] for row in preview_kb for btn in row]
@@ -367,7 +367,7 @@ def test_cancel_from_input_prompt_clears_state(db, admin_user_id, bot_and_client
     })
     assert admin_user_id not in bot._admin_states
     msg = client.edited_messages[-1]
-    assert "🎁 Promotions Manager" in msg["text"]
+    assert "🏷️ Promotions Manager" in msg["text"]
 
 
 def test_cancel_from_preview_discards_pending_text(db, admin_user_id, bot_and_client):

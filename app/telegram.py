@@ -1404,8 +1404,8 @@ class TelegramBot:
         buttons = [
             [('📊 Pricing Settings', 'admin_pricing')],
             [('📦 Catalog',           'admin:catmgr')],
-            [('🎁 Promotions',        'admin:promotions')],
-            [('🎉 Giveaways',         'admin:giveaways')],
+            [('🏷️ Promotions',        'admin:promotions')],
+            [('🎁 Giveaways',         'admin:giveaways')],
             [('📢 Broadcast Message', 'admin:broadcast')],
             [('🛍️ Store',              'store')],
         ]
@@ -1528,7 +1528,7 @@ class TelegramBot:
         current_text = service.get_text()
 
         display_text = (
-            "🎁 Promotions Manager\n"
+            "🏷️ Promotions Manager\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             f"Status: {status_label}\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
@@ -1700,7 +1700,7 @@ class TelegramBot:
                     "created_at": time.time(),
                 }
                 preview_text = (
-                    "🎁 <b>Promotions Preview</b>\n"
+                    "🏷️ <b>Promotions Preview</b>\n"
                     "━━━━━━━━━━━━━━━━━━━━\n"
                     "Please review your changes before applying:\n\n"
                     "<b>Proposed Content:</b>\n"
@@ -2488,7 +2488,7 @@ class TelegramBot:
                     "created_at": time.time(),
                 }
                 prompt_text = (
-                    "🎁 <b>Edit Promotions Text</b>\n"
+                    "🏷️ <b>Edit Promotions Text</b>\n"
                     "━━━━━━━━━━━━━━━━━━━━\n"
                     "Please send the new promotions message to display to customers:\n\n"
                     "💡 <i>Maximum 3500 characters.</i>"
@@ -2509,7 +2509,7 @@ class TelegramBot:
                             message.get("message_id"),
                             "✅ Promotions text updated successfully!\n\nCustomers viewing the Promotions section will now see the new text immediately.",
                             keyboard([
-                                [('🎁 View Promotions', 'admin:promotions')],
+                                [('🏷️ View Promotions', 'admin:promotions')],
                                 [('◀️ Admin Menu', 'admin_menu')],
                             ])
                         )
@@ -3323,7 +3323,7 @@ class TelegramBot:
                 rows.append([(f"📂 {category.name} ({len(cat_prods)})", f"cat:{category.id}")])
 
         rows.append([('📦 My Orders', 'orders'), ('💳 Payment Methods', 'payments')])
-        rows.append([('🎁 Promotions', 'offers'), ('🎉 Giveaways', 'giveaways')])
+        rows.append([('🏷️ Promotions', 'offers'), ('🎁 Giveaways', 'giveaways')])
         rows.append([('👤 My Account', 'account'), self._support_button('📞 Support')])
 
         text = (
@@ -3710,7 +3710,7 @@ class TelegramBot:
 
             if not active_giveaways:
                 text = (
-                    "🎉 No active giveaways right now.\n\n"
+                    "🎁 No active giveaways right now.\n\n"
                     "Check back later! 🍀"
                 )
                 self._send_or_edit(
@@ -3722,7 +3722,7 @@ class TelegramBot:
                 return
 
             text_parts = [
-                "🎉 <b>Active Giveaways</b>\n"
+                "🎁 <b>Active Giveaways</b>\n"
                 "━━━━━━━━━━━━━━━━━━━━\n"
             ]
             rows: list[list[Any]] = []
@@ -3760,8 +3760,8 @@ class TelegramBot:
             self._send_or_edit(
                 chat_id,
                 message_id,
-                "🎉 <b>This Giveaway has ended.</b>\n\nAll prizes have already been claimed or the Giveaway is no longer accepting entries.",
-                keyboard([[('🎉 Back to Giveaways', 'giveaways')]])
+                "🎁 <b>This Giveaway has ended.</b>\n\nAll prizes have already been claimed or the Giveaway is no longer accepting entries.",
+                keyboard([[('🎁 Back to Giveaways', 'giveaways')]])
             )
             return
 
@@ -3779,7 +3779,7 @@ class TelegramBot:
                         f"📦 Your prize is secured in your orders.",
                         keyboard([
                             [('📦 My Orders', 'orders')],
-                            [('🎉 Back to Giveaways', 'giveaways')],
+                            [('🎁 Back to Giveaways', 'giveaways')],
                         ])
                     )
                     return
@@ -3796,7 +3796,7 @@ class TelegramBot:
                         chat_id,
                         message_id,
                         text,
-                        keyboard([[('🎉 Back to Giveaways', 'giveaways')]])
+                        keyboard([[('🎁 Back to Giveaways', 'giveaways')]])
                     )
                     return
 
@@ -3862,7 +3862,7 @@ class TelegramBot:
             )
             buttons = [
                 [('📦 My Orders', 'orders')],
-                [('🎉 Back to Giveaways', 'giveaways')],
+                [('🎁 Back to Giveaways', 'giveaways')],
             ]
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
@@ -3873,7 +3873,7 @@ class TelegramBot:
                 f"#{ticket_number:02d} wasn't a winning number.\n\n"
                 "⏱ Next attempt: in 1 hour"
             )
-            buttons = [[('🎉 Back to Giveaways', 'giveaways')]]
+            buttons = [[('🎁 Back to Giveaways', 'giveaways')]]
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
         elif result.type == AttemptResultType.ALREADY_CLAIMED:
@@ -3883,7 +3883,7 @@ class TelegramBot:
                 "by another participant.\n\n"
                 "⏱ You can try again in 1 hour."
             )
-            buttons = [[('🎉 Back to Giveaways', 'giveaways')]]
+            buttons = [[('🎁 Back to Giveaways', 'giveaways')]]
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
         elif result.type == AttemptResultType.COOLDOWN_ACTIVE:
@@ -3893,7 +3893,7 @@ class TelegramBot:
                 "⏱ <b>You're on cooldown.</b>\n\n"
                 f"You can try again in:\n<b>{time_str}</b>"
             )
-            buttons = [[('🎉 Back to Giveaways', 'giveaways')]]
+            buttons = [[('🎁 Back to Giveaways', 'giveaways')]]
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
         elif result.type == AttemptResultType.ALREADY_WON:
@@ -3906,22 +3906,22 @@ class TelegramBot:
             )
             buttons = [
                 [('📦 My Orders', 'orders')],
-                [('🎉 Back to Giveaways', 'giveaways')],
+                [('🎁 Back to Giveaways', 'giveaways')],
             ]
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
         elif result.type == AttemptResultType.EXPIRED_OR_ENDED:
             text = (
-                "🎉 <b>This Giveaway has ended.</b>\n\n"
+                "🎁 <b>This Giveaway has ended.</b>\n\n"
                 "All prizes have already been claimed\n"
                 "or the Giveaway is no longer accepting entries."
             )
-            buttons = [[('🎉 Back to Giveaways', 'giveaways')]]
+            buttons = [[('🎁 Back to Giveaways', 'giveaways')]]
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
         else:
             text = "⚠️ Invalid ticket selection or giveaway unavailable."
-            buttons = [[('🎉 Back to Giveaways', 'giveaways')]]
+            buttons = [[('🎁 Back to Giveaways', 'giveaways')]]
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
     # ===========================================================================
@@ -3930,7 +3930,7 @@ class TelegramBot:
 
     def _render_admin_giveaways_menu(self, chat_id: int, db, message_id: int | None = None) -> None:
         text = (
-            "🎉 <b>Giveaway Management</b>\n"
+            "🎁 <b>Giveaway Management</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "Create and manage promotional giveaway campaigns.\n\n"
             "Select an option below:"
@@ -4082,7 +4082,7 @@ class TelegramBot:
 
         desc_block = f"<i>{desc}</i>\n\n" if desc else ""
         text = (
-            "🎉 <b>Giveaway Preview</b>\n"
+            "🎁 <b>Giveaway Preview</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             f"🎁 <b>{name}</b>\n"
             f"{desc_block}"
@@ -4171,7 +4171,7 @@ class TelegramBot:
         gws = list(db.scalars(select(Giveaway).order_by(Giveaway.created_at.desc())))
         if not gws:
             text = (
-                "🎉 <b>Giveaways List</b>\n"
+                "🎁 <b>Giveaways List</b>\n"
                 "━━━━━━━━━━━━━━━━━━━━\n"
                 "No giveaways found in the system.\n\n"
                 "Create your first giveaway campaign below:"
@@ -4215,7 +4215,7 @@ class TelegramBot:
         rows.append([('◀️ Back', 'admin:giveaways')])
 
         text = (
-            f"🎉 <b>Giveaways ({total_items})</b>\n"
+            f"🎁 <b>Giveaways ({total_items})</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "Select a giveaway to inspect or manage:"
         )
@@ -4253,7 +4253,7 @@ class TelegramBot:
         gw_name_safe = html.escape(gw.name)
         desc_block = f"<i>{html.escape(gw.description)}</i>\n\n" if gw.description else ""
         text = (
-            f"🎉 <b>{gw_name_safe}</b>\n"
+            f"🎁 <b>{gw_name_safe}</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"{desc_block}"
             f"📦 <b>Product:</b> {html.escape(prod_name)}\n"
