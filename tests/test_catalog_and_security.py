@@ -22,8 +22,17 @@ class FakeUsdtSupplier:
 
 
 def test_catalog_sync_caches_products_and_calculates_price(db, settings):
+    from app.services.catalog_approval_service import CatalogApprovalService
+    from app.models import CatalogChange, ResourceProduct
+
     service = CatalogService(db, FakeCatalogSupplier(), settings)
-    assert service.sync() == 1
+    res = service.sync()
+    assert res.fetched == 1
+    rp = db.query(ResourceProduct).one()
+    assert rp.supplier_product_id == "supplier-1"
+    change = db.query(CatalogChange).one()
+    assert change.status == "PENDING"
+    CatalogApprovalService(db).approve_change(change.id)
     product = db.query(Product).one()
     assert product.supplier_product_id == "supplier-1"
     # cost=5, fixed markup=10 → subtotal=15, 3% fee=0.45 → customer_price=15.45

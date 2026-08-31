@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..config import Settings
-from ..models import AuditLog, Category, PricingRule, Product, Provider
+from ..models import AuditLog, CatalogChange, Category, PricingRule, Product, Provider, ResourceProduct
 from ..pricing import (
     GATEWAY_FEE_ESTIMATED,
     GATEWAY_FEE_UNKNOWN,
@@ -461,111 +461,254 @@ class CatalogService:
                     )
 
                 category_name = str(raw.get("category") or raw.get("category_name") or "Digital Products")
-                category = self.db.scalar(select(Category).where(Category.slug == slugify(category_name)))
-                if category is None:
-                    category = Category(slug=slugify(category_name), name=category_name)
-                    self.db.add(category)
-                    self.db.flush()
 
-                # --- Provider-scoped product lookup ---
-                # Each (provider_id, supplier_product_id) pair is an independent
-                # catalog entry. Never deduplicate across providers.
+                # ---- 1. Resource Product Staging (Source Data Layer) ----
+                # Upsert into ResourceProduct table. This tracks the latest supplier/resource
+                # state without touching the official customer-facing catalog.
+                rp = self.db.scalar(
+                    select(ResourceProduct).where(
+                        ResourceProduct.provider_id == prov.id,
+                        ResourceProduct.supplier_product_id == supplier_id,
+                    )
+                )
+                available = bool(raw.get("availability", raw.get("available", True)))
+                if raw.get("stock") is not None:
+                    available = bool(available) and int(raw["stock"]) > 0
+                if raw.get("_rate_unconfigured"):
+                    available = False
+
+                is_active_flag = bool(raw.get("is_active", True))
+                now_utc = datetime.now(UTC)
+
+                if rp is None:
+                    rp = ResourceProduct(
+                        provider_id=prov.id,
+                        supplier_product_id=supplier_id,
+                        name=str(name),
+                        description=str(raw.get("description")) if raw.get("description") is not None else None,
+                        category_name=category_name,
+                        supplier_cost=cost,
+                        supplier_cost_usdt=cost_usdt,
+                        currency=source_currency,
+                        raw_cost=source_cost,
+                        availability=available,
+                        is_active=is_active_flag,
+                        duration=str(raw.get("duration")) if raw.get("duration") is not None else None,
+                        delivery_type=str(raw.get("delivery_type")) if raw.get("delivery_type") is not None else None,
+                        raw_metadata=raw,
+                        last_synced_at=now_utc,
+                    )
+                    self.db.add(rp)
+                    self.db.flush()
+                else:
+                    rp.name = str(name)
+                    rp.description = str(raw.get("description")) if raw.get("description") is not None else None
+                    rp.category_name = category_name
+                    rp.supplier_cost = cost
+                    rp.supplier_cost_usdt = cost_usdt
+                    rp.currency = source_currency
+                    rp.raw_cost = source_cost
+                    rp.availability = available
+                    rp.is_active = is_active_flag
+                    rp.duration = str(raw.get("duration")) if raw.get("duration") is not None else None
+                    rp.delivery_type = str(raw.get("delivery_type")) if raw.get("delivery_type") is not None else None
+                    rp.raw_metadata = raw
+                    rp.last_synced_at = now_utc
+
+                # ---- 2. Official Product Lookup ----
                 product = self.db.scalar(
                     select(Product).where(
                         Product.provider_id == prov.id,
                         Product.supplier_product_id == supplier_id,
                     )
                 )
-                if product is None:
-                    max_order = self.db.scalar(select(func.max(Product.display_order))) or 0
-                    init_visible = not bool(raw.get("hidden_from_store"))
-                    product = Product(
-                        provider_id=prov.id,
-                        supplier_product_id=supplier_id,
-                        name=str(name),
-                        supplier_cost=cost,
-                        customer_price=cost,
-                        currency=self.settings.default_currency,
-                        category=category,
-                        display_order=max_order + 10,
-                        store_visible=init_visible,
-                    )
-                    self.db.add(product)
-                    self.db.flush()
+                if product is not None and rp.product_id != product.id:
+                    rp.product_id = product.id
 
-                rule = self.db.scalar(
-                    select(PricingRule).where(
-                        PricingRule.is_active.is_(True),
-                        (PricingRule.product_id == product.id) | (PricingRule.category_id == category.id),
-                    ).order_by(PricingRule.product_id.desc())
-                )
+                # Pricing calculation from pricing engine
+                rule = None
+                if product is not None:
+                    rule = self.db.scalar(
+                        select(PricingRule).where(
+                            PricingRule.is_active.is_(True),
+                            (PricingRule.product_id == product.id) | (PricingRule.category_id == product.category_id),
+                        ).order_by(PricingRule.product_id.desc())
+                    )
                 if rule is None and effective.markup_value <= 0:
                     raise ProviderContractError("Pricing is not configured; refusing to sell at supplier cost")
 
-                available = bool(raw.get("availability", raw.get("available", True)))
-                if raw.get("stock") is not None:
-                    available = bool(available) and int(raw["stock"]) > 0
-
-                # Forced-unavailable override (rate not configured)
-                if raw.get("_rate_unconfigured"):
-                    available = False
-
-                # Always compute suggested_price from global settings (or product rule)
                 breakdown = self._compute_breakdown(
                     cost, cost_usdt, rate, effective, gateway_fee_type, gateway_minimum, rule
                 )
-                suggested = breakdown.customer_price
-                product.suggested_price = suggested
+                proposed_suggested = breakdown.customer_price
+                proposed_available = available and (gateway_fee_type != GATEWAY_FEE_UNKNOWN) and breakdown.is_profitable
 
-                # Determine final customer_price
-                if product.customer_price_override_egp is not None:
-                    override = money(product.customer_price_override_egp)
-                    # Re-validate override profitability against current settings
-                    override_bd = self._validate_override_price(
-                        override_price=override,
-                        supplier_cost=cost,
-                        effective=effective,
-                        gateway_fee_type=gateway_fee_type,
-                        gateway_minimum=gateway_minimum,
-                        rule=rule,
+                # ---- 3. Change Detection & Staging in CatalogChange ----
+                if product is None:
+                    # New Product: do NOT create official Product. Stage for admin review.
+                    pending_new = self.db.scalar(
+                        select(CatalogChange).where(
+                            CatalogChange.provider_id == prov.id,
+                            CatalogChange.supplier_product_id == supplier_id,
+                            CatalogChange.change_type == "NEW_PRODUCT",
+                            CatalogChange.status == "PENDING",
+                        )
                     )
-                    if override_bd is None:
-                        available = False      # override became unprofitable; block until admin resets
-                    customer_price = override
+                    proposed_data = {
+                        "name": str(raw.get("display_name") or name),
+                        "description": str(raw.get("description")) if raw.get("description") is not None else None,
+                        "category_name": category_name,
+                        "supplier_cost": str(cost),
+                        "supplier_cost_usdt": str(cost_usdt) if cost_usdt is not None else None,
+                        "customer_price": str(proposed_suggested),
+                        "suggested_price": str(proposed_suggested),
+                        "currency": self.settings.default_currency,
+                        "availability": proposed_available,
+                        "product_type": raw.get("reseller_product_type") or raw.get("product_type"),
+                        "hidden_from_store": bool(raw.get("hidden_from_store")),
+                        "duration": str(raw.get("duration")) if raw.get("duration") is not None else None,
+                        "delivery_type": str(raw.get("delivery_type")) if raw.get("delivery_type") is not None else None,
+                        "product_metadata": {
+                            "supplier_raw": raw,
+                            "supplier_currency": source_currency,
+                            "supplier_source_cost": str(source_cost),
+                            "supplier_source_cost_usdt": str(cost_usdt) if cost_usdt is not None else None,
+                            "exchange_rate_at_sync": str(rate) if rate is not None else None,
+                            "gateway_fee_type_at_sync": gateway_fee_type,
+                            "provider_slug": prov.slug,
+                        },
+                    }
+                    if pending_new is None:
+                        pending_new = CatalogChange(
+                            provider_id=prov.id,
+                            supplier_product_id=supplier_id,
+                            change_type="NEW_PRODUCT",
+                            status="PENDING",
+                            current_data={},
+                            proposed_data=proposed_data,
+                        )
+                        self.db.add(pending_new)
+                    else:
+                        pending_new.proposed_data = proposed_data
+                        pending_new.updated_at = now_utc
                 else:
-                    customer_price = suggested
-                    if gateway_fee_type == GATEWAY_FEE_UNKNOWN:
-                        available = False
-                    elif not breakdown.is_profitable:
-                        available = False
+                    # Existing Product: Detect price, metadata, or disablement changes.
+                    # Official Product remains UNTOUCHED until admin approves.
+                    cost_changed = (product.supplier_cost != cost)
+                    suggested_changed = (
+                        (product.suggested_price is not None and product.suggested_price != proposed_suggested)
+                        or (product.suggested_price is None and product.customer_price != proposed_suggested)
+                    )
 
-                product.name = str(raw.get("display_name") or name)
-                product.description = str(raw.get("description")) if raw.get("description") is not None else product.description
-                product.supplier_cost = cost
-                product.customer_price = customer_price
-                product.currency = self.settings.default_currency
-                product.availability = available
-                product.duration = str(raw.get("duration")) if raw.get("duration") is not None else product.duration
-                product.delivery_type = str(raw.get("delivery_type")) if raw.get("delivery_type") is not None else product.delivery_type
-                product.product_metadata = {
-                    **(product.product_metadata or {}),
-                    "supplier_raw": raw,
-                    "supplier_currency": source_currency,
-                    "supplier_source_cost": str(source_cost),
-                    "supplier_source_cost_usdt": str(cost_usdt) if cost_usdt is not None else None,
-                    "exchange_rate_at_sync": str(rate) if rate is not None else None,
-                    "gateway_fee_type_at_sync": gateway_fee_type,
-                    "provider_slug": prov.slug,
-                }
-                product.is_active = bool(raw.get("is_active", True))
-                product.last_synced_at = datetime.now(UTC)
+                    if cost_changed or suggested_changed:
+                        pending_price = self.db.scalar(
+                            select(CatalogChange).where(
+                                CatalogChange.provider_id == prov.id,
+                                CatalogChange.supplier_product_id == supplier_id,
+                                CatalogChange.change_type == "PRICE_CHANGE",
+                                CatalogChange.status == "PENDING",
+                            )
+                        )
+                        proposed_price = {
+                            "supplier_cost": str(cost),
+                            "customer_price": str(proposed_suggested),
+                            "suggested_price": str(proposed_suggested),
+                            "currency": self.settings.default_currency,
+                            "availability": proposed_available,
+                        }
+                        current_price = {
+                            "supplier_cost": str(product.supplier_cost),
+                            "customer_price": str(product.customer_price),
+                            "suggested_price": str(product.suggested_price) if product.suggested_price is not None else None,
+                            "currency": product.currency,
+                        }
+                        if pending_price is None:
+                            pending_price = CatalogChange(
+                                provider_id=prov.id,
+                                product_id=product.id,
+                                supplier_product_id=supplier_id,
+                                change_type="PRICE_CHANGE",
+                                status="PENDING",
+                                current_data=current_price,
+                                proposed_data=proposed_price,
+                            )
+                            self.db.add(pending_price)
+                        else:
+                            pending_price.proposed_data = proposed_price
+                            pending_price.updated_at = now_utc
 
-                # Note: store_visible is admin-controlled. Initial value is set on product creation
-                # (hidden_from_store=True -> store_visible=False). Subsequent syncs preserve the
-                # admin's publish/hide decision and do not clobber store_visible.
+                    # Metadata check
+                    raw_display_name = str(raw.get("display_name") or name)
+                    raw_description = str(raw.get("description")) if raw.get("description") is not None else None
+                    raw_duration = str(raw.get("duration")) if raw.get("duration") is not None else None
+                    raw_delivery = str(raw.get("delivery_type")) if raw.get("delivery_type") is not None else None
+
+                    meta_changed = (
+                        product.name != raw_display_name
+                        or product.description != raw_description
+                        or product.duration != raw_duration
+                        or product.delivery_type != raw_delivery
+                    )
+                    if meta_changed:
+                        pending_update = self.db.scalar(
+                            select(CatalogChange).where(
+                                CatalogChange.provider_id == prov.id,
+                                CatalogChange.supplier_product_id == supplier_id,
+                                CatalogChange.change_type == "PRODUCT_UPDATE",
+                                CatalogChange.status == "PENDING",
+                            )
+                        )
+                        proposed_meta = {
+                            "name": raw_display_name,
+                            "description": raw_description,
+                            "duration": raw_duration,
+                            "delivery_type": raw_delivery,
+                        }
+                        current_meta = {
+                            "name": product.name,
+                            "description": product.description,
+                            "duration": product.duration,
+                            "delivery_type": product.delivery_type,
+                        }
+                        if pending_update is None:
+                            pending_update = CatalogChange(
+                                provider_id=prov.id,
+                                product_id=product.id,
+                                supplier_product_id=supplier_id,
+                                change_type="PRODUCT_UPDATE",
+                                status="PENDING",
+                                current_data=current_meta,
+                                proposed_data=proposed_meta,
+                            )
+                            self.db.add(pending_update)
+                        else:
+                            pending_update.proposed_data = proposed_meta
+                            pending_update.updated_at = now_utc
+
+                    # Disable check
+                    if not is_active_flag and product.is_active:
+                        pending_dis = self.db.scalar(
+                            select(CatalogChange).where(
+                                CatalogChange.provider_id == prov.id,
+                                CatalogChange.supplier_product_id == supplier_id,
+                                CatalogChange.change_type == "PRODUCT_DISABLE",
+                                CatalogChange.status == "PENDING",
+                            )
+                        )
+                        if pending_dis is None:
+                            pending_dis = CatalogChange(
+                                provider_id=prov.id,
+                                product_id=product.id,
+                                supplier_product_id=supplier_id,
+                                change_type="PRODUCT_DISABLE",
+                                status="PENDING",
+                                current_data={"is_active": True},
+                                proposed_data={"is_active": False},
+                            )
+                            self.db.add(pending_dis)
 
                 updated_count += 1
-                if product.is_active and product.availability:
+                if proposed_available:
                     saleable_count += 1
                 else:
                     unavailable_count += 1

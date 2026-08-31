@@ -1401,12 +1401,24 @@ class TelegramBot:
             "━━━━━━━━━━━━━━━━━━━━\n"
             "Select an action:"
         )
+        db = self.db_factory()
+        pending_count = 0
+        try:
+            from .services.catalog_approval_service import CatalogApprovalService
+            pending_count = CatalogApprovalService(db).count_pending_changes()
+        except Exception:
+            pending_count = 0
+        finally:
+            db.close()
+
+        approvals_label = f"🔔 Approvals ({pending_count})" if pending_count > 0 else "🔔 Approvals"
         buttons = [
-            [('📊 Pricing Settings', 'admin_pricing')],
-            [('📦 Catalog',           'admin:catmgr')],
-            [('🏷️ Promotions',        'admin:promotions')],
-            [('🎁 Giveaways',         'admin:giveaways')],
-            [('📢 Broadcast Message', 'admin:broadcast')],
+            [(approvals_label,        'admin:approvals:1')],
+            [('📊 Pricing Settings',   'admin_pricing')],
+            [('📦 Catalog',            'admin:catmgr')],
+            [('🏷️ Promotions',         'admin:promotions')],
+            [('🎁 Giveaways',          'admin:giveaways')],
+            [('📢 Broadcast Message',  'admin:broadcast')],
             [('🛍️ Store',              'store')],
         ]
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
@@ -2898,6 +2910,36 @@ class TelegramBot:
                         self._render_catmgr_product_list(chat_id, db, slug, page, message.get("message_id"))
                 else:
                     self._render_catmgr_providers(chat_id, db, message.get("message_id"))
+            # ── Catalog Approvals ────
+            elif data.startswith("admin:approvals:") and self._is_admin(user["id"]):
+                page_str = data[len("admin:approvals:"):]
+                page = int(page_str) if page_str.isdigit() else 1
+                self._render_admin_approvals_list(chat_id, db, page=page, message_id=message.get("message_id"))
+            elif data.startswith("admin:catmgr_approvals:") and self._is_admin(user["id"]):
+                parts = data.split(":")
+                slug = parts[2] if len(parts) > 2 else None
+                page = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 1
+                self._render_admin_approvals_list(chat_id, db, page=page, message_id=message.get("message_id"), slug=slug)
+            elif data.startswith("admin:approval_view:") and self._is_admin(user["id"]):
+                parts = data.split(":")
+                change_id = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else None
+                back_slug = parts[3] if len(parts) > 3 and parts[3] else None
+                if change_id is not None:
+                    self._render_admin_approval_detail(chat_id, db, change_id, user["id"], message.get("message_id"), back_slug=back_slug)
+                else:
+                    self._render_admin_approvals_list(chat_id, db, message_id=message.get("message_id"))
+            elif data.startswith("admin:approve:") and self._is_admin(user["id"]):
+                parts = data.split(":")
+                change_id = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else None
+                back_slug = parts[3] if len(parts) > 3 and parts[3] else None
+                if change_id is not None:
+                    self._handle_admin_approval_decision(chat_id, db, change_id, approve=True, admin_user_id=user["id"], message_id=message.get("message_id"), back_slug=back_slug)
+            elif data.startswith("admin:reject:") and self._is_admin(user["id"]):
+                parts = data.split(":")
+                change_id = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else None
+                back_slug = parts[3] if len(parts) > 3 and parts[3] else None
+                if change_id is not None:
+                    self._handle_admin_approval_decision(chat_id, db, change_id, approve=False, admin_user_id=user["id"], message_id=message.get("message_id"), back_slug=back_slug)
             # ── End Phase 5B / 5C ───────────────────────────────────────────────
         except Exception as exc:
             logger.exception("telegram_callback_failed")
@@ -2937,7 +2979,12 @@ class TelegramBot:
             f"\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n"
             f"{stats}"
         )
+        from .services.catalog_approval_service import CatalogApprovalService
+        prov_pending = CatalogApprovalService(db).count_pending_changes(provider_id=prov.id)
+        approvals_btn_label = f"🔔 Pending Approvals ({prov_pending})" if prov_pending > 0 else "🔔 Pending Approvals"
+
         buttons = [
+            [(approvals_btn_label, f'admin:catmgr_approvals:{slug}:1')],
             [('\U0001f4b0 Change Price', f'admin:catmgr_price:{slug}:1')],
             [('\U0001f648 Hide Product', f'admin:catmgr_hide_list:{slug}:1'), ('\U0001f441 Show Product', f'admin:catmgr_show_list:{slug}:1')],
             [('\U0001f4cb Manage Products', f'admin:catmgr:{slug}:1')],
@@ -5064,6 +5111,228 @@ class TelegramBot:
             logger.warning("reorder_failed: %s", exc)
 
         self._render_admin_reorder_selected(chat_id, db, product_id, page=page, message_id=message_id)
+
+    def _render_admin_approvals_list(
+        self, chat_id: int, db, page: int = 1, message_id: int | None = None, slug: str | None = None
+    ) -> None:
+        """Render the list of pending catalog changes awaiting admin approval."""
+        prov = None
+        prov_id = None
+        if slug:
+            prov = db.scalar(select(Provider).where(Provider.slug == slug))
+            if prov:
+                prov_id = prov.id
+
+        from .services.catalog_approval_service import CatalogApprovalService
+        service = CatalogApprovalService(db)
+        total_items = service.count_pending_changes(provider_id=prov_id)
+        back_cb = f"admin:catmgr_menu:{slug}" if slug else "admin_menu"
+
+        if total_items == 0:
+            prov_text = f" for {prov.name}" if prov else ""
+            text = (
+                "🔔 Catalog Approvals\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                f"✅ No pending catalog changes{prov_text}."
+            )
+            self._send_or_edit(chat_id, message_id, text, keyboard([[('◀️ Back', back_cb)]]))
+            return
+
+        total_pages = max(1, math.ceil(total_items / ADMIN_PAGE_SIZE))
+        page = max(1, min(page, total_pages))
+        changes = service.list_pending_changes(provider_id=prov_id, page=page, page_size=ADMIN_PAGE_SIZE)
+
+        rows: list[list[Any]] = []
+        for ch in changes:
+            prov_label = f"[{ch.provider.name}]" if ch.provider else ""
+            prop = ch.proposed_data or {}
+            curr = ch.current_data or {}
+
+            if ch.change_type == "NEW_PRODUCT":
+                name = prop.get("name", ch.supplier_product_id)
+                price = prop.get("customer_price", "?")
+                curr_symbol = prop.get("currency", "EGP")
+                label = f"🆕 {prov_label} {name} ({price} {curr_symbol})"
+            elif ch.change_type == "PRICE_CHANGE":
+                product = ch.product
+                name = product.name if product else ch.supplier_product_id
+                old_p = curr.get("customer_price", "?")
+                new_p = prop.get("customer_price", "?")
+                label = f"💰 {prov_label} {name} ({old_p} ➔ {new_p})"
+            elif ch.change_type == "PRODUCT_UPDATE":
+                product = ch.product
+                name = product.name if product else ch.supplier_product_id
+                label = f"✏️ {prov_label} {name}"
+            elif ch.change_type in ("PRODUCT_DISABLE", "PRODUCT_REMOVE"):
+                product = ch.product
+                name = product.name if product else ch.supplier_product_id
+                label = f"🚫 {prov_label} {name}"
+            else:
+                label = f"📋 {prov_label} {ch.change_type}"
+
+            cb = f"admin:approval_view:{ch.id}:{slug or ''}"
+            rows.append([(label, cb)])
+
+        cb_prefix = f"admin:catmgr_approvals:{slug}" if slug else "admin:approvals"
+        if total_pages > 1:
+            prev_btn = ('◀️', f'{cb_prefix}:{page - 1}') if page > 1 else (' ', 'noop')
+            page_btn = (f'{page} / {total_pages}', 'noop')
+            next_btn = ('▶️', f'{cb_prefix}:{page + 1}') if page < total_pages else (' ', 'noop')
+            rows.append([prev_btn, page_btn, next_btn])
+
+        rows.append([('◀️ Back', back_cb)])
+
+        prov_header = f" [{prov.name}]" if prov else ""
+        text = (
+            f"🔔 Pending Catalog Approvals{prov_header} ({total_items})\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Select a proposed change to review and approve/reject:"
+        )
+        self._send_or_edit(chat_id, message_id, text, keyboard(rows))
+
+    def _render_admin_approval_detail(
+        self,
+        chat_id: int,
+        db,
+        change_id: int,
+        admin_user_id: int,
+        message_id: int | None = None,
+        back_slug: str | None = None,
+    ) -> None:
+        """Render detailed review screen for a single pending catalog change."""
+        from .services.catalog_approval_service import CatalogApprovalService
+        service = CatalogApprovalService(db)
+        change = service.get_change(change_id)
+        back_cb = f"admin:catmgr_approvals:{back_slug}:1" if back_slug else "admin:approvals:1"
+
+        if change is None or change.status != "PENDING":
+            status_text = change.status if change else "not found"
+            self._send_or_edit(
+                chat_id,
+                message_id,
+                f"⚠️ This change proposal is no longer pending ({status_text}).",
+                keyboard([[('◀️ Back to Approvals', back_cb)]])
+            )
+            return
+
+        prov_name = change.provider.name if change.provider else "Unknown"
+        prop = change.proposed_data or {}
+        curr = change.current_data or {}
+        currency = prop.get("currency") or "EGP"
+
+        if change.change_type == "NEW_PRODUCT":
+            title = "🆕 New Product Proposal"
+            name = prop.get("name", "Unnamed")
+            cat_name = prop.get("category_name", "Digital Products")
+            cost = prop.get("supplier_cost", "0")
+            price = prop.get("customer_price", "0")
+            avail = "✅ In Stock" if prop.get("availability") else "❌ Out of Stock"
+            lines = [
+                f"<b>{title}</b>\n━━━━━━━━━━━━━━━━━━━━",
+                f"<b>Provider:</b> {prov_name}",
+                f"<b>Product:</b> {name}",
+                f"<b>Category:</b> {cat_name}",
+                f"<b>Supplier Cost:</b> {cost} {currency}",
+                f"<b>Proposed Selling Price:</b> {price} {currency}",
+                f"<b>Availability:</b> {avail}",
+            ]
+            if prop.get("description"):
+                lines.append(f"<b>Description:</b>\n{prop['description']}")
+        elif change.change_type == "PRICE_CHANGE":
+            title = "💰 Price Change Proposal"
+            product = change.product
+            name = product.name if product else prop.get("name", change.supplier_product_id)
+            old_price = curr.get("customer_price", "?")
+            new_price = prop.get("customer_price", "?")
+            old_cost = curr.get("supplier_cost", "?")
+            new_cost = prop.get("supplier_cost", "?")
+            lines = [
+                f"<b>{title}</b>\n━━━━━━━━━━━━━━━━━━━━",
+                f"<b>Provider:</b> {prov_name}",
+                f"<b>Product:</b> {name}",
+                f"<b>Current Price:</b> {old_price} {currency}",
+                f"<b>Proposed Price:</b> {new_price} {currency}",
+                f"<b>Current Supplier Cost:</b> {old_cost} {currency}",
+                f"<b>Proposed Supplier Cost:</b> {new_cost} {currency}",
+            ]
+        elif change.change_type == "PRODUCT_UPDATE":
+            title = "✏️ Product Update Proposal"
+            product = change.product
+            name = product.name if product else prop.get("name", change.supplier_product_id)
+            lines = [
+                f"<b>{title}</b>\n━━━━━━━━━━━━━━━━━━━━",
+                f"<b>Provider:</b> {prov_name}",
+                f"<b>Product:</b> {name}",
+            ]
+            if prop.get("name") and prop["name"] != curr.get("name"):
+                lines.append(f"<b>Name:</b> {curr.get('name')} ➔ {prop['name']}")
+            if prop.get("description") != curr.get("description"):
+                lines.append("<b>Description Updated</b>")
+            if prop.get("duration") != curr.get("duration"):
+                lines.append(f"<b>Duration:</b> {curr.get('duration')} ➔ {prop.get('duration')}")
+            if prop.get("delivery_type") != curr.get("delivery_type"):
+                lines.append(f"<b>Delivery:</b> {curr.get('delivery_type')} ➔ {prop.get('delivery_type')}")
+        elif change.change_type in ("PRODUCT_DISABLE", "PRODUCT_REMOVE"):
+            title = "🚫 Product Disable Proposal"
+            product = change.product
+            name = product.name if product else change.supplier_product_id
+            lines = [
+                f"<b>{title}</b>\n━━━━━━━━━━━━━━━━━━━━",
+                f"<b>Provider:</b> {prov_name}",
+                f"<b>Product:</b> {name}",
+                "The supplier bot reported this product as inactive or removed from the catalog feed.",
+            ]
+        else:
+            lines = [
+                f"<b>Proposal: {change.change_type}</b>\n━━━━━━━━━━━━━━━━━━━━",
+                f"<b>Provider:</b> {prov_name}",
+            ]
+
+        text = "\n".join(lines)
+        slug_param = back_slug or ""
+        buttons = [
+            [('✅ Approve & Publish', f'admin:approve:{change.id}:{slug_param}')],
+            [('❌ Reject Change', f'admin:reject:{change.id}:{slug_param}')],
+            [('◀️ Back to Approvals', back_cb)],
+        ]
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    def _handle_admin_approval_decision(
+        self,
+        chat_id: int,
+        db,
+        change_id: int,
+        approve: bool,
+        admin_user_id: int,
+        message_id: int | None = None,
+        back_slug: str | None = None,
+    ) -> None:
+        """Execute admin approval or rejection of a catalog change."""
+        from .services.catalog_approval_service import CatalogApprovalService
+        service = CatalogApprovalService(db)
+        back_cb = f"admin:catmgr_approvals:{back_slug}:1" if back_slug else "admin:approvals:1"
+
+        try:
+            if approve:
+                change = service.approve_change(change_id, admin_user_id)
+                msg = f"✅ <b>Approved & Published!</b>\n\nCatalog change for <b>{change.supplier_product_id}</b> has been published to the official catalog."
+            else:
+                change = service.reject_change(change_id, admin_user_id)
+                msg = f"❌ <b>Rejected</b>\n\nCatalog change for <b>{change.supplier_product_id}</b> has been discarded. The official catalog was not modified."
+
+            buttons = [
+                [('◀️ Back to Approvals', back_cb)],
+                [('◀️ Admin Menu', 'admin_menu')],
+            ]
+            self._send_or_edit(chat_id, message_id, msg, keyboard(buttons))
+        except Exception as exc:
+            logger.warning("admin_approval_decision_failed: change_id=%s exc=%s", change_id, exc)
+            self._send_or_edit(
+                chat_id,
+                message_id,
+                f"⚠️ <b>Action Failed</b>\n\n{exc}",
+                keyboard([[('◀️ Back to Approvals', back_cb)]])
+            )
 
     def _send_or_edit(self, chat_id: int, message_id: int | None, text: str, markup: dict | None = None) -> None:
         if message_id:

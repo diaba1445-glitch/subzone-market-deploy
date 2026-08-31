@@ -98,11 +98,21 @@ def test_command_scope_isolation():
     assert "showproduct" in adm
 
 
+def _sync_and_approve(catalog: CatalogService, db) -> None:
+    from app.services.catalog_approval_service import CatalogApprovalService
+    from app.models import CatalogChange
+
+    catalog.sync()
+    approval = CatalogApprovalService(db)
+    for change in db.query(CatalogChange).filter(CatalogChange.status == "PENDING").all():
+        approval.approve_change(change.id)
+
+
 def test_product_model_default_store_visible(db, visibility_env):
-    """New products default to store_visible=True."""
+    """New products default to store_visible=True upon approval."""
     supplier = FakeSupplier()
     catalog = CatalogService(db, supplier, visibility_env)
-    catalog.sync()
+    _sync_and_approve(catalog, db)
 
     product = db.query(Product).filter(Product.supplier_product_id == "item-vis-1").one()
     assert product.store_visible is True
@@ -112,7 +122,7 @@ def test_admin_hideproduct_command(db, visibility_env):
     """Admin /hideproduct sets store_visible=False and emits AuditLog."""
     supplier = FakeSupplier()
     catalog = CatalogService(db, supplier, visibility_env)
-    catalog.sync()
+    _sync_and_approve(catalog, db)
 
     product = db.query(Product).filter(Product.supplier_product_id == "item-vis-1").one()
     pid = product.id
@@ -153,7 +163,7 @@ def test_admin_hideproduct_already_hidden(db, visibility_env):
     """Running /hideproduct on already hidden product returns info message without error."""
     supplier = FakeSupplier()
     catalog = CatalogService(db, supplier, visibility_env)
-    catalog.sync()
+    _sync_and_approve(catalog, db)
     product = db.query(Product).filter(Product.supplier_product_id == "item-vis-1").one()
     catalog.set_product_visibility(product.id, False, admin_telegram_id=999111)
 
@@ -178,7 +188,7 @@ def test_admin_showproduct_command(db, visibility_env):
     """Admin /showproduct sets store_visible=True and emits AuditLog."""
     supplier = FakeSupplier()
     catalog = CatalogService(db, supplier, visibility_env)
-    catalog.sync()
+    _sync_and_approve(catalog, db)
     product = db.query(Product).filter(Product.supplier_product_id == "item-vis-1").one()
     catalog.set_product_visibility(product.id, False, admin_telegram_id=999111)
 
@@ -210,7 +220,7 @@ def test_admin_showproduct_warns_if_supplier_unavailable(db, visibility_env):
     """If a product is shown but currently unavailable from supplier, admin receives a warning note."""
     supplier = FakeSupplier()
     catalog = CatalogService(db, supplier, visibility_env)
-    catalog.sync()
+    _sync_and_approve(catalog, db)
     # item-vis-2 has availability=False
     product = db.query(Product).filter(Product.supplier_product_id == "item-vis-2").one()
     catalog.set_product_visibility(product.id, False, admin_telegram_id=999111)
@@ -237,7 +247,7 @@ def test_customer_cannot_change_visibility(db, visibility_env):
     """Normal customer sending /hideproduct or /showproduct is ignored and cannot change visibility."""
     supplier = FakeSupplier()
     catalog = CatalogService(db, supplier, visibility_env)
-    catalog.sync()
+    _sync_and_approve(catalog, db)
     product = db.query(Product).filter(Product.supplier_product_id == "item-vis-1").one()
 
     client = MockTelegramClient()
@@ -262,7 +272,7 @@ def test_hidden_product_excluded_from_catalog_list(db, visibility_env):
     """CatalogService.list_products() excludes products where store_visible=False."""
     supplier = FakeSupplier()
     catalog = CatalogService(db, supplier, visibility_env)
-    catalog.sync()
+    _sync_and_approve(catalog, db)
     product = db.query(Product).filter(Product.supplier_product_id == "item-vis-1").one()
 
     visible_before = catalog.list_products()
@@ -279,7 +289,7 @@ def test_hidden_product_cannot_start_checkout(db, visibility_env):
     """OrderService.start_checkout() raises CheckoutError for hidden products."""
     supplier = FakeSupplier()
     catalog = CatalogService(db, supplier, visibility_env)
-    catalog.sync()
+    _sync_and_approve(catalog, db)
     product = db.query(Product).filter(Product.supplier_product_id == "item-vis-1").one()
     catalog.set_product_visibility(product.id, False, admin_telegram_id=999111)
 
@@ -292,7 +302,7 @@ def test_hidden_product_callback_protection(db, visibility_env):
     """Constructed callback data 'buy:<id>' for hidden product is rejected safely."""
     supplier = FakeSupplier()
     catalog = CatalogService(db, supplier, visibility_env)
-    catalog.sync()
+    _sync_and_approve(catalog, db)
     product = db.query(Product).filter(Product.supplier_product_id == "item-vis-1").one()
     catalog.set_product_visibility(product.id, False, admin_telegram_id=999111)
 
@@ -317,7 +327,7 @@ def test_sync_preserves_store_visibility(db, visibility_env):
     """CatalogService.sync() preserves store_visible=False and store_visible=True."""
     supplier = FakeSupplier()
     catalog = CatalogService(db, supplier, visibility_env)
-    catalog.sync()
+    _sync_and_approve(catalog, db)
 
     product = db.query(Product).filter(Product.supplier_product_id == "item-vis-1").one()
     catalog.set_product_visibility(product.id, False, admin_telegram_id=999111)
@@ -342,7 +352,7 @@ def test_pricing_and_visibility_independence(db, visibility_env):
     """Pricing changes do not affect store_visible, and visibility changes do not affect pricing."""
     supplier = FakeSupplier()
     catalog = CatalogService(db, supplier, visibility_env)
-    catalog.sync()
+    _sync_and_approve(catalog, db)
     product = db.query(Product).filter(Product.supplier_product_id == "item-vis-1").one()
 
     # 1. Update pricing settings in DB
@@ -362,7 +372,7 @@ def test_priceinfo_displays_visibility_to_admin(db, visibility_env):
     """Admin /priceinfo includes Store Visibility: Visible / Hidden."""
     supplier = FakeSupplier()
     catalog = CatalogService(db, supplier, visibility_env)
-    catalog.sync()
+    _sync_and_approve(catalog, db)
     product = db.query(Product).filter(Product.supplier_product_id == "item-vis-1").one()
 
     client = MockTelegramClient()

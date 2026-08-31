@@ -140,6 +140,87 @@ class Product(Base):
         return self.name
 
 
+class ResourceProduct(Base):
+    """Source product data synchronized from resource/supplier bots.
+
+    Represents what the resource bot reports. This data is kept strictly
+    isolated from the customer-facing official Product catalog. Changes
+    detected during synchronization are staged into CatalogChange rows
+    for admin review and approval.
+    """
+
+    __tablename__ = "resource_products"
+    __table_args__ = (
+        UniqueConstraint("provider_id", "supplier_product_id", name="uq_resource_products_provider_supplier"),
+        Index("ix_resource_products_provider", "provider_id"),
+        Index("ix_resource_products_product_id", "product_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    provider_id: Mapped[int] = mapped_column(ForeignKey("supplier_providers.id"), nullable=False)
+    supplier_product_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"), nullable=True)
+
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    category_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    supplier_cost: Mapped[Decimal] = mapped_column(money, nullable=False)
+    supplier_cost_usdt: Mapped[Decimal | None] = mapped_column(money, nullable=True)
+    currency: Mapped[str] = mapped_column(String(20), default="EGP", nullable=False)
+    raw_cost: Mapped[Decimal] = mapped_column(money, nullable=False)
+    availability: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    duration: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    delivery_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    raw_metadata: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    last_synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    provider: Mapped["Provider"] = relationship()
+    product: Mapped["Product | None"] = relationship()
+
+
+class CatalogChange(Base):
+    """Pending or reviewed catalog changes originating from resource bots.
+
+    Every customer-visible catalog mutation (new product, price change,
+    metadata update, disablement/removal) must be proposed via a CatalogChange
+    and explicitly approved by an administrator before modifying the official
+    Product table.
+    """
+
+    __tablename__ = "catalog_changes"
+    __table_args__ = (
+        Index("ix_catalog_changes_status", "status"),
+        Index("ix_catalog_changes_provider_status", "provider_id", "status"),
+        Index("ix_catalog_changes_product_id", "product_id"),
+        Index("ix_catalog_changes_type_status", "change_type", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    provider_id: Mapped[int] = mapped_column(ForeignKey("supplier_providers.id"), nullable=False)
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"), nullable=True)
+    supplier_product_id: Mapped[str] = mapped_column(String(255), nullable=False)
+
+    # change_type: NEW_PRODUCT | PRICE_CHANGE | PRODUCT_UPDATE | PRODUCT_DISABLE | PRODUCT_REMOVE
+    change_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    # status: PENDING | APPROVED | REJECTED | STALE
+    status: Mapped[str] = mapped_column(String(20), default="PENDING", server_default="PENDING", nullable=False)
+
+    current_data: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    proposed_data: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reviewed_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    provider: Mapped["Provider"] = relationship()
+    product: Mapped["Product | None"] = relationship()
+
+
 class PricingRule(Base):
     __tablename__ = "pricing_rules"
 

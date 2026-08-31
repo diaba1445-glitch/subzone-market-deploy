@@ -393,11 +393,17 @@ def test_resolve_priority_suggested_beats_customer_price(db):
 # ===========================================================================
 
 def test_catalog_sync_sets_suggested_price(db, settings):
-    """sync() must always write suggested_price, never NULL after a sync."""
-    # settings has fee=3%, markup=20%
+    """sync() stages new product and approval sets suggested_price."""
+    from app.services.catalog_approval_service import CatalogApprovalService
+    from app.models import CatalogChange
+
     s = _settings(fee_percent=3.0, min_profit=0.0, markup_type="percentage", markup_value=20.0)
     catalog = CatalogService(db, FakeCatalogSupplier(cost="100.00"), s)
     catalog.sync()
+
+    change = db.query(CatalogChange).first()
+    assert change is not None
+    CatalogApprovalService(db).approve_change(change.id)
 
     product = db.query(Product).first()
     assert product is not None
@@ -407,10 +413,16 @@ def test_catalog_sync_sets_suggested_price(db, settings):
 
 
 def test_catalog_sync_does_not_overwrite_override(db, settings):
-    """sync() must not clear an active override, but must update suggested_price."""
+    """sync() must not clear an active override, but stages price proposal."""
+    from app.services.catalog_approval_service import CatalogApprovalService
+    from app.models import CatalogChange
+
     s = _settings(fee_percent=3.0, min_profit=0.0, markup_type="percentage", markup_value=20.0)
     catalog = CatalogService(db, FakeCatalogSupplier(cost="100.00"), s)
     catalog.sync()
+
+    change = db.query(CatalogChange).first()
+    CatalogApprovalService(db).approve_change(change.id)
 
     product = db.query(Product).first()
     # Set an override after first sync
@@ -418,10 +430,10 @@ def test_catalog_sync_does_not_overwrite_override(db, settings):
     product.customer_price = Decimal("200")
     db.commit()
 
-    # Re-sync should update suggested_price but keep override and customer_price
+    # Re-sync should stage new proposal without modifying active override on Product
     catalog.sync()
     db.refresh(product)
-    assert money(product.suggested_price) == Decimal("123.60"), "suggested_price refreshed on re-sync"
+    assert money(product.suggested_price) == Decimal("123.60"), "suggested_price preserved on Product"
     assert money(product.customer_price_override_egp) == Decimal("200.00"), "override must survive re-sync"
     assert money(product.customer_price) == Decimal("200.00"), "customer_price unchanged when override active"
 

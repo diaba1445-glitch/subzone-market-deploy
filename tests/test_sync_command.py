@@ -175,10 +175,15 @@ def test_customer_cannot_trigger_sync(db, sync_env):
 
 def test_sync_preserves_manual_price_overrides(db, sync_env):
     """Manual customer price overrides are preserved across /sync."""
+    from app.services.catalog_approval_service import CatalogApprovalService
+    from app.models import CatalogChange
+
     _seed_provider(db)
     supplier = FakeSupplier()
     catalog = CatalogService(db, supplier, sync_env)
     catalog.sync()
+    for c in db.query(CatalogChange).filter(CatalogChange.status == "PENDING").all():
+        CatalogApprovalService(db).approve_change(c.id)
 
     product = db.query(Product).filter(Product.supplier_product_id == "item-1").one()
     # Admin sets manual price override
@@ -240,11 +245,17 @@ def test_concurrent_sync_protection(db, sync_env):
 
 def test_sync_failure_handled_safely_and_preserves_catalog(db, sync_env):
     """When supplier fails, /sync catches error, sends safe error message, and preserves data."""
+    from app.services.catalog_approval_service import CatalogApprovalService
+    from app.models import CatalogChange
+
     _seed_provider(db)
     # 1. First populate catalog
     good_supplier = FakeSupplier()
     catalog = CatalogService(db, good_supplier, sync_env)
     catalog.sync()
+    for c in db.query(CatalogChange).filter(CatalogChange.status == "PENDING").all():
+        CatalogApprovalService(db).approve_change(c.id)
+
     initial_count = db.query(Product).count()
     assert initial_count == 2
 

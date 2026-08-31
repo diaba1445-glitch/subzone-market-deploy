@@ -117,7 +117,10 @@ def _seed_user_and_checkout(db, settings, product, user_id=100):
 # ===========================================================================
 
 def test_changing_markup_changes_suggested_price(db):
-    """Setting markup from 20% to 30% changes the suggested price on re-sync."""
+    """Setting markup from 20% to 30% changes the suggested price on re-sync and approval."""
+    from app.services.catalog_approval_service import CatalogApprovalService
+    from app.models import CatalogChange
+
     env = _env_settings(markup_value=20.0, fee_percent=3.0, min_profit=0.0)
     # Set markup=20% in DB
     ps = PricingSettingsService(db)
@@ -131,14 +134,19 @@ def test_changing_markup_changes_suggested_price(db):
 
     catalog = CatalogService(db, FakeSupplier(), env)
     catalog.sync()
+    ch1 = db.query(CatalogChange).first()
+    CatalogApprovalService(db).approve_change(ch1.id)
+
     product = db.query(Product).first()
-    # 100 + 20% = 120; +3% fee → 120/0.97 = 123.71 (actual depends on calculate_price)
     price_at_20 = product.suggested_price
     assert price_at_20 is not None
 
     # Change markup to 30%
     ps.update(ADMIN_ID, markup_percent=Decimal("30"), settings=env)
     catalog.sync()
+    ch2 = db.query(CatalogChange).filter(CatalogChange.status == "PENDING").first()
+    CatalogApprovalService(db).approve_change(ch2.id)
+
     db.refresh(product)
     price_at_30 = product.suggested_price
     assert price_at_30 is not None
@@ -186,6 +194,9 @@ def test_changing_min_profit_affects_gate(db):
 
 def test_changing_gateway_fee_changes_pricing(db):
     """Raising the gateway fee increases the suggested customer price."""
+    from app.services.catalog_approval_service import CatalogApprovalService
+    from app.models import CatalogChange
+
     env = _env_settings(markup_value=20.0, fee_percent=3.0, min_profit=0.0)
 
     class FakeSupplier:
@@ -200,12 +211,18 @@ def test_changing_gateway_fee_changes_pricing(db):
               gateway_fee_percent=Decimal("3"), risk_reserve_egp=Decimal("0"), settings=env)
 
     CatalogService(db, FakeSupplier(3), env).sync()
+    ch1 = db.query(CatalogChange).first()
+    CatalogApprovalService(db).approve_change(ch1.id)
+
     p = db.query(Product).first()
     price_at_3pct = p.suggested_price
 
     # Raise fee to 10%
     ps.update(ADMIN_ID, gateway_fee_percent=Decimal("10"), settings=env)
     CatalogService(db, FakeSupplier(10), env).sync()
+    ch2 = db.query(CatalogChange).filter(CatalogChange.status == "PENDING").first()
+    CatalogApprovalService(db).approve_change(ch2.id)
+
     db.refresh(p)
     price_at_10pct = p.suggested_price
     assert price_at_10pct > price_at_3pct, "Higher gateway fee must produce higher suggested price"
@@ -217,6 +234,9 @@ def test_changing_gateway_fee_changes_pricing(db):
 
 def test_changing_risk_reserve_changes_pricing(db):
     """Raising the risk reserve increases the suggested customer price."""
+    from app.services.catalog_approval_service import CatalogApprovalService
+    from app.models import CatalogChange
+
     env = _env_settings(markup_value=20.0, fee_percent=3.0, min_profit=0.0)
 
     class FakeSupplier:
@@ -228,11 +248,17 @@ def test_changing_risk_reserve_changes_pricing(db):
     ps.update(ADMIN_ID, markup_percent=Decimal("20"), min_profit_egp=Decimal("0"),
               gateway_fee_percent=Decimal("3"), risk_reserve_egp=Decimal("0"), settings=env)
     CatalogService(db, FakeSupplier(), env).sync()
+    ch1 = db.query(CatalogChange).first()
+    CatalogApprovalService(db).approve_change(ch1.id)
+
     p = db.query(Product).first()
     price_at_0 = p.suggested_price
 
     ps.update(ADMIN_ID, risk_reserve_egp=Decimal("10"), settings=env)
     CatalogService(db, FakeSupplier(), env).sync()
+    ch2 = db.query(CatalogChange).filter(CatalogChange.status == "PENDING").first()
+    CatalogApprovalService(db).approve_change(ch2.id)
+
     db.refresh(p)
     price_at_10 = p.suggested_price
     assert price_at_10 > price_at_0, "Risk reserve must increase the suggested price"

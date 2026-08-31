@@ -260,8 +260,14 @@ def test_sync_preserves_custom_name_while_updating_supplier_name(db, custom_sett
                 "category": "Subscriptions",
             }]
 
+    from app.services.catalog_approval_service import CatalogApprovalService
+    from app.models import CatalogChange
+
     sync_service = CatalogService(db, supplier=FakeSupplier(), settings=custom_settings)
     sync_service.sync(provider_row=sample_provider)
+
+    for change in db.scalars(select(CatalogChange).where(CatalogChange.supplier_product_id == "SYNC-TEST-1", CatalogChange.status == "PENDING")).all():
+        CatalogApprovalService(db).approve_change(change.id)
 
     # 3. Verify invariants
     reloaded = db.get(Product, prod.id)
@@ -287,8 +293,15 @@ def test_sync_new_product_receives_null_custom_name(db, custom_settings, sample_
                 "category": "Digital",
             }]
 
+    from app.services.catalog_approval_service import CatalogApprovalService
+    from app.models import CatalogChange
+
     sync_service = CatalogService(db, supplier=FakeSupplier(), settings=custom_settings)
     sync_service.sync(provider_row=sample_provider)
+
+    change = db.scalar(select(CatalogChange).where(CatalogChange.supplier_product_id == "NEW-PROD-99"))
+    assert change is not None
+    CatalogApprovalService(db).approve_change(change.id)
 
     new_prod = db.scalar(select(Product).where(Product.supplier_product_id == "NEW-PROD-99"))
     assert new_prod is not None

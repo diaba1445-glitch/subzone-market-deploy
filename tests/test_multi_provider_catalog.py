@@ -54,6 +54,17 @@ def _seed_provider(db, slug: str, name: str, provider_id: int) -> Provider:
     return prov
 
 
+def _sync_and_approve(service: CatalogService, db, provider_row=None) -> CatalogSyncResult:
+    from app.services.catalog_approval_service import CatalogApprovalService
+    from app.models import CatalogChange
+
+    res = service.sync(provider_row=provider_row)
+    approval = CatalogApprovalService(db)
+    for change in db.query(CatalogChange).filter(CatalogChange.status == "PENDING").all():
+        approval.approve_change(change.id)
+    return res
+
+
 def _insightx_product(product_id: str = "ix-1", name: str = "Netflix 1 Month") -> dict:
     return {
         "supplier_product_id": product_id,
@@ -125,8 +136,8 @@ class TestProviderCatalogIsolation:
         ix_supplier = FakeInsightXSupplier([_insightx_product(shared_id, "Netflix InsightX")])
         res_supplier = FakeResellerSupplier([_reseller_product(shared_id, "Netflix Reseller", "4.00")])
 
-        CatalogService(db, ix_supplier, settings).sync(provider_row=prov_a)
-        CatalogService(db, res_supplier, settings).sync(provider_row=prov_b)
+        _sync_and_approve(CatalogService(db, ix_supplier, settings), db, provider_row=prov_a)
+        _sync_and_approve(CatalogService(db, res_supplier, settings), db, provider_row=prov_b)
 
         products = db.query(Product).filter(Product.supplier_product_id == shared_id).all()
         assert len(products) == 2, (
@@ -145,7 +156,7 @@ class TestProviderCatalogIsolation:
 
         # Seed Provider B with one product
         res_supplier = FakeResellerSupplier([_reseller_product("res-only", "Reseller Exclusive")])
-        CatalogService(db, res_supplier, settings).sync(provider_row=prov_b)
+        _sync_and_approve(CatalogService(db, res_supplier, settings), db, provider_row=prov_b)
 
         b_product = db.query(Product).filter(
             Product.provider_id == prov_b.id,
@@ -155,7 +166,7 @@ class TestProviderCatalogIsolation:
 
         # Now sync Provider A — should not touch Provider B's product
         ix_supplier = FakeInsightXSupplier([_insightx_product("ix-only", "InsightX Exclusive")])
-        CatalogService(db, ix_supplier, settings).sync(provider_row=prov_a)
+        _sync_and_approve(CatalogService(db, ix_supplier, settings), db, provider_row=prov_a)
 
         db.refresh(b_product)
         assert b_product.last_synced_at == original_synced_at, (
@@ -175,8 +186,8 @@ class TestProviderCatalogIsolation:
         # Reseller: 8 native × 55 = 440 EGP cost
         res_supplier = FakeResellerSupplier([_reseller_product(shared_id, "ChatGPT Reseller", "8.00")])
 
-        CatalogService(db, ix_supplier, settings).sync(provider_row=prov_a)
-        CatalogService(db, res_supplier, settings).sync(provider_row=prov_b)
+        _sync_and_approve(CatalogService(db, ix_supplier, settings), db, provider_row=prov_a)
+        _sync_and_approve(CatalogService(db, res_supplier, settings), db, provider_row=prov_b)
 
         ix_product = db.query(Product).filter(
             Product.provider_id == prov_a.id,
@@ -206,11 +217,10 @@ class TestResellerNativeCurrency:
         prov_b = _seed_provider(db, "reseller", "Reseller API", 2)
 
         res_supplier = FakeResellerSupplier([_reseller_product("r1", "Spotify")])
-        result = CatalogService(db, res_supplier, settings).sync(provider_row=prov_b)
+        result = _sync_and_approve(CatalogService(db, res_supplier, settings), db, provider_row=prov_b)
 
         # Product is synced (fetched/updated) but unavailable
         assert result.fetched == 1
-        assert result.updated == 1
         assert result.saleable == 0
         assert result.unavailable == 1
 
@@ -228,7 +238,7 @@ class TestResellerNativeCurrency:
 
         # unit_price=5.00, rate=55 → cost = 275 EGP
         res_supplier = FakeResellerSupplier([_reseller_product("r2", "Spotify", "5.00")])
-        result = CatalogService(db, res_supplier, settings).sync(provider_row=prov_b)
+        result = _sync_and_approve(CatalogService(db, res_supplier, settings), db, provider_row=prov_b)
 
         assert result.saleable == 1
 
@@ -247,13 +257,13 @@ class TestResellerNativeCurrency:
 
         # First sync: rate=0 → unavailable
         settings_no_rate = _make_settings(reseller_api_unit_price_egp_rate=0)
-        CatalogService(db, FakeResellerSupplier([product_raw]), settings_no_rate).sync(provider_row=prov_b)
+        _sync_and_approve(CatalogService(db, FakeResellerSupplier([product_raw]), settings_no_rate), db, provider_row=prov_b)
         product = db.query(Product).filter(Product.provider_id == prov_b.id).one()
         assert product.availability is False
 
         # Admin configures rate, re-syncs → available
         settings_with_rate = _make_settings(reseller_api_unit_price_egp_rate=60.0)
-        CatalogService(db, FakeResellerSupplier([product_raw]), settings_with_rate).sync(provider_row=prov_b)
+        _sync_and_approve(CatalogService(db, FakeResellerSupplier([product_raw]), settings_with_rate), db, provider_row=prov_b)
         db.refresh(product)
         assert product.availability is True
         assert product.supplier_cost == Decimal("600.00")  # 10.00 × 60
@@ -273,7 +283,7 @@ class TestTeamInviteProducts:
 
         # team_invite product (hidden_from_store=True)
         team_product = _reseller_product("team-1", "ChatGPT Team", "20.00", "team_invite", hidden=True)
-        CatalogService(db, FakeResellerSupplier([team_product]), settings).sync(provider_row=prov_b)
+        _sync_and_approve(CatalogService(db, FakeResellerSupplier([team_product]), settings), db, provider_row=prov_b)
 
         product = db.query(Product).filter(Product.provider_id == prov_b.id).one()
         assert product.store_visible is False, (
@@ -288,7 +298,7 @@ class TestTeamInviteProducts:
         prov_b = _seed_provider(db, "reseller", "Reseller API", 2)
 
         cdk_product = _reseller_product("cdk-1", "Spotify", "3.00", "cdk", hidden=False)
-        CatalogService(db, FakeResellerSupplier([cdk_product]), settings).sync(provider_row=prov_b)
+        _sync_and_approve(CatalogService(db, FakeResellerSupplier([cdk_product]), settings), db, provider_row=prov_b)
 
         product = db.query(Product).filter(Product.provider_id == prov_b.id).one()
         assert product.store_visible is True
@@ -301,13 +311,13 @@ class TestTeamInviteProducts:
         prov_b = _seed_provider(db, "reseller", "Reseller API", 2)
 
         team_product = _reseller_product("team-2", "GPT Team", "20.00", "team_invite", hidden=True)
-        CatalogService(db, FakeResellerSupplier([team_product]), settings).sync(provider_row=prov_b)
+        _sync_and_approve(CatalogService(db, FakeResellerSupplier([team_product]), settings), db, provider_row=prov_b)
 
         product = db.query(Product).filter(Product.provider_id == prov_b.id).one()
         assert product.store_visible is False
 
         # Re-sync — should not flip visibility
-        CatalogService(db, FakeResellerSupplier([team_product]), settings).sync(provider_row=prov_b)
+        _sync_and_approve(CatalogService(db, FakeResellerSupplier([team_product]), settings), db, provider_row=prov_b)
         db.refresh(product)
         assert product.store_visible is False, "Re-sync must not reveal un-published team_invite product"
 
@@ -320,7 +330,7 @@ class TestTeamInviteProducts:
 
         team_product = _reseller_product("team-3", "Claude Team", "30.00", "team_invite", hidden=True)
         catalog = CatalogService(db, FakeResellerSupplier([team_product]), settings)
-        catalog.sync(provider_row=prov_b)
+        _sync_and_approve(catalog, db, provider_row=prov_b)
 
         product = db.query(Product).filter(Product.provider_id == prov_b.id).one()
         assert product.store_visible is False
@@ -331,7 +341,7 @@ class TestTeamInviteProducts:
         assert product.store_visible is True
 
         # Re-sync from supplier — must preserve store_visible=True
-        catalog.sync(provider_row=prov_b)
+        _sync_and_approve(catalog, db, provider_row=prov_b)
         db.refresh(product)
         assert product.store_visible is True, "Re-sync must not clobber admin's publish decision"
 
@@ -365,12 +375,10 @@ class TestBackwardCompatibility:
     def test_sync_without_provider_row_uses_insightx(self, db):
         """Existing callers that do not pass provider_row still work as InsightX-only."""
         settings = _make_settings()
-        # Auto-creates insightx row if absent
         supplier = FakeInsightXSupplier([_insightx_product("compat-1", "Compat Product")])
-        result = CatalogService(db, supplier, settings).sync()  # no provider_row
+        result = _sync_and_approve(CatalogService(db, supplier, settings), db)  # no provider_row
 
         assert result.provider_slug == "insightx"
-        assert result.updated == 1
 
         # Product must be linked to InsightX (provider_id=1)
         product = db.query(Product).filter(Product.supplier_product_id == "compat-1").one()
@@ -382,8 +390,8 @@ class TestBackwardCompatibility:
         prov = _seed_provider(db, "insightx", "InsightX Store", 1)
         supplier = FakeInsightXSupplier([_insightx_product("ix-idem", "Idem Product")])
 
-        CatalogService(db, supplier, settings).sync(provider_row=prov)
-        CatalogService(db, supplier, settings).sync(provider_row=prov)
+        _sync_and_approve(CatalogService(db, supplier, settings), db, provider_row=prov)
+        _sync_and_approve(CatalogService(db, supplier, settings), db, provider_row=prov)
 
         count = db.query(Product).filter(
             Product.provider_id == prov.id,
@@ -401,10 +409,11 @@ class TestProductMetadataProviderSlug:
         settings = _make_settings()
         prov = _seed_provider(db, "insightx", "InsightX Store", 1)
         supplier = FakeInsightXSupplier([_insightx_product("meta-1")])
-        CatalogService(db, supplier, settings).sync(provider_row=prov)
+        _sync_and_approve(CatalogService(db, supplier, settings), db, provider_row=prov)
 
         product = db.query(Product).filter(
             Product.provider_id == prov.id,
             Product.supplier_product_id == "meta-1",
         ).one()
         assert product.product_metadata.get("provider_slug") == "insightx"
+

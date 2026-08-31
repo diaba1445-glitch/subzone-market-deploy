@@ -144,7 +144,10 @@ def test_equal_display_order_has_deterministic_id_tie_breaker(db, settings):
 
 
 def test_new_products_receive_order_after_existing_products(db, settings):
-    """sync creates new product with display_order = max(display_order) + 10."""
+    """sync stages new product and approval creates it with display_order = max(display_order) + 10."""
+    from app.services.catalog_approval_service import CatalogApprovalService
+    from app.models import CatalogChange
+
     cat, prods, _ = _seed_ordered_catalog(db)
     settings.insightx_api_key = "isk_test"
 
@@ -163,6 +166,10 @@ def test_new_products_receive_order_after_existing_products(db, settings):
 
     catalog = CatalogService(db, supplier=mock_supplier, settings=settings)
     catalog.sync()
+
+    change = db.scalar(select(CatalogChange).where(CatalogChange.supplier_product_id == "SUPP_NEW_99"))
+    assert change is not None
+    CatalogApprovalService(db).approve_change(change.id)
 
     new_prod = db.scalar(select(Product).where(Product.supplier_product_id == "SUPP_NEW_99"))
     assert new_prod is not None

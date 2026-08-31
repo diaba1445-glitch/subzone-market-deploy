@@ -13,10 +13,18 @@ from .db import get_db
 from .models import AuditLog, Category, Order, Payment, PricingRule, Product, Provider, RefundTransaction, SupplierOrder
 from .providers.insightx import InsightXProvider
 from .providers.payment_gateway import Sha7nawyPaymentProvider
-from .providers.registry import get_supplier_provider
-from .schemas import OrderResponse, ProductActiveUpdate, ProductAdminUpdate, ProductPriceUpdate, ProductResponse
+from .schemas import (
+    CatalogChangeActionRequest,
+    CatalogChangeResponse,
+    OrderResponse,
+    ProductActiveUpdate,
+    ProductAdminUpdate,
+    ProductPriceUpdate,
+    ProductResponse,
+)
 from .security import admin_api_guard, verify_hmac_signature
 from .services.catalog import CatalogService
+from .services.catalog_approval_service import CatalogApprovalService
 from .services.fulfillment import FulfillmentService
 from .services.notifications import NotificationService
 from .services.payments import PaymentService, PaymentWebhookError
@@ -220,6 +228,49 @@ def admin_catalog_sync(
         raise HTTPException(status_code=502, detail="All provider catalog syncs failed", headers={"X-Errors": str(results)})
 
     return {"results": results}
+
+
+@admin_router.get("/catalog/changes", response_model=list[CatalogChangeResponse])
+def admin_list_catalog_changes(
+    provider_id: int | None = None,
+    change_type: str | None = None,
+    page: int = 1,
+    page_size: int = 50,
+    db: Session = Depends(get_db),
+) -> list[CatalogChangeResponse]:
+    """List pending catalog changes awaiting admin review and approval."""
+    service = CatalogApprovalService(db)
+    return service.list_pending_changes(provider_id=provider_id, change_type=change_type, page=page, page_size=page_size)
+
+
+@admin_router.post("/catalog/changes/{change_id}/approve", response_model=CatalogChangeResponse)
+def admin_approve_catalog_change(
+    change_id: int,
+    action: CatalogChangeActionRequest | None = None,
+    db: Session = Depends(get_db),
+) -> CatalogChangeResponse:
+    """Approve a pending catalog change and publish it to the official catalog."""
+    service = CatalogApprovalService(db)
+    note = action.note if action else None
+    try:
+        return service.approve_change(change_id=change_id, admin_id=None, note=note)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@admin_router.post("/catalog/changes/{change_id}/reject", response_model=CatalogChangeResponse)
+def admin_reject_catalog_change(
+    change_id: int,
+    action: CatalogChangeActionRequest | None = None,
+    db: Session = Depends(get_db),
+) -> CatalogChangeResponse:
+    """Reject a pending catalog change without modifying the official catalog."""
+    service = CatalogApprovalService(db)
+    note = action.note if action else None
+    try:
+        return service.reject_change(change_id=change_id, admin_id=None, note=note)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @admin_router.get("/orders", response_model=list[OrderResponse])

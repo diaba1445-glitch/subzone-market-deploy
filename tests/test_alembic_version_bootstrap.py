@@ -210,19 +210,19 @@ class TestBootstrapSQLiteSmoke:
             f"alembic upgrade head failed:\nSTDOUT: {result2.stdout}\nSTDERR: {result2.stderr}"
         )
 
-        # Step 3: verify current revision is HEAD (0017)
+        # Step 3: verify current revision is HEAD (0018)
         result3 = subprocess.run(
             ["alembic", "current"],
             capture_output=True, text=True, env=env, cwd=str(PROJECT_ROOT),
         )
         assert result3.returncode == 0
         output = result3.stdout + result3.stderr
-        assert "0017_giveaway_notification_deliveries" in output, (
-            f"Expected HEAD (0017_giveaway_notification_deliveries) in alembic current output:\n{output}"
+        assert "0018_resource_catalog_approval" in output, (
+            f"Expected HEAD (0018_resource_catalog_approval) in alembic current output:\n{output}"
         )
 
     def test_5_alembic_current_and_heads_are_consistent(self, tmp_path):
-        """alembic heads must report the expected single HEAD (0017)."""
+        """alembic heads must report the expected single HEAD (0018)."""
         db_path = tmp_path / "test_heads.db"
         db_url = f"sqlite:///{db_path}"
         env = {**os.environ, "DATABASE_URL": db_url}
@@ -242,8 +242,8 @@ class TestBootstrapSQLiteSmoke:
         )
         assert result.returncode == 0
         output = result.stdout + result.stderr
-        assert "0017_giveaway_notification_deliveries" in output, (
-            f"Expected single HEAD 0017_giveaway_notification_deliveries:\n{output}"
+        assert "0018_resource_catalog_approval" in output, (
+            f"Expected single HEAD 0018_resource_catalog_approval:\n{output}"
         )
 
     def test_6_no_business_table_modification_after_full_chain(self, tmp_path):

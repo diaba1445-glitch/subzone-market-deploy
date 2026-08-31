@@ -59,3 +59,26 @@ class OrderResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     failure_reason: str | None
+
+
+class CatalogChangeActionRequest(BaseModel):
+    note: str | None = None
+
+
+class CatalogChangeResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    provider_id: int
+    product_id: int | None = None
+    supplier_product_id: str
+    change_type: str
+    status: str
+    current_data: dict
+    proposed_data: dict
+    created_at: datetime
+    updated_at: datetime
+    reviewed_at: datetime | None = None
+    reviewed_by: int | None = None
+    review_note: str | None = None
+
