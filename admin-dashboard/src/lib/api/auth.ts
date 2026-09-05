@@ -12,6 +12,18 @@ export async function login(username: string, password: string): Promise<AdminUs
   return res;
 }
 
+export async function exchangeTelegramTicket(ticket: string): Promise<AdminUser> {
+  invalidateCsrfToken();
+  const res = await apiClient<AdminUser>("/api/v1/admin/auth/telegram/exchange", {
+    method: "POST",
+    body: { ticket },
+  });
+  // Immediately refresh CSRF token for the authenticated session
+  await fetchCsrfToken();
+  return res;
+}
+
+
 export async function logout(): Promise<{ message: string }> {
   try {
     return await apiClient<{ message: string }>("/api/v1/admin/auth/logout", {

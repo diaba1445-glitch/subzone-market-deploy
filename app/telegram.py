@@ -433,7 +433,25 @@ class TelegramBot:
 
         # --- Admin commands ---
         elif cmd == "/admin" and self._is_admin(uid):
-            self._show_admin_menu(chat_id)
+            self._show_admin_menu(chat_id, admin_uid=uid)
+        elif cmd in {"/dashboard", "/admin_dashboard"} and self._is_admin(uid):
+            db_ticket = self.db_factory()
+            try:
+                from .services.admin_auth import create_telegram_login_ticket
+                _rec, _raw_ticket, login_url = create_telegram_login_ticket(
+                    db=db_ticket,
+                    telegram_user_id=uid,
+                    settings=self.settings,
+                )
+                self.client.send_message(
+                    chat_id,
+                    "🖥 <b>لوحة التحكم</b>\n\nاضغط على الزر أدناه لتسجيل الدخول الفوري:\n(الرابط صالح لمرة واحدة لمدة 90 ثانية)",
+                    keyboard([[{"text": "🚀 فتح لوحة التحكم", "url": login_url}], [("◀️ رجوع", "admin_menu")]]),
+                )
+            except Exception as exc:
+                self.client.send_message(chat_id, f"⚠️ تعذر إنشاء رابط الدخول: {exc}")
+            finally:
+                db_ticket.close()
         elif cmd in {"/catmgr", "/catalogs", "/catalog"} and self._is_admin(uid):
             self._render_catmgr_providers(chat_id, db)
         elif cmd == "/reorder" and self._is_admin(uid):
@@ -1473,10 +1491,11 @@ class TelegramBot:
     # End Phase 5B
     # ---------------------------------------------------------------------------
 
-    def _show_admin_menu(self, chat_id: int, message_id: int | None = None) -> None:
+    def _show_admin_menu(self, chat_id: int, message_id: int | None = None, admin_uid: int | None = None) -> None:
         """Render the top-level admin control panel.
 
         Phase 5C: product-management actions moved inside Catalog -> Provider hierarchy.
+        Includes direct '🖥 لوحة التحكم' login URL button for authorized admins.
         """
         text = (
             "🛠️ Admin Control Panel\n"
@@ -1493,16 +1512,36 @@ class TelegramBot:
         finally:
             db.close()
 
+        dashboard_btn: dict[str, Any] | tuple[str, str] | None = None
+        if admin_uid and self._is_admin(admin_uid):
+            try:
+                from .services.admin_auth import create_telegram_login_ticket
+                db_ticket = self.db_factory()
+                try:
+                    _rec, _raw_ticket, login_url = create_telegram_login_ticket(
+                        db=db_ticket,
+                        telegram_user_id=admin_uid,
+                        settings=self.settings,
+                    )
+                    dashboard_btn = {"text": "🖥 لوحة التحكم", "url": login_url}
+                finally:
+                    db_ticket.close()
+            except Exception as e:
+                logger.warning("Failed to generate dashboard login ticket for admin %s: %s", admin_uid, e)
+                dashboard_btn = ("🖥 لوحة التحكم", "admin:dashboard_auth")
+
         approvals_label = f"🔔 Approvals ({pending_count})" if pending_count > 0 else "🔔 Approvals"
-        buttons = [
-            [(approvals_label,        'admin:approvals:1')],
+        buttons: list[list[Any]] = [[(approvals_label, 'admin:approvals:1')]]
+        if dashboard_btn:
+            buttons.append([dashboard_btn])
+        buttons.extend([
             [('📊 Pricing Settings',   'admin_pricing')],
             [('📦 Catalog',            'admin:catmgr')],
             [('🏷️ Promotions',         'admin:promotions')],
             [('🎁 Giveaways',          'admin:giveaways')],
             [('📢 Broadcast Message',  'admin:broadcast')],
             [('🛍️ Store',              'store')],
-        ]
+        ])
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
     def _execute_broadcast(
@@ -2535,7 +2574,26 @@ class TelegramBot:
             elif data == "noop":
                 pass
             elif data == "admin_menu" and self._is_admin(user["id"]):
-                self._show_admin_menu(chat_id, message.get("message_id"))
+                self._show_admin_menu(chat_id, message.get("message_id"), admin_uid=user["id"])
+            elif data in {"admin:dashboard", "admin:dashboard_auth"} and self._is_admin(user["id"]):
+                admin_uid = user["id"]
+                db_ticket = self.db_factory()
+                try:
+                    from .services.admin_auth import create_telegram_login_ticket
+                    _rec, _raw_ticket, login_url = create_telegram_login_ticket(
+                        db=db_ticket,
+                        telegram_user_id=admin_uid,
+                        settings=self.settings,
+                    )
+                    self.client.send_message(
+                        chat_id,
+                        "🖥 <b>لوحة التحكم</b>\n\nاضغط على الزر أدناه لتسجيل الدخول الفوري:\n(الرابط صالح لمرة واحدة لمدة 90 ثانية)",
+                        keyboard([[{"text": "🚀 فتح لوحة التحكم", "url": login_url}], [("◀️ رجوع", "admin_menu")]]),
+                    )
+                except Exception as exc:
+                    self.client.send_message(chat_id, f"⚠️ تعذر إنشاء رابط الدخول: {exc}")
+                finally:
+                    db_ticket.close()
             elif data == "admin:sync" and self._is_admin(user["id"]):
                 # Phase 5C: global sync redirects to provider selection
                 self._render_catmgr_providers(chat_id, db, message.get("message_id"))

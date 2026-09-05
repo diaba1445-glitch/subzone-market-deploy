@@ -132,6 +132,9 @@ class Settings(BaseSettings):
 
     cors_allowed_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
+    admin_dashboard_url: str = "https://genuine-serenity-production.up.railway.app"
+    telegram_login_ticket_ttl_seconds: int = Field(default=90, ge=30, le=300)
+
     admin_login_rate_limit_requests: int = Field(default=5, ge=1)
     admin_login_rate_limit_window_seconds: int = Field(default=60, ge=1)
     admin_api_rate_limit_requests: int = Field(default=120, ge=1)

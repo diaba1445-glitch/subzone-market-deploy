@@ -756,9 +756,13 @@ class AdminUser(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    telegram_user_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, nullable=True, index=True)
 
     sessions: Mapped[list["AdminSession"]] = relationship(back_populates="admin_user", cascade="all, delete-orphan")
     audit_logs: Mapped[list["AdminAuditLog"]] = relationship(back_populates="admin_user")
+    telegram_login_tickets: Mapped[list["AdminTelegramLoginTicket"]] = relationship(
+        back_populates="admin_user", cascade="all, delete-orphan"
+    )
 
 
 class AdminSession(Base):
@@ -803,4 +807,26 @@ class AdminAuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     admin_user: Mapped["AdminUser | None"] = relationship(back_populates="audit_logs")
+
+
+class AdminTelegramLoginTicket(Base):
+    """Short-lived, single-use login ticket for Telegram-to-Web Admin Dashboard authentication."""
+
+    __tablename__ = "admin_telegram_login_tickets"
+    __table_args__ = (
+        Index("ix_admin_tg_tickets_ticket_hash", "ticket_hash", unique=True),
+        Index("ix_admin_tg_tickets_expires_at", "expires_at"),
+        Index("ix_admin_tg_tickets_tg_uid", "telegram_user_id"),
+        Index("ix_admin_tg_tickets_admin_uid", "admin_user_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ticket_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    admin_user_id: Mapped[int] = mapped_column(ForeignKey("admin_users.id", ondelete="CASCADE"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    admin_user: Mapped["AdminUser"] = relationship(back_populates="telegram_login_tickets")
 

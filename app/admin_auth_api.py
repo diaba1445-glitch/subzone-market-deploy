@@ -8,13 +8,27 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .admin_dependencies import get_current_admin
+from .admin_dependencies import get_current_admin, require_service_account
 from .config import Settings, get_settings
 from .db import get_db
 from .models import AdminUser
-from .schemas import AdminLoginRequest, AdminLogoutResponse, AdminUserResponse, CSRFTokenResponse
+from .schemas import (
+    AdminLoginRequest,
+    AdminLogoutResponse,
+    AdminUserResponse,
+    CSRFTokenResponse,
+    TelegramTicketCreateRequest,
+    TelegramTicketCreateResponse,
+    TelegramTicketExchangeRequest,
+)
 from .services.admin_audit import log_admin_audit
-from .services.admin_auth import create_session, invalidate_session, verify_password
+from .services.admin_auth import (
+    create_session,
+    create_telegram_login_ticket,
+    exchange_telegram_login_ticket,
+    invalidate_session,
+    verify_password,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +204,124 @@ def get_csrf_token(
     return CSRFTokenResponse(csrf_token=token)
 
 
+@auth_router.post("/telegram/ticket", response_model=TelegramTicketCreateResponse)
+def create_telegram_auth_ticket(
+    req: TelegramTicketCreateRequest,
+    request: Request,
+    _service_account: AdminUser = Depends(require_service_account),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> TelegramTicketCreateResponse:
+    """Issue a short-lived single-use login ticket for an authorized Telegram admin.
+
+    SECURITY INVARIANT:
+      Strictly service-to-service internal endpoint requiring ADMIN_API_KEY.
+      Browser AdminSession cookies are strictly rejected.
+    """
+    ip = request.client.host if request.client else "unknown"
+    user_agent = request.headers.get("user-agent")
+
+    try:
+        ticket_rec, raw_ticket, dashboard_login_url = create_telegram_login_ticket(
+            db=db,
+            telegram_user_id=req.telegram_user_id,
+            settings=settings,
+            ip_address=ip,
+            user_agent=user_agent,
+        )
+    except PermissionError as exc:
+        log_admin_audit(
+            db=db,
+            action="admin.telegram.ticket.rejected",
+            admin_user_id=None,
+            resource_type="auth",
+            resource_id=str(req.telegram_user_id),
+            details={"reason": str(exc), "telegram_user_id": req.telegram_user_id},
+            ip_address=ip,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        )
+
+    log_admin_audit(
+        db=db,
+        action="admin.telegram.ticket.created",
+        admin_user_id=ticket_rec.admin_user_id,
+        resource_type="auth",
+        resource_id=str(ticket_rec.id),
+        details={"telegram_user_id": req.telegram_user_id},
+        ip_address=ip,
+    )
+
+    return TelegramTicketCreateResponse(
+        ticket=raw_ticket,
+        expires_at=ticket_rec.expires_at,
+        expires_in_seconds=settings.telegram_login_ticket_ttl_seconds,
+        dashboard_login_url=dashboard_login_url,
+    )
+
+
+@auth_router.post("/telegram/exchange", response_model=AdminUserResponse)
+def exchange_telegram_auth_ticket(
+    req: TelegramTicketExchangeRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> AdminUserResponse:
+    """Exchange a short-lived single-use Telegram login ticket for a normal AdminSession."""
+    ip = request.client.host if request.client else "unknown"
+    user_agent = request.headers.get("user-agent")
+
+    try:
+        session_rec, raw_session_token, admin_user = exchange_telegram_login_ticket(
+            db=db,
+            raw_ticket=req.ticket,
+            settings=settings,
+            ip_address=ip,
+            user_agent=user_agent,
+        )
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        )
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid, expired, or already used login ticket",
+        )
+
+    # Set normal HttpOnly session cookie
+    response.set_cookie(
+        key=settings.admin_session_cookie_name,
+        value=raw_session_token,
+        max_age=settings.admin_session_max_age_seconds,
+        httponly=True,
+        secure=settings.admin_cookie_secure,
+        samesite=settings.admin_cookie_samesite,
+        domain=settings.admin_cookie_domain or None,
+        path="/",
+    )
+
+    # Generate and set normal CSRF token cookie for Double-Submit Cookie pattern
+    csrf_token = secrets.token_urlsafe(32)
+    response.set_cookie(
+        key="subzone_csrf_token",
+        value=csrf_token,
+        max_age=settings.admin_session_max_age_seconds,
+        httponly=False,
+        secure=settings.admin_cookie_secure,
+        samesite=settings.admin_cookie_samesite,
+        domain=settings.admin_cookie_domain or None,
+        path="/",
+    )
+
+    return AdminUserResponse.model_validate(admin_user)
+
+
 # Base router for /api/v1/admin
 admin_v1_router = APIRouter(prefix="/api/v1/admin")
 admin_v1_router.include_router(auth_router)
+

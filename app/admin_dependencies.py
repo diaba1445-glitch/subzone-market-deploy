@@ -123,3 +123,38 @@ async def require_superadmin(
             detail="Superadmin role required",
         )
     return admin
+
+
+async def require_service_account(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> AdminUser:
+    """Authenticate internal service-to-service automation requests via ADMIN_API_KEY ONLY.
+
+    Browser session cookies are strictly rejected to prevent client-side/browser ticket issuance.
+    """
+    if request.cookies.get(settings.admin_session_cookie_name):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Session cookies cannot be used for service-to-service endpoints",
+        )
+
+    api_key = _extract_api_key(request)
+    if not api_key or not settings.admin_api_key or not hmac.compare_digest(api_key, settings.admin_api_key):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Valid ADMIN_API_KEY required for service-to-service authentication",
+        )
+
+    from .models import utc_now
+    now = utc_now()
+    return AdminUser(
+        id=0,
+        username="service_account",
+        email="service@internal",
+        role="superadmin",
+        is_active=True,
+        created_at=now,
+        updated_at=now,
+    )
+

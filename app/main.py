@@ -119,8 +119,8 @@ async def request_rate_limit(request: Request, call_next):
 
     path = request.url.path
 
-    # Strict brute-force protection for login
-    if path == "/api/v1/admin/auth/login":
+    # Strict brute-force protection for login and Telegram ticket exchange
+    if path in {"/api/v1/admin/auth/login", "/api/v1/admin/auth/telegram/exchange"}:
         if not login_rate_limiter.allow(f"login:{client_host}"):
             return JSONResponse(status_code=429, content={"detail": "Too many login attempts. Please wait."})
     # Generous quota for authenticated Admin API operations

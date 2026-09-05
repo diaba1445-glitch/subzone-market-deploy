@@ -3,7 +3,7 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { AdminUser } from "@/types/models";
-import { getMe, login as apiLogin, logout as apiLogout } from "@/lib/api/auth";
+import { getMe, login as apiLogin, logout as apiLogout, exchangeTelegramTicket } from "@/lib/api/auth";
 import { ApiError } from "@/types/api";
 
 interface AuthContextType {
@@ -12,6 +12,7 @@ interface AuthContextType {
   isAuthenticated: boolean;
   error: string | null;
   login: (username: string, password: string) => Promise<void>;
+  loginWithTelegramTicket: (ticket: string) => Promise<AdminUser>;
   logout: () => Promise<void>;
   refetchUser: () => Promise<void>;
 }
@@ -82,6 +83,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const loginWithTelegramTicket = async (ticket: string): Promise<AdminUser> => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const loggedInUser = await exchangeTelegramTicket(ticket);
+      setUser(loggedInUser);
+      return loggedInUser;
+    } catch (err) {
+      setUser(null);
+      if (err instanceof ApiError) {
+        setError(err.message);
+      } else {
+        setError("Telegram authentication failed.");
+      }
+      throw err;
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const logout = async () => {
     setIsLoading(true);
     try {
@@ -103,6 +124,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isAuthenticated: !!user,
         error,
         login,
+        loginWithTelegramTicket,
         logout,
         refetchUser,
       }}

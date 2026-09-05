@@ -114,6 +114,22 @@ class CSRFTokenResponse(BaseModel):
     csrf_token: str
 
 
+class TelegramTicketCreateRequest(BaseModel):
+    telegram_user_id: int
+
+
+class TelegramTicketCreateResponse(BaseModel):
+    ticket: str
+    expires_at: datetime
+    expires_in_seconds: int
+    dashboard_login_url: str
+
+
+class TelegramTicketExchangeRequest(BaseModel):
+    ticket: str = Field(min_length=1)
+
+
+
 # ---------------------------------------------------------------------------
 # Admin Products Schemas (Phase 2A)
 # ---------------------------------------------------------------------------
