@@ -463,8 +463,10 @@ def test_telegram_bot_admin_menu_button(custom_settings, mapped_admin_user, db):
     dashboard_buttons = [b for b in all_buttons if b["text"] == "🖥 لوحة التحكم"]
     assert len(dashboard_buttons) == 1
     dash_btn = dashboard_buttons[0]
-    assert "url" in dash_btn
-    assert dash_btn["url"].startswith("https://genuine-serenity-production.up.railway.app/telegram-auth#ticket=")
+    web_app_url = dash_btn.get("web_app", {}).get("url") or dash_btn.get("url")
+    assert web_app_url is not None
+    assert web_app_url.startswith("https://genuine-serenity-production.up.railway.app/telegram-auth")
+    assert "ticket=" in web_app_url
 
     # 2. Non-admin renders menu (or without admin_uid)
     client_mock.reset_mock()
@@ -484,8 +486,11 @@ def test_telegram_bot_dashboard_command(custom_settings, mapped_admin_user, db):
     assert client_mock.send_message.called
     _chat_id, text, reply_markup = client_mock.send_message.call_args[0]
     assert "لوحة التحكم" in text
-    assert "url" in reply_markup["inline_keyboard"][0][0]
-    assert reply_markup["inline_keyboard"][0][0]["url"].startswith("https://genuine-serenity-production.up.railway.app/telegram-auth#ticket=")
+    btn = reply_markup["inline_keyboard"][0][0]
+    web_app_url = btn.get("web_app", {}).get("url") or btn.get("url")
+    assert web_app_url is not None
+    assert web_app_url.startswith("https://genuine-serenity-production.up.railway.app/telegram-auth")
+    assert "ticket=" in web_app_url
 
     # Non-admin runs /dashboard -> ignored or not processed as admin command
     client_mock.reset_mock()

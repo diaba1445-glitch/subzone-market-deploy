@@ -22,9 +22,25 @@ function TelegramAuthContent() {
     if (exchangeAttempted.current) return;
     exchangeAttempted.current = true;
 
+    // Initialize Telegram WebApp SDK if running inside Telegram in-app browser
+    if (typeof window !== "undefined") {
+      try {
+        const tg = (window as unknown as { Telegram?: { WebApp?: { ready: () => void; expand: () => void } } }).Telegram?.WebApp;
+        if (tg) {
+          tg.ready();
+          tg.expand();
+        }
+      } catch {
+        // ignore if not inside Telegram
+      }
+    }
+
+    // Prefetch dashboard page chunks immediately to make transition instant
+    router.prefetch("/dashboard");
+
     let ticket: string | null = null;
 
-    // 1. Extract ticket primarily from URL fragment (#ticket=...) for maximum log privacy
+    // 1. Extract ticket from URL fragment (#ticket=...) or query param (?ticket=...)
     if (typeof window !== "undefined") {
       if (window.location.hash) {
         const hashStr = window.location.hash.replace(/^#/, "");

@@ -438,15 +438,17 @@ class TelegramBot:
             db_ticket = self.db_factory()
             try:
                 from .services.admin_auth import create_telegram_login_ticket
-                _rec, _raw_ticket, login_url = create_telegram_login_ticket(
+                _rec, _raw_ticket, _login_url = create_telegram_login_ticket(
                     db=db_ticket,
                     telegram_user_id=uid,
                     settings=self.settings,
                 )
+                base_url = self.settings.admin_dashboard_url.rstrip("/")
+                web_app_url = f"{base_url}/telegram-auth?ticket={_raw_ticket}"
                 self.client.send_message(
                     chat_id,
-                    "🖥 <b>لوحة التحكم</b>\n\nاضغط على الزر أدناه لتسجيل الدخول الفوري:\n(الرابط صالح لمرة واحدة لمدة 90 ثانية)",
-                    keyboard([[{"text": "🚀 فتح لوحة التحكم", "url": login_url}], [("◀️ رجوع", "admin_menu")]]),
+                    "🖥 <b>لوحة التحكم</b>\n\nاضغط على الزر أدناه لفتح لوحة التحكم مباشرة داخل تليجرام:\n(الرابط صالح لمرة واحدة لمدة 90 ثانية)",
+                    keyboard([[{"text": "🚀 فتح لوحة التحكم", "web_app": {"url": web_app_url}}], [("◀️ رجوع", "admin_menu")]]),
                 )
             except Exception as exc:
                 self.client.send_message(chat_id, f"⚠️ تعذر إنشاء رابط الدخول: {exc}")
@@ -1518,12 +1520,14 @@ class TelegramBot:
                 from .services.admin_auth import create_telegram_login_ticket
                 db_ticket = self.db_factory()
                 try:
-                    _rec, _raw_ticket, login_url = create_telegram_login_ticket(
+                    _rec, _raw_ticket, _login_url = create_telegram_login_ticket(
                         db=db_ticket,
                         telegram_user_id=admin_uid,
                         settings=self.settings,
                     )
-                    dashboard_btn = {"text": "🖥 لوحة التحكم", "url": login_url}
+                    base_url = self.settings.admin_dashboard_url.rstrip("/")
+                    web_app_url = f"{base_url}/telegram-auth?ticket={_raw_ticket}"
+                    dashboard_btn = {"text": "🖥 لوحة التحكم", "web_app": {"url": web_app_url}}
                 finally:
                     db_ticket.close()
             except Exception as e:
@@ -2580,15 +2584,17 @@ class TelegramBot:
                 db_ticket = self.db_factory()
                 try:
                     from .services.admin_auth import create_telegram_login_ticket
-                    _rec, _raw_ticket, login_url = create_telegram_login_ticket(
+                    _rec, _raw_ticket, _login_url = create_telegram_login_ticket(
                         db=db_ticket,
                         telegram_user_id=admin_uid,
                         settings=self.settings,
                     )
+                    base_url = self.settings.admin_dashboard_url.rstrip("/")
+                    web_app_url = f"{base_url}/telegram-auth?ticket={_raw_ticket}"
                     self.client.send_message(
                         chat_id,
-                        "🖥 <b>لوحة التحكم</b>\n\nاضغط على الزر أدناه لتسجيل الدخول الفوري:\n(الرابط صالح لمرة واحدة لمدة 90 ثانية)",
-                        keyboard([[{"text": "🚀 فتح لوحة التحكم", "url": login_url}], [("◀️ رجوع", "admin_menu")]]),
+                        "🖥 <b>لوحة التحكم</b>\n\nاضغط على الزر أدناه لفتح لوحة التحكم مباشرة داخل تليجرام:\n(الرابط صالح لمرة واحدة لمدة 90 ثانية)",
+                        keyboard([[{"text": "🚀 فتح لوحة التحكم", "web_app": {"url": web_app_url}}], [("◀️ رجوع", "admin_menu")]]),
                     )
                 except Exception as exc:
                     self.client.send_message(chat_id, f"⚠️ تعذر إنشاء رابط الدخول: {exc}")

@@ -18,10 +18,9 @@ export async function exchangeTelegramTicket(ticket: string): Promise<AdminUser>
     method: "POST",
     body: { ticket },
   });
-  // Immediately refresh CSRF token for the authenticated session
-  await fetchCsrfToken();
   return res;
 }
+
 
 
 export async function logout(): Promise<{ message: string }> {
