@@ -78,8 +78,13 @@ async def get_current_admin(
             updated_at=now,
         )
 
-    # 2. Check session cookie
+    # 2. Check session cookie (primary) or X-Admin-Session header (fallback)
     raw_token = request.cookies.get(settings.admin_session_cookie_name)
+    if not raw_token:
+        header_session = request.headers.get("x-admin-session")
+        if header_session:
+            raw_token = header_session.strip()
+
     if not raw_token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

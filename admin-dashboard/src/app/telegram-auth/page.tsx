@@ -68,7 +68,8 @@ function TelegramAuthContent() {
         setStatusText("Authenticating session with server...");
         await loginWithTelegramTicket(rawTicket);
         setStatusText("Redirecting to Admin Dashboard...");
-        router.replace("/dashboard");
+        // Ensure webview persists the first-party cookie before loading dashboard
+        window.location.replace("/dashboard");
       } catch (err) {
         if (err instanceof ApiError) {
           if (err.status === 401) {

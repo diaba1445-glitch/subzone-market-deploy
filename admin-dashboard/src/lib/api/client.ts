@@ -1,9 +1,16 @@
 export { ApiError } from "@/types/api";
 import { ApiError } from "@/types/api";
 
+// In the browser, use relative path ("") so all requests route through the Next.js
+// BFF proxy at /api/v1/..., ensuring first-party cookie handling in Telegram WebApp
+// (iOS WKWebView / Android WebView) and Safari ITP.
+// On the server (SSR), fall back to BACKEND_INTERNAL_URL or NEXT_PUBLIC_API_BASE_URL.
 const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_BASE_URL ||
-  (typeof window !== "undefined" ? "http://localhost:8000" : "http://localhost:8000");
+  typeof window !== "undefined"
+    ? ""
+    : (process.env.BACKEND_INTERNAL_URL ||
+       process.env.NEXT_PUBLIC_API_BASE_URL ||
+       "http://localhost:8000");
 
 let cachedCsrfToken: string | null = null;
 
