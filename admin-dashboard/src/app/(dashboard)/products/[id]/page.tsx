@@ -1,0 +1,563 @@
+"use client";
+
+import React, { useState } from "react";
+import { useParams, useRouter } from "next/navigation";
+import Link from "next/link";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { getProduct, updateProduct, archiveProduct, UpdateProductPayload } from "@/lib/api/products";
+import { getCategories } from "@/lib/api/categories";
+import { AdminProductDetail, Category } from "@/types/models";
+import { ApiError } from "@/lib/api/client";
+import { formatMoney, formatPercent } from "@/lib/utils";
+import { Button } from "@/components/ui/Button";
+import { Input } from "@/components/ui/Input";
+import { Badge } from "@/components/ui/Badge";
+import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
+import { Dialog } from "@/components/ui/Dialog";
+import { Alert } from "@/components/ui/Alert";
+import { Skeleton } from "@/components/ui/Skeleton";
+import {
+  ArrowLeft,
+  DollarSign,
+  Archive,
+  Save,
+  CheckCircle2,
+  AlertTriangle,
+  RefreshCw,
+  ExternalLink,
+  ShieldAlert,
+  Info,
+} from "lucide-react";
+
+interface ProductEditFormProps {
+  product: AdminProductDetail;
+  categories: Category[];
+}
+
+function ProductEditForm({ product, categories }: ProductEditFormProps) {
+  const queryClient = useQueryClient();
+
+  const [customName, setCustomName] = useState(product.custom_name || "");
+  const [resetCustomName, setResetCustomName] = useState(false);
+  const [categoryId, setCategoryId] = useState<number | undefined>(product.category_id ?? undefined);
+  const [description, setDescription] = useState(product.description || "");
+  const [displayOrder, setDisplayOrder] = useState(product.display_order ?? 0);
+  const [storeVisible, setStoreVisible] = useState(product.store_visible);
+  const [isActive, setIsActive] = useState(product.is_active);
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  const updateMutation = useMutation({
+    mutationFn: (payload: UpdateProductPayload) => updateProduct(product.id, payload),
+    onSuccess: (updated) => {
+      queryClient.invalidateQueries({ queryKey: ["product", product.id] });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      setSuccessMessage("Product metadata updated successfully.");
+      setResetCustomName(false);
+      setCustomName(updated.custom_name || "");
+      setTimeout(() => setSuccessMessage(null), 4000);
+    },
+    onError: (err: ApiError) => {
+      const detail = err.detail as { error?: string; message?: string } | undefined;
+      setFormError(detail?.message || err.message || "Failed to update product.");
+    },
+  });
+
+  const handleUpdateSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    updateMutation.mutate({
+      custom_name: resetCustomName ? undefined : customName.trim() ? customName.trim() : undefined,
+      reset_custom_name: resetCustomName,
+      category_id: categoryId,
+      description: description.trim() ? description.trim() : null,
+      display_order: displayOrder,
+      store_visible: storeVisible,
+      is_active: isActive,
+    });
+  };
+
+  return (
+    <Card className="border-slate-800/80 bg-slate-900/70 shadow-xl">
+      <CardHeader className="border-b border-slate-800 pb-4">
+        <CardTitle className="text-sm font-semibold text-white">
+          Product Details & Metadata
+        </CardTitle>
+        <CardDescription className="text-xs text-slate-400">
+          Update naming, categorization, and storefront visibility. Prices are strictly managed in the Pricing Engine.
+        </CardDescription>
+      </CardHeader>
+
+      <CardContent className="pt-6">
+        {successMessage && (
+          <Alert variant="success" className="mb-4">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+              <span>{successMessage}</span>
+            </div>
+          </Alert>
+        )}
+
+        <form onSubmit={handleUpdateSubmit} className="space-y-4">
+          {formError && <Alert variant="error">{formError}</Alert>}
+
+          {/* Catalog Original Name (Read-Only) */}
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-slate-400">
+              Original Catalog Name (Immutable from Supplier)
+            </label>
+            <input
+              type="text"
+              disabled
+              value={product.name}
+              className="w-full px-3 py-2 bg-slate-950/60 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-400 cursor-not-allowed"
+            />
+          </div>
+
+          {/* Custom Display Name */}
+          <div className="space-y-2">
+            <Input
+              label="Custom Storefront Display Name"
+              placeholder="e.g., Special Premium Nitro"
+              value={customName}
+              disabled={resetCustomName}
+              onChange={(e) => setCustomName(e.target.value)}
+              helperText="Displayed to customers in Telegram bot and web store"
+            />
+
+            {product.custom_name && (
+              <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={resetCustomName}
+                  onChange={(e) => setResetCustomName(e.target.checked)}
+                  className="rounded border-slate-700 bg-slate-900 text-emerald-500 focus:ring-emerald-500"
+                />
+                <span>Reset to original catalog name ({product.name})</span>
+              </label>
+            )}
+          </div>
+
+          {/* Category Selection */}
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Category Assignment
+            </label>
+            <select
+              value={categoryId ?? ""}
+              onChange={(e) => setCategoryId(e.target.value ? Number(e.target.value) : undefined)}
+              className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
+            >
+              <option value="">Uncategorized</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Description */}
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Description & Benefit Notes
+            </label>
+            <textarea
+              rows={4}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Add product specifications, duration details, or redemption instructions..."
+              className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-colors"
+            />
+          </div>
+
+          {/* Display Order */}
+          <div className="w-full sm:w-48">
+            <Input
+              label="Display Order"
+              type="number"
+              value={displayOrder}
+              onChange={(e) => setDisplayOrder(parseInt(e.target.value) || 0)}
+              helperText="Lower numbers appear first"
+            />
+          </div>
+
+          {/* Toggles */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+            <div className="flex items-center justify-between p-3 rounded-xl bg-slate-950/50 border border-slate-800">
+              <div>
+                <span className="text-xs font-medium text-slate-200 block">Store Visibility</span>
+                <span className="text-[11px] text-slate-400">Show in customer catalog</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={storeVisible}
+                onClick={() => setStoreVisible(!storeVisible)}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                  storeVisible ? "bg-emerald-500" : "bg-slate-700"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                    storeVisible ? "translate-x-5" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between p-3 rounded-xl bg-slate-950/50 border border-slate-800">
+              <div>
+                <span className="text-xs font-medium text-slate-200 block">Active Status</span>
+                <span className="text-[11px] text-slate-400">Enabled for orders</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={isActive}
+                onClick={() => setIsActive(!isActive)}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                  isActive ? "bg-emerald-500" : "bg-slate-700"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                    isActive ? "translate-x-5" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+
+          <div className="pt-4 flex justify-end">
+            <Button
+              type="submit"
+              loading={updateMutation.isPending}
+              className="gap-2"
+            >
+              <Save className="w-4 h-4" />
+              <span>Save Metadata Changes</span>
+            </Button>
+          </div>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+export default function ProductDetailPage() {
+  const params = useParams();
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const productId = Number(params.id);
+
+  const [isArchiveOpen, setIsArchiveOpen] = useState(false);
+
+  // 1. Fetch Categories
+  const { data: categories = [] } = useQuery({
+    queryKey: ["categories"],
+    queryFn: getCategories,
+  });
+
+  // 2. Fetch Product Detail
+  const {
+    data: product,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: ["product", productId],
+    queryFn: () => getProduct(productId),
+    enabled: !isNaN(productId),
+  });
+
+  // 3. Archive Product Mutation
+  const archiveMutation = useMutation({
+    mutationFn: () => archiveProduct(productId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      queryClient.invalidateQueries({ queryKey: ["product", productId] });
+      setIsArchiveOpen(false);
+      router.push("/products");
+    },
+    onError: (err: ApiError) => {
+      alert((err as ApiError)?.message || "Failed to archive product.");
+    },
+  });
+
+  if (isNaN(productId)) {
+    return (
+      <div className="p-6">
+        <Alert variant="error">Invalid product ID.</Alert>
+      </div>
+    );
+  }
+
+  if (isLoading) {
+    return (
+      <div className="space-y-6">
+        <Skeleton className="h-10 w-48 rounded-xl" />
+        <Card className="p-6 space-y-4 bg-slate-900 border-slate-800">
+          <Skeleton className="h-8 w-64 rounded-xl" />
+          <Skeleton className="h-12 w-full rounded-xl" />
+          <Skeleton className="h-12 w-full rounded-xl" />
+        </Card>
+      </div>
+    );
+  }
+
+  if (isError || !product) {
+    return (
+      <div className="space-y-6">
+        <Link href="/products" className="inline-flex items-center text-xs text-slate-400 hover:text-white gap-1">
+          <ArrowLeft className="w-3.5 h-3.5" /> Back to Products Catalog
+        </Link>
+        <Card className="border-red-900/40 bg-red-950/20 p-6">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <AlertTriangle className="w-6 h-6 text-red-400" />
+              <div>
+                <h3 className="text-sm font-semibold text-red-200">Product Not Found</h3>
+                <p className="text-xs text-red-300/80">{(error as ApiError)?.message || "The requested product does not exist."}</p>
+              </div>
+            </div>
+            <Button variant="outline" size="sm" onClick={() => refetch()}>
+              <RefreshCw className="w-3.5 h-3.5 mr-1" /> Retry
+            </Button>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
+  const breakdown = product.pricing_breakdown;
+
+  return (
+    <div className="space-y-6">
+      {/* Navigation & Header */}
+      <div className="flex items-center justify-between">
+        <Link
+          href="/products"
+          className="inline-flex items-center text-xs font-medium text-slate-400 hover:text-white transition-colors gap-1.5"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Back to Products Catalog</span>
+        </Link>
+
+        <div className="flex items-center gap-2">
+          {product.is_active && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsArchiveOpen(true)}
+              className="text-amber-400 border-amber-800/60 hover:bg-amber-950/30 gap-1.5"
+            >
+              <Archive className="w-3.5 h-3.5" />
+              <span>Archive Product</span>
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Product Banner */}
+      <div className="p-6 rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900 to-emerald-950/30 border border-slate-800 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+              Product ID: #{product.id}
+            </span>
+            {product.is_active ? (
+              <Badge variant="success">Active</Badge>
+            ) : (
+              <Badge variant="neutral">Archived</Badge>
+            )}
+            {product.store_visible ? (
+              <Badge variant="info">Visible in Store</Badge>
+            ) : (
+              <Badge variant="neutral">Hidden</Badge>
+            )}
+          </div>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
+            {product.custom_name || product.name}
+          </h1>
+          <p className="text-xs text-slate-400 font-mono">
+            Supplier Code: {product.supplier_product_id}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <Link href={`/pricing?product_id=${product.id}`}>
+            <Button className="gap-2 bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg">
+              <DollarSign className="w-4 h-4" />
+              <span>Manage Pricing</span>
+              <ExternalLink className="w-3.5 h-3.5 ml-0.5" />
+            </Button>
+          </Link>
+        </div>
+      </div>
+
+      {/* Two Column Layout: Edit Form & Pricing Summary */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Left 2 Columns: Product Information Form (NON-PRICE) */}
+        <div className="lg:col-span-2 space-y-6">
+          <ProductEditForm
+            key={`${product.id}-${product.updated_at}`}
+            product={product}
+            categories={categories}
+          />
+        </div>
+
+        {/* Right 1 Column: Pricing Summary (READ-ONLY) */}
+        <div className="space-y-6">
+          <Card className="border-slate-800/80 bg-slate-900/70 shadow-xl">
+            <CardHeader className="border-b border-slate-800 pb-4">
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-sm font-semibold text-white">
+                  Pricing Summary
+                </CardTitle>
+                <Badge variant="neutral">Read-Only</Badge>
+              </div>
+              <CardDescription className="text-xs text-slate-400">
+                Authoritative financial values computed by backend pricing rules
+              </CardDescription>
+            </CardHeader>
+
+            <CardContent className="pt-6 space-y-4">
+              {/* Security/Decoupling callout */}
+              <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-1.5">
+                <div className="flex items-center gap-1.5 font-medium text-slate-200">
+                  <Info className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>Separation of Concerns</span>
+                </div>
+                <p className="text-slate-400 text-[11px] leading-relaxed">
+                  Price cannot be edited here. To set manual price overrides or view expected profit margins, open this product in the Pricing Engine.
+                </p>
+              </div>
+
+              {/* Price Figures */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between py-2 border-b border-slate-800/60 text-xs">
+                  <span className="text-slate-400">Current Selling Price</span>
+                  <span className="text-base font-bold text-emerald-400">
+                    {formatMoney(product.customer_price, product.currency)}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between py-2 border-b border-slate-800/60 text-xs">
+                  <span className="text-slate-400">Supplier Procurement Cost</span>
+                  <span className="font-medium text-slate-200">
+                    {formatMoney(product.supplier_cost, product.currency)}
+                  </span>
+                </div>
+
+                {product.suggested_price && (
+                  <div className="flex items-center justify-between py-2 border-b border-slate-800/60 text-xs">
+                    <span className="text-slate-400">Suggested Formula Price</span>
+                    <span className="font-medium text-slate-300">
+                      {formatMoney(product.suggested_price, product.currency)}
+                    </span>
+                  </div>
+                )}
+
+                {breakdown && (
+                  <>
+                    <div className="flex items-center justify-between py-2 border-b border-slate-800/60 text-xs">
+                      <span className="text-slate-400">Expected Profit</span>
+                      <span className="font-semibold text-emerald-400">
+                        {formatMoney(breakdown.expected_profit_egp, "EGP")}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between py-2 border-b border-slate-800/60 text-xs">
+                      <span className="text-slate-400">Profit Margin</span>
+                      <span className="font-semibold text-emerald-400">
+                        {formatPercent(breakdown.profit_margin_pct)}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between py-2 border-b border-slate-800/60 text-xs">
+                      <span className="text-slate-400">Pricing Mode</span>
+                      {breakdown.override_active ? (
+                        <Badge variant="warning">Active Override</Badge>
+                      ) : (
+                        <Badge variant="neutral">Formula Driven</Badge>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between py-2 border-b border-slate-800/60 text-xs">
+                      <span className="text-slate-400">Profitability Status</span>
+                      {breakdown.is_profitable ? (
+                        <Badge variant="success">Profitable</Badge>
+                      ) : (
+                        <Badge variant="danger">Unprofitable</Badge>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Action Link */}
+              <div className="pt-2">
+                <Link href={`/pricing?product_id=${product.id}`} className="w-full block">
+                  <Button variant="outline" className="w-full justify-center gap-2 text-emerald-400 border-emerald-900/60 hover:bg-emerald-950/30">
+                    <DollarSign className="w-4 h-4" />
+                    <span>Manage Pricing in Pricing Engine</span>
+                    <ExternalLink className="w-3.5 h-3.5 ml-1" />
+                  </Button>
+                </Link>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+
+      {/* Archive Product Confirmation Dialog */}
+      <Dialog
+        isOpen={isArchiveOpen}
+        onClose={() => setIsArchiveOpen(false)}
+        title="Archive Product"
+        description={`Confirm archiving for "${product.custom_name || product.name}".`}
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsArchiveOpen(false)}
+              disabled={archiveMutation.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              onClick={() => archiveMutation.mutate()}
+              loading={archiveMutation.isPending}
+            >
+              Archive Product
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="p-4 rounded-xl bg-amber-950/30 border border-amber-800/60 text-xs text-amber-200 space-y-2">
+            <div className="flex items-center gap-2 font-semibold">
+              <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>Safe Archival Notice</span>
+            </div>
+            <p>
+              This operation marks the product as inactive and hides it from the store catalog.
+              All existing orders, customer records, and financial transaction histories remain safe and intact.
+            </p>
+          </div>
+          <p className="text-xs text-slate-400">
+            Are you sure you want to proceed with archiving this product?
+          </p>
+        </div>
+      </Dialog>
+    </div>
+  );
+}

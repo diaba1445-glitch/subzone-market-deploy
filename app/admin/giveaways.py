@@ -1,0 +1,439 @@
+﻿from __future__ import annotations
+
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..admin_dependencies import get_current_admin
+from ..db import get_db
+from ..models import AdminUser, Giveaway, GiveawayWinner, User
+from ..services.admin_audit import log_admin_audit
+from ..services.giveaway_service import GiveawayService, MIN_TICKETS, MAX_TICKETS, MIN_WINNERS, MAX_WINNERS
+from ..state_machine import GiveawayStatus, InvalidTransition, validate_giveaway_transition
+
+router = APIRouter(prefix="/api/v1/admin/giveaways", tags=["Admin Giveaways"])
+
+# NOTE: There is NO admin draw/winner-selection endpoint.
+# Winners are cryptographically pre-selected at giveaway creation time (tickets marked is_winner=True).
+# Admin role is lifecycle management only.
+
+
+def _get_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+# ---------------------------------------------------------------------------
+# Schemas
+# ---------------------------------------------------------------------------
+
+class AdminGiveawayListItem(BaseModel):
+    id: int
+    name: str
+    status: str
+    product_id: int
+    product_name: str
+    ticket_count: int
+    winner_count: int
+    winners_claimed: int
+    starts_at: datetime | None
+    ends_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class AdminGiveawayListResponse(BaseModel):
+    items: list[AdminGiveawayListItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+class AdminGiveawayStatisticsResponse(BaseModel):
+    total_tickets: int
+    winner_count: int
+    claimed_winners: int
+    remaining_prizes: int
+    total_attempts: int
+    unique_participants: int
+    losses: int
+    wins: int
+    already_claimed: int
+    win_probability_percent: float
+
+
+class AdminGiveawayDetailResponse(BaseModel):
+    id: int
+    name: str
+    description: str | None
+    status: str
+    product_id: int
+    product_name: str
+    ticket_count: int
+    winner_count: int
+    starts_at: datetime | None
+    ends_at: datetime | None
+    ended_at: datetime | None
+    created_by: int | None
+    created_at: datetime
+    updated_at: datetime
+    statistics: AdminGiveawayStatisticsResponse
+    allowed_transitions: list[str]
+
+
+class AdminGiveawayCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+    product_id: int
+    ticket_count: int = Field(..., ge=MIN_TICKETS, le=MAX_TICKETS)
+    winner_count: int = Field(..., ge=MIN_WINNERS, le=MAX_WINNERS)
+    description: str | None = Field(default=None, max_length=2000)
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+
+
+class AdminGiveawayPatchRequest(BaseModel):
+    action: str = Field(
+        ...,
+        description="Lifecycle action: activate | schedule | pause | resume | cancel | end",
+    )
+    starts_at: datetime | None = Field(default=None, description="Required when action=schedule")
+
+
+class AdminGiveawayWinnerItem(BaseModel):
+    id: int
+    user_id: int
+    telegram_user_id: int | None
+    username: str | None
+    ticket_id: int
+    fulfillment_status: str
+    order_id: int | None
+    won_at: datetime
+
+
+class AdminGiveawayWinnersResponse(BaseModel):
+    giveaway_id: int
+    winners: list[AdminGiveawayWinnerItem]
+    total: int
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _allowed_transitions(gw: Giveaway) -> list[str]:
+    from ..state_machine import GIVEAWAY_ALLOWED_TRANSITIONS
+    try:
+        current = GiveawayStatus(gw.status)
+        return sorted(t.value for t in GIVEAWAY_ALLOWED_TRANSITIONS.get(current, set()))
+    except ValueError:
+        return []
+
+
+def _build_list_item(gw: Giveaway, winners_claimed: int) -> AdminGiveawayListItem:
+    return AdminGiveawayListItem(
+        id=gw.id,
+        name=gw.name,
+        status=gw.status,
+        product_id=gw.product_id,
+        product_name=gw.product.display_name if gw.product else "",
+        ticket_count=gw.ticket_count,
+        winner_count=gw.winner_count,
+        winners_claimed=winners_claimed,
+        starts_at=gw.starts_at,
+        ends_at=gw.ends_at,
+        created_at=gw.created_at,
+        updated_at=gw.updated_at,
+    )
+
+
+def _winners_claimed_map(db: Session, giveaway_ids: list[int]) -> dict[int, int]:
+    if not giveaway_ids:
+        return {}
+    rows = db.execute(
+        select(GiveawayWinner.giveaway_id, func.count(GiveawayWinner.id).label("cnt"))
+        .where(GiveawayWinner.giveaway_id.in_(giveaway_ids))
+        .group_by(GiveawayWinner.giveaway_id)
+    ).all()
+    return {r.giveaway_id: r.cnt for r in rows}
+
+
+_ACTION_AUDIT_MAP = {
+    "activate": "GIVEAWAY_ACTIVATED",
+    "schedule": "GIVEAWAY_SCHEDULED",
+    "pause": "GIVEAWAY_PAUSED",
+    "resume": "GIVEAWAY_RESUMED",
+    "cancel": "GIVEAWAY_CANCELLED",
+    "end": "GIVEAWAY_ENDED",
+}
+
+
+# ---------------------------------------------------------------------------
+# Endpoints
+# ---------------------------------------------------------------------------
+
+@router.get("", response_model=AdminGiveawayListResponse, summary="List giveaways (paginated)")
+def list_giveaways(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
+    status: str | None = Query(default=None, description="Filter by GiveawayStatus"),
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> AdminGiveawayListResponse:
+    q = select(Giveaway)
+    if status:
+        q = q.where(Giveaway.status == status)
+    q = q.order_by(Giveaway.created_at.desc())
+
+    total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
+    total_pages = max(1, -(-total // page_size))
+    offset = (page - 1) * page_size
+
+    gws = list(db.scalars(q.offset(offset).limit(page_size)))
+    if not gws:
+        return AdminGiveawayListResponse(items=[], total=total, page=page, page_size=page_size, total_pages=total_pages)
+
+    claimed_map = _winners_claimed_map(db, [g.id for g in gws])
+    items = [_build_list_item(g, claimed_map.get(g.id, 0)) for g in gws]
+    return AdminGiveawayListResponse(items=items, total=total, page=page, page_size=page_size, total_pages=total_pages)
+
+
+@router.get("/{giveaway_id}", response_model=AdminGiveawayDetailResponse, summary="Get giveaway detail with statistics")
+def get_giveaway(
+    giveaway_id: int,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> AdminGiveawayDetailResponse:
+    svc = GiveawayService(db)
+    gw = svc.get_giveaway(giveaway_id)
+    if gw is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Giveaway not found")
+
+    stats = svc.get_giveaway_statistics(giveaway_id)
+    return AdminGiveawayDetailResponse(
+        id=gw.id,
+        name=gw.name,
+        description=gw.description,
+        status=gw.status,
+        product_id=gw.product_id,
+        product_name=gw.product.display_name if gw.product else "",
+        ticket_count=gw.ticket_count,
+        winner_count=gw.winner_count,
+        starts_at=gw.starts_at,
+        ends_at=gw.ends_at,
+        ended_at=gw.ended_at,
+        created_by=gw.created_by,
+        created_at=gw.created_at,
+        updated_at=gw.updated_at,
+        statistics=AdminGiveawayStatisticsResponse(
+            total_tickets=stats.total_tickets,
+            winner_count=stats.winner_count,
+            claimed_winners=stats.claimed_winners,
+            remaining_prizes=stats.remaining_prizes,
+            total_attempts=stats.total_attempts,
+            unique_participants=stats.unique_participants,
+            losses=stats.losses,
+            wins=stats.wins,
+            already_claimed=stats.already_claimed,
+            win_probability_percent=stats.win_probability_percent,
+        ),
+        allowed_transitions=_allowed_transitions(gw),
+    )
+
+
+@router.post("", response_model=AdminGiveawayDetailResponse, status_code=status.HTTP_201_CREATED,
+             summary="Create giveaway campaign")
+def create_giveaway(
+    body: AdminGiveawayCreateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> AdminGiveawayDetailResponse:
+    """Create a new Giveaway. Tickets are cryptographically pre-generated. No admin draw exists."""
+    svc = GiveawayService(db)
+    try:
+        gw = svc.create_giveaway(
+            name=body.name,
+            product_id=body.product_id,
+            ticket_count=body.ticket_count,
+            winner_count=body.winner_count,
+            description=body.description,
+            starts_at=body.starts_at,
+            ends_at=body.ends_at,
+            created_by=admin.id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    log_admin_audit(
+        db,
+        action="GIVEAWAY_CREATED",
+        admin_user_id=admin.id if admin.id != 0 else None,
+        resource_type="giveaway",
+        resource_id=str(gw.id),
+        details={"name": gw.name, "product_id": gw.product_id, "ticket_count": gw.ticket_count, "winner_count": gw.winner_count},
+        ip_address=_get_client_ip(request),
+    )
+
+    stats = svc.get_giveaway_statistics(gw.id)
+    return AdminGiveawayDetailResponse(
+        id=gw.id,
+        name=gw.name,
+        description=gw.description,
+        status=gw.status,
+        product_id=gw.product_id,
+        product_name=gw.product.display_name if gw.product else "",
+        ticket_count=gw.ticket_count,
+        winner_count=gw.winner_count,
+        starts_at=gw.starts_at,
+        ends_at=gw.ends_at,
+        ended_at=gw.ended_at,
+        created_by=gw.created_by,
+        created_at=gw.created_at,
+        updated_at=gw.updated_at,
+        statistics=AdminGiveawayStatisticsResponse(
+            total_tickets=stats.total_tickets,
+            winner_count=stats.winner_count,
+            claimed_winners=stats.claimed_winners,
+            remaining_prizes=stats.remaining_prizes,
+            total_attempts=stats.total_attempts,
+            unique_participants=stats.unique_participants,
+            losses=stats.losses,
+            wins=stats.wins,
+            already_claimed=stats.already_claimed,
+            win_probability_percent=stats.win_probability_percent,
+        ),
+        allowed_transitions=_allowed_transitions(gw),
+    )
+
+
+@router.patch("/{giveaway_id}", response_model=AdminGiveawayDetailResponse, summary="Giveaway lifecycle transition")
+def patch_giveaway(
+    giveaway_id: int,
+    body: AdminGiveawayPatchRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> AdminGiveawayDetailResponse:
+    """Execute a lifecycle transition. Uses existing GiveawayService methods. No direct status mutation."""
+    svc = GiveawayService(db)
+    gw = svc.get_giveaway(giveaway_id)
+    if gw is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Giveaway not found")
+
+    action = body.action.lower()
+    audit_action = _ACTION_AUDIT_MAP.get(action)
+    if audit_action is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unknown action: {action}. Valid actions: {list(_ACTION_AUDIT_MAP.keys())}",
+        )
+
+    old_status = gw.status
+    try:
+        if action == "activate":
+            gw = svc.activate_giveaway(giveaway_id, admin_user_id=admin.id)
+        elif action == "schedule":
+            if body.starts_at is None:
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="starts_at is required for schedule action")
+            gw = svc.schedule_giveaway(giveaway_id, starts_at=body.starts_at, admin_user_id=admin.id)
+        elif action == "pause":
+            gw = svc.pause_giveaway(giveaway_id, admin_user_id=admin.id)
+        elif action == "resume":
+            gw = svc.resume_giveaway(giveaway_id, admin_user_id=admin.id)
+        elif action == "cancel":
+            gw = svc.cancel_giveaway(giveaway_id, admin_user_id=admin.id)
+        elif action == "end":
+            gw = svc.end_giveaway(giveaway_id, admin_user_id=admin.id)
+    except InvalidTransition as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "GIVEAWAY_INVALID_TRANSITION",
+                "message": str(exc),
+                "current_status": old_status,
+                "requested_action": action,
+            },
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    log_admin_audit(
+        db,
+        action=audit_action,
+        admin_user_id=admin.id if admin.id != 0 else None,
+        resource_type="giveaway",
+        resource_id=str(giveaway_id),
+        details={"old_status": old_status, "new_status": gw.status, "action": action},
+        ip_address=_get_client_ip(request),
+    )
+
+    stats = svc.get_giveaway_statistics(gw.id)
+    return AdminGiveawayDetailResponse(
+        id=gw.id,
+        name=gw.name,
+        description=gw.description,
+        status=gw.status,
+        product_id=gw.product_id,
+        product_name=gw.product.display_name if gw.product else "",
+        ticket_count=gw.ticket_count,
+        winner_count=gw.winner_count,
+        starts_at=gw.starts_at,
+        ends_at=gw.ends_at,
+        ended_at=gw.ended_at,
+        created_by=gw.created_by,
+        created_at=gw.created_at,
+        updated_at=gw.updated_at,
+        statistics=AdminGiveawayStatisticsResponse(
+            total_tickets=stats.total_tickets,
+            winner_count=stats.winner_count,
+            claimed_winners=stats.claimed_winners,
+            remaining_prizes=stats.remaining_prizes,
+            total_attempts=stats.total_attempts,
+            unique_participants=stats.unique_participants,
+            losses=stats.losses,
+            wins=stats.wins,
+            already_claimed=stats.already_claimed,
+            win_probability_percent=stats.win_probability_percent,
+        ),
+        allowed_transitions=_allowed_transitions(gw),
+    )
+
+
+@router.get("/{giveaway_id}/winners", response_model=AdminGiveawayWinnersResponse, summary="List giveaway winners")
+def list_giveaway_winners(
+    giveaway_id: int,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> AdminGiveawayWinnersResponse:
+    svc = GiveawayService(db)
+    gw = svc.get_giveaway(giveaway_id)
+    if gw is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Giveaway not found")
+
+    winner_rows = list(db.scalars(
+        select(GiveawayWinner)
+        .where(GiveawayWinner.giveaway_id == giveaway_id)
+        .order_by(GiveawayWinner.won_at.asc())
+    ))
+
+    items = []
+    for w in winner_rows:
+        user = db.get(User, w.user_id)
+        items.append(AdminGiveawayWinnerItem(
+            id=w.id,
+            user_id=w.user_id,
+            telegram_user_id=user.telegram_user_id if user else None,
+            username=user.username if user else None,
+            ticket_id=w.ticket_id,
+            fulfillment_status=w.fulfillment_status,
+            order_id=w.order_id,
+            won_at=w.won_at,
+        ))
+
+    return AdminGiveawayWinnersResponse(giveaway_id=giveaway_id, winners=items, total=len(items))

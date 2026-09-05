@@ -82,3 +82,209 @@ class CatalogChangeResponse(BaseModel):
     reviewed_by: int | None = None
     review_note: str | None = None
 
+
+# ---------------------------------------------------------------------------
+# Admin Auth & Dashboard Schemas (Phase 1)
+# ---------------------------------------------------------------------------
+
+
+class AdminLoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class AdminUserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    username: str
+    email: str | None = None
+    role: str
+    is_active: bool
+    last_login_at: datetime | None = None
+    created_at: datetime
+
+
+class AdminLogoutResponse(BaseModel):
+    status: str = "ok"
+    message: str = "Successfully logged out"
+
+
+class CSRFTokenResponse(BaseModel):
+    csrf_token: str
+
+
+# ---------------------------------------------------------------------------
+# Admin Products Schemas (Phase 2A)
+# ---------------------------------------------------------------------------
+
+
+class AdminProductListItem(BaseModel):
+    """Lightweight product record for paginated listing."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    provider_id: int
+    supplier_product_id: str
+    name: str
+    custom_name: str | None = None
+    display_name: str | None = None
+    description: str | None = None
+    category_id: int | None = None
+    supplier_cost: Decimal
+    customer_price: Decimal
+    suggested_price: Decimal | None = None
+    customer_price_override_egp: Decimal | None = None
+    currency: str
+    availability: bool
+    store_visible: bool
+    display_order: int
+    is_active: bool
+    duration: str | None = None
+    delivery_type: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class AdminProductListResponse(BaseModel):
+    """Paginated product list response."""
+    items: list[AdminProductListItem]
+    total: int
+    page: int
+    page_size: int
+    pages: int
+
+
+class AdminProductDetailResponse(AdminProductListItem):
+    """Full product detail including pricing breakdown for admin."""
+    pricing_breakdown: dict | None = None
+    last_synced_at: datetime | None = None
+    product_metadata: dict | None = None
+
+
+class AdminProductCreateRequest(BaseModel):
+    """Request body for creating a new product directly (manual/custom offerings)."""
+    name: str = Field(min_length=1, max_length=255)
+    supplier_cost: Decimal = Field(gt=0)
+    customer_price: Decimal = Field(gt=0)
+    custom_name: str | None = Field(default=None, max_length=255)
+    description: str | None = None
+    category_id: int | None = None
+    provider_id: int | None = None
+    supplier_product_id: str | None = Field(default=None, max_length=255)
+    currency: str = Field(default="EGP", max_length=3)
+    store_visible: bool = True
+    is_active: bool = True
+    duration: str | None = Field(default=None, max_length=120)
+    delivery_type: str | None = Field(default=None, max_length=120)
+
+
+class AdminProductUpdateRequest(BaseModel):
+    """Partial update request for non-price product fields.
+
+    Price overrides must go through PATCH /admin/pricing/products/{id}.
+    """
+    custom_name: str | None = Field(default=None, max_length=255)
+    reset_custom_name: bool = False
+    description: str | None = None
+    category_id: int | None = None
+    store_visible: bool | None = None
+    is_active: bool | None = None
+    display_order: int | None = None
+
+
+class AdminProductReorderItem(BaseModel):
+    id: int
+    display_order: int = Field(ge=0)
+
+
+class AdminProductBatchReorderRequest(BaseModel):
+    items: list[AdminProductReorderItem] = Field(min_length=1)
+
+
+class AdminProductSingleReorderRequest(BaseModel):
+    new_position: int = Field(ge=1)
+    provider_id: int | None = None
+
+
+# ---------------------------------------------------------------------------
+# Admin Categories Schemas (Phase 2A)
+# ---------------------------------------------------------------------------
+
+
+class AdminCategoryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    slug: str
+    name: str
+    is_active: bool
+    products_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class AdminCategoryCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    slug: str | None = Field(default=None, max_length=120)
+    is_active: bool = True
+
+
+class AdminCategoryUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    slug: str | None = Field(default=None, min_length=1, max_length=120)
+    is_active: bool | None = None
+
+
+# ---------------------------------------------------------------------------
+# Admin Pricing Schemas (Phase 2A)
+# ---------------------------------------------------------------------------
+
+
+class AdminPricingSettingsResponse(BaseModel):
+    """Current effective global pricing settings."""
+    default_markup_percent: Decimal
+    min_profit_egp: Decimal
+    estimated_gateway_fee_percent: Decimal
+    risk_reserve_egp: Decimal
+    source: str  # "database" | "env_defaults"
+    updated_at: datetime | None = None
+    updated_by: str | None = None
+
+
+class AdminPricingSettingsUpdateRequest(BaseModel):
+    """Update one or more global pricing settings (all fields optional)."""
+    markup_percent: Decimal | None = Field(default=None, ge=0, le=999)
+    min_profit_egp: Decimal | None = Field(default=None, ge=0)
+    gateway_fee_percent: Decimal | None = Field(default=None, ge=0, le=Decimal("99.99"))
+    risk_reserve_egp: Decimal | None = Field(default=None, ge=0)
+
+
+class AdminProductPriceBreakdownResponse(BaseModel):
+    """Detailed pricing breakdown for a single product (admin-only)."""
+    product_id: int
+    product_name: str
+    supplier_cost_egp: Decimal
+    suggested_price_egp: Decimal | None = None
+    override_price_egp: Decimal | None = None
+    final_customer_price_egp: Decimal
+    estimated_gateway_fee_egp: Decimal
+    gateway_fee_type: str
+    risk_reserve_egp: Decimal
+    expected_profit_egp: Decimal
+    profit_margin_pct: Decimal
+    min_profit_required_egp: Decimal
+    is_profitable: bool
+    override_active: bool
+    store_visible: bool
+    supplier_available: bool
+
+
+class AdminProductPriceOverrideRequest(BaseModel):
+    """Set or clear a price override for a product.
+
+    - Set override_price_egp > 0 to apply a manual price.
+    - Set override_price_egp to null to clear the override and revert to suggested price.
+    """
+    override_price_egp: Decimal | None = Field(default=None, gt=0)
+

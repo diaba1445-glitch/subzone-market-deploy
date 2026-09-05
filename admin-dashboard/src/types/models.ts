@@ -1,0 +1,390 @@
+// ============================================================================
+// Subzone Admin Dashboard Domain Models
+// Explicitly aligned with FastAPI Backend OpenAPI schemas (/api/v1/admin/*)
+// ============================================================================
+
+export interface AdminUser {
+  id: number;
+  username: string;
+  email: string;
+  role: string;
+  is_active: boolean;
+}
+
+export interface CSRFTokenResponse {
+  csrf_token: string;
+}
+
+// ----------------------------------------------------------------------------
+// Products & Categories
+// ----------------------------------------------------------------------------
+
+export interface Category {
+  id: number;
+  name: string;
+  slug: string;
+  is_active: boolean;
+  products_count: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface AdminProductListItem {
+  id: number;
+  name: string;
+  custom_name?: string | null;
+  supplier_product_id: string;
+  provider_id: number;
+  provider_name?: string;
+  category_id: number | null;
+  customer_price: string;
+  supplier_cost: string;
+  currency: string;
+  availability: boolean;
+  store_visible: boolean;
+  display_order: number;
+  is_active: boolean;
+  has_price_override?: boolean;
+}
+
+export interface AdminProductDetail {
+  id: number;
+  name: string;
+  custom_name?: string | null;
+  supplier_product_id: string;
+  provider_id: number;
+  category_id: number | null;
+  customer_price: string;
+  suggested_price?: string;
+  supplier_cost: string;
+  currency: string;
+  availability: boolean;
+  store_visible: boolean;
+  display_order: number;
+  is_active: boolean;
+  description: string | null;
+  duration?: string | null;
+  delivery_type?: string | null;
+  product_metadata: Record<string, unknown>;
+  pricing_breakdown?: ProductPriceBreakdown | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+// ----------------------------------------------------------------------------
+// Pricing
+// ----------------------------------------------------------------------------
+
+export interface PricingSettings {
+  default_markup_percent: string;
+  min_profit_egp: string;
+  estimated_gateway_fee_percent: string;
+  risk_reserve_egp: string;
+  source: string;
+  updated_at: string | null;
+  updated_by: number | null;
+}
+
+export interface ProductPriceBreakdown {
+  product_id: number;
+  product_name: string;
+  supplier_cost_egp: string;
+  suggested_price_egp: string;
+  override_price_egp: string | null;
+  final_customer_price_egp: string;
+  estimated_gateway_fee_egp: string;
+  gateway_fee_type: string;
+  risk_reserve_egp: string;
+  expected_profit_egp: string;
+  profit_margin_pct: string;
+  min_profit_required_egp: string;
+  is_profitable: boolean;
+  override_active: boolean;
+  store_visible: boolean;
+  supplier_available: boolean;
+}
+
+
+// ----------------------------------------------------------------------------
+// Orders
+// ----------------------------------------------------------------------------
+
+export interface AdminOrderListItem {
+  id: number;
+  internal_order_id: string;
+  status: string;
+  quantity: number;
+  customer_amount: string;
+  currency: string;
+  customer_id: number;
+  telegram_user_id: number;
+  username: string | null;
+  product_id: number;
+  product_name: string;
+  failure_reason: string | null;
+  created_at: string;
+  updated_at: string;
+  payment_status: string | null;
+  supplier_status: string | null;
+}
+
+export interface AdminOrderCustomerSummary {
+  id: number;
+  telegram_user_id: number;
+  username: string | null;
+  first_name: string | null;
+  last_name: string | null;
+}
+
+export interface AdminOrderProductSummary {
+  id: number;
+  name: string;
+  supplier_product_id: string;
+}
+
+export interface AdminOrderPaymentSummary {
+  id: number;
+  status: string;
+  amount: string;
+  currency: string;
+  wallet_method: string;
+  wallet_number_last4: string;
+  gateway_transaction_id: string | null;
+  gateway_reference: string | null;
+  provider_status: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminOrderSupplierSummary {
+  id: number;
+  status: string;
+  supplier_order_id: string | null;
+  has_delivery_result: boolean;
+  created_at: string;
+  updated_at: string;
+  fulfilled_at: string | null;
+}
+
+export interface AdminOrderDetail {
+  id: number;
+  internal_order_id: string;
+  status: string;
+  quantity: number;
+  customer_price: string;
+  customer_amount: string;
+  supplier_cost: string;
+  payment_fee: string;
+  risk_reserve: string;
+  gross_profit: string;
+  net_profit: string;
+  currency: string;
+  supplier_cost_egp: string | null;
+  gateway_fee_egp: string | null;
+  risk_reserve_egp: string | null;
+  customer_price_egp: string | null;
+  profit_egp: string | null;
+  supplier_cost_usdt: string | null;
+  exchange_rate_snapshot: string | null;
+  failure_reason: string | null;
+  awaiting_input_correction: boolean;
+  has_collected_inputs: boolean;
+  customer: AdminOrderCustomerSummary | null;
+  product: AdminOrderProductSummary | null;
+  payment: AdminOrderPaymentSummary | null;
+  supplier_order: AdminOrderSupplierSummary | null;
+  created_at: string;
+  updated_at: string;
+  payment_confirmed_at: string | null;
+  fulfilled_at: string | null;
+  allowed_transitions: string[];
+}
+
+export interface AdminOrderPatchResponse {
+  id: number;
+  internal_order_id: string;
+  old_status: string;
+  new_status: string;
+  reason: string;
+  updated_at: string;
+}
+
+// ----------------------------------------------------------------------------
+// Customers
+// ----------------------------------------------------------------------------
+
+export interface AdminCustomerListItem {
+  id: number;
+  telegram_user_id: number;
+  username: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  language_code: string | null;
+  registered_at: string;
+  last_activity_at: string;
+  order_count: number;
+  total_spent: string;
+  last_order_at: string | null;
+}
+
+export interface AdminCustomerOrderSummary {
+  id: number;
+  internal_order_id: string;
+  status: string;
+  customer_amount: string;
+  currency: string;
+  product_name: string;
+  created_at: string;
+}
+
+export interface AdminCustomerDetail {
+  id: number;
+  telegram_user_id: number;
+  username: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  language_code: string | null;
+  registered_at: string;
+  last_activity_at: string;
+  order_count: number;
+  total_spent: string;
+  last_order_at: string | null;
+  recent_orders: AdminCustomerOrderSummary[];
+  giveaway_participation_count: number;
+}
+
+// ----------------------------------------------------------------------------
+// Promotions
+// ----------------------------------------------------------------------------
+
+export interface AdminPromotionsResponse {
+  text: string;
+  is_customized: boolean;
+  max_length: number;
+  updated_at: string | null;
+}
+
+// ----------------------------------------------------------------------------
+// Giveaways
+// ----------------------------------------------------------------------------
+
+export interface AdminGiveawayListItem {
+  id: number;
+  name: string;
+  status: string;
+  product_id: number;
+  product_name: string;
+  ticket_count: number;
+  winner_count: number;
+  winners_claimed: number;
+  starts_at: string | null;
+  ends_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminGiveawayStatistics {
+  total_tickets: number;
+  winner_count: number;
+  claimed_winners: number;
+  remaining_prizes: number;
+  total_attempts: number;
+  unique_participants: number;
+  losses: number;
+  wins: number;
+  already_claimed: number;
+  win_probability_percent: number;
+}
+
+export interface AdminGiveawayDetail {
+  id: number;
+  name: string;
+  description: string | null;
+  status: string;
+  product_id: number;
+  product_name: string;
+  ticket_count: number;
+  winner_count: number;
+  starts_at: string | null;
+  ends_at: string | null;
+  ended_at: string | null;
+  created_by: number | null;
+  created_at: string;
+  updated_at: string;
+  statistics: AdminGiveawayStatistics;
+  allowed_transitions: string[];
+}
+
+export interface AdminGiveawayWinnerItem {
+  id: number;
+  user_id: number;
+  telegram_user_id: number | null;
+  username: string | null;
+  ticket_id: number;
+  fulfillment_status: string;
+  order_id: number | null;
+  won_at: string;
+}
+
+// ----------------------------------------------------------------------------
+// Analytics
+// ----------------------------------------------------------------------------
+
+export interface AdminAnalyticsOverview {
+  total_orders: number;
+  completed_orders: number;
+  pending_orders: number;
+  cancelled_orders: number;
+  failed_orders: number;
+  refunded_orders: number;
+  gross_revenue: string;
+  net_revenue: string;
+  estimated_profit: string;
+  total_supplier_cost: string;
+  total_customers: number;
+  active_customers: number;
+  new_customers_last_30d: number;
+  generated_at: string;
+}
+
+export interface AdminSalesDayItem {
+  date: string;
+  orders: number;
+  revenue: string;
+  profit: string;
+}
+
+export interface AdminSalesResponse {
+  date_from: string;
+  date_to: string;
+  days: AdminSalesDayItem[];
+  total_orders: number;
+  total_revenue: string;
+  total_profit: string;
+}
+
+export interface AdminTopProductItem {
+  product_id: number;
+  product_name: string;
+  units_sold: number;
+  revenue: string;
+  profit: string;
+  order_count: number;
+}
+
+export interface AdminProductsAnalyticsResponse {
+  top_products: AdminTopProductItem[];
+  limit: number;
+  status_filter: string;
+}
+
+export interface AdminCustomersAnalyticsResponse {
+  total_customers: number;
+  new_customers_last_30d: number;
+  new_customers_last_7d: number;
+  active_customers: number;
+  repeat_customers: number;
+  average_order_value: string;
+  date_from: string | null;
+  date_to: string | null;
+}

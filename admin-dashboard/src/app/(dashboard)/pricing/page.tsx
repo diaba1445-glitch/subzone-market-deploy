@@ -1,0 +1,664 @@
+"use client";
+
+import React, { useState, Suspense } from "react";
+import { useSearchParams } from "next/navigation";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  getPricingSettings,
+  updatePricingSettings,
+  resetPricingSettings,
+  getProductPricing,
+  setProductPriceOverride,
+} from "@/lib/api/pricing";
+import { getProducts } from "@/lib/api/products";
+import { PricingSettings, ProductPriceBreakdown } from "@/types/models";
+import { ApiError } from "@/lib/api/client";
+import { formatMoney, formatPercent, formatDate } from "@/lib/utils";
+import { Button } from "@/components/ui/Button";
+import { Input } from "@/components/ui/Input";
+import { Badge } from "@/components/ui/Badge";
+import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
+import { Dialog } from "@/components/ui/Dialog";
+import { Alert } from "@/components/ui/Alert";
+import { Skeleton } from "@/components/ui/Skeleton";
+import {
+  DollarSign,
+  Settings2,
+  RotateCcw,
+  Save,
+  CheckCircle2,
+  AlertTriangle,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Package,
+} from "lucide-react";
+
+interface PricingSettingsFormProps {
+  settings: PricingSettings;
+}
+
+function PricingSettingsForm({ settings }: PricingSettingsFormProps) {
+  const queryClient = useQueryClient();
+
+  const [markupPercent, setMarkupPercent] = useState(String(settings.default_markup_percent));
+  const [minProfitEgp, setMinProfitEgp] = useState(String(settings.min_profit_egp));
+  const [gatewayFeePercent, setGatewayFeePercent] = useState(String(settings.estimated_gateway_fee_percent));
+  const [riskReserveEgp, setRiskReserveEgp] = useState(String(settings.risk_reserve_egp));
+
+  const [settingsFormError, setSettingsFormError] = useState<string | null>(null);
+  const [settingsSuccess, setSettingsSuccess] = useState<string | null>(null);
+
+  const updateSettingsMutation = useMutation({
+    mutationFn: () =>
+      updatePricingSettings({
+        markup_percent: markupPercent ? Number(markupPercent) : undefined,
+        min_profit_egp: minProfitEgp ? Number(minProfitEgp) : undefined,
+        gateway_fee_percent: gatewayFeePercent ? Number(gatewayFeePercent) : undefined,
+        risk_reserve_egp: riskReserveEgp ? Number(riskReserveEgp) : undefined,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["pricing-settings"] });
+      setSettingsSuccess("Global pricing settings updated successfully.");
+      setSettingsFormError(null);
+      setTimeout(() => setSettingsSuccess(null), 4000);
+    },
+    onError: (err: ApiError) => {
+      const detail = err.detail as { error?: string; message?: string } | undefined;
+      setSettingsFormError(detail?.message || err.message || "Failed to update pricing settings.");
+    },
+  });
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setSettingsFormError(null);
+    updateSettingsMutation.mutate();
+  };
+
+  return (
+    <Card className="border-slate-800/80 bg-slate-900/70 shadow-xl">
+      <CardContent className="pt-6">
+        {settingsSuccess && (
+          <Alert variant="success" className="mb-4">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+              <span>{settingsSuccess}</span>
+            </div>
+          </Alert>
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {settingsFormError && <Alert variant="error">{settingsFormError}</Alert>}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <Input
+              label="Default Markup (%)"
+              type="number"
+              step="0.1"
+              min="0"
+              placeholder="e.g., 20.0"
+              value={markupPercent}
+              onChange={(e) => setMarkupPercent(e.target.value)}
+              helperText="Percentage added above supplier procurement cost"
+              required
+            />
+
+            <Input
+              label="Minimum Profit Floor (EGP)"
+              type="number"
+              step="0.01"
+              min="0"
+              placeholder="e.g., 15.00"
+              value={minProfitEgp}
+              onChange={(e) => setMinProfitEgp(e.target.value)}
+              helperText="Absolute minimum profit required per fulfilled order"
+              required
+            />
+
+            <Input
+              label="Estimated Gateway Fee (%)"
+              type="number"
+              step="0.1"
+              min="0"
+              placeholder="e.g., 3.0"
+              value={gatewayFeePercent}
+              onChange={(e) => setGatewayFeePercent(e.target.value)}
+              helperText="Estimated transaction fee deducted by payment gateways"
+              required
+            />
+
+            <Input
+              label="Risk Reserve Buffer (EGP)"
+              type="number"
+              step="0.01"
+              min="0"
+              placeholder="e.g., 5.00"
+              value={riskReserveEgp}
+              onChange={(e) => setRiskReserveEgp(e.target.value)}
+              helperText="Fixed safety buffer for refund & chargeback coverage"
+              required
+            />
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-4 border-t border-slate-800/80">
+            <div className="text-[11px] text-slate-500">
+              {settings.updated_at && (
+                <span>Last updated: {formatDate(settings.updated_at)}</span>
+              )}
+            </div>
+
+            <Button
+              type="submit"
+              loading={updateSettingsMutation.isPending}
+              className="gap-2"
+            >
+              <Save className="w-4 h-4" />
+              <span>Save Global Pricing Settings</span>
+            </Button>
+          </div>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+interface ProductOverrideFormProps {
+  breakdown: ProductPriceBreakdown;
+  productId: number;
+}
+
+function ProductOverrideForm({ breakdown, productId }: ProductOverrideFormProps) {
+  const queryClient = useQueryClient();
+
+  const [overrideInput, setOverrideInput] = useState(
+    breakdown.override_price_egp ? String(breakdown.override_price_egp) : ""
+  );
+  const [overrideError, setOverrideError] = useState<string | null>(null);
+  const [overrideSuccess, setOverrideSuccess] = useState<string | null>(null);
+
+  const setOverrideMutation = useMutation({
+    mutationFn: (newPrice: string | null) =>
+      setProductPriceOverride(productId, { override_price_egp: newPrice }),
+    onSuccess: (updated) => {
+      queryClient.invalidateQueries({ queryKey: ["product-pricing", productId] });
+      queryClient.invalidateQueries({ queryKey: ["product", productId] });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      setOverrideError(null);
+      if (updated.override_active) {
+        setOverrideSuccess(`Price override set to ${formatMoney(updated.final_customer_price_egp, "EGP")}.`);
+      } else {
+        setOverrideSuccess("Reverted to formula suggested price.");
+        setOverrideInput("");
+      }
+      setTimeout(() => setOverrideSuccess(null), 4000);
+    },
+    onError: (err: ApiError) => {
+      const detail = err.detail as { error?: string; message?: string } | undefined;
+      setOverrideError(
+        detail?.message ||
+          (err.status === 422
+            ? "Price override violates the server minimum profit requirement."
+            : err.message || "Failed to set price override.")
+      );
+    },
+  });
+
+  const handleApplyOverride = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!overrideInput.trim()) {
+      setOverrideError("Please enter a valid price override value.");
+      return;
+    }
+    const val = parseFloat(overrideInput);
+    if (isNaN(val) || val <= 0) {
+      setOverrideError("Price override must be greater than 0.");
+      return;
+    }
+    setOverrideError(null);
+    setOverrideMutation.mutate(overrideInput.trim());
+  };
+
+  const handleClearOverride = () => {
+    setOverrideError(null);
+    setOverrideMutation.mutate(null);
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Breakdown Metric Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {/* Card 1: Effective Price */}
+        <Card className="border-slate-800/80 bg-slate-900/80 p-5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-slate-400 font-medium">Effective Selling Price</span>
+            {breakdown.override_active ? (
+              <Badge variant="warning">Price Override Active</Badge>
+            ) : (
+              <Badge variant="neutral">Formula Driven</Badge>
+            )}
+          </div>
+          <div className="text-2xl font-bold text-emerald-400">
+            {formatMoney(breakdown.final_customer_price_egp, "EGP")}
+          </div>
+          <div className="text-[11px] text-slate-500">
+            Suggested Formula Price: {formatMoney(breakdown.suggested_price_egp, "EGP")}
+          </div>
+        </Card>
+
+        {/* Card 2: Expected Profit */}
+        <Card className="border-slate-800/80 bg-slate-900/80 p-5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-slate-400 font-medium">Expected Profit</span>
+            {breakdown.is_profitable ? (
+              <Badge variant="success">Profitable</Badge>
+            ) : (
+              <Badge variant="danger">Loss Risk</Badge>
+            )}
+          </div>
+          <div className="text-2xl font-bold text-slate-100">
+            {formatMoney(breakdown.expected_profit_egp, "EGP")}
+          </div>
+          <div className="text-[11px] text-slate-500">
+            Profit Margin: <span className="font-semibold text-emerald-400">{formatPercent(breakdown.profit_margin_pct)}</span>
+          </div>
+        </Card>
+
+        {/* Card 3: Supplier Cost */}
+        <Card className="border-slate-800/80 bg-slate-900/80 p-5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-slate-400 font-medium">Supplier Cost</span>
+            <span className="text-[10px] text-slate-500">Base Cost</span>
+          </div>
+          <div className="text-2xl font-bold text-slate-200">
+            {formatMoney(breakdown.supplier_cost_egp, "EGP")}
+          </div>
+          <div className="text-[11px] text-slate-500">
+            Required Minimum Profit: {formatMoney(breakdown.min_profit_required_egp, "EGP")}
+          </div>
+        </Card>
+
+        {/* Card 4: Reserves & Fees */}
+        <Card className="border-slate-800/80 bg-slate-900/80 p-5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-slate-400 font-medium">Fee & Reserve Buffer</span>
+            <ShieldCheck className="w-4 h-4 text-slate-500" />
+          </div>
+          <div className="text-sm font-medium text-slate-200 space-y-1">
+            <div className="flex justify-between text-xs">
+              <span className="text-slate-400">Gateway Fee:</span>
+              <span>{formatMoney(breakdown.estimated_gateway_fee_egp, "EGP")}</span>
+            </div>
+            <div className="flex justify-between text-xs">
+              <span className="text-slate-400">Risk Reserve:</span>
+              <span>{formatMoney(breakdown.risk_reserve_egp, "EGP")}</span>
+            </div>
+          </div>
+        </Card>
+      </div>
+
+      {/* Price Override Form Card */}
+      <Card className="border-slate-800/80 bg-slate-900/70 shadow-xl">
+        <CardHeader className="border-b border-slate-800 pb-4">
+          <CardTitle className="text-sm font-semibold text-white">
+            Set Price Override for &quot;{breakdown.product_name}&quot;
+          </CardTitle>
+          <CardDescription className="text-xs text-slate-400">
+            Price override is the single canonical mutation path for changing product selling prices. All overrides are validated server-side for minimum profitability.
+          </CardDescription>
+        </CardHeader>
+
+        <CardContent className="pt-6">
+          {overrideSuccess && (
+            <Alert variant="success" className="mb-4">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                <span>{overrideSuccess}</span>
+              </div>
+            </Alert>
+          )}
+
+          <form onSubmit={handleApplyOverride} className="space-y-4 max-w-xl">
+            {overrideError && (
+              <Alert variant="error" className="text-xs">
+                <div className="space-y-1">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-red-400" />
+                    <span>Price Rejected by Backend</span>
+                  </div>
+                  <p>{overrideError}</p>
+                </div>
+              </Alert>
+            )}
+
+            <div className="space-y-2">
+              <Input
+                label="New Customer Price Override (EGP)"
+                type="number"
+                step="0.01"
+                min="0.01"
+                placeholder="e.g., 299.00"
+                value={overrideInput}
+                onChange={(e) => setOverrideInput(e.target.value)}
+                helperText={`Current selling price: ${formatMoney(breakdown.final_customer_price_egp, "EGP")}. Must cover supplier cost (${formatMoney(breakdown.supplier_cost_egp, "EGP")}) + gateway fees + minimum profit.`}
+                required
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 pt-2">
+              <Button
+                type="submit"
+                loading={setOverrideMutation.isPending}
+                className="gap-2"
+              >
+                <Save className="w-4 h-4" />
+                <span>Save Price Override</span>
+              </Button>
+
+              {breakdown.override_active && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleClearOverride}
+                  disabled={setOverrideMutation.isPending}
+                  className="text-amber-400 border-amber-800/60 hover:bg-amber-950/30 gap-1.5"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Revert to Formula Price</span>
+                </Button>
+              )}
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function PricingPageContent() {
+  const searchParams = useSearchParams();
+
+  // Selected product ID (from URL param or manual dropdown selection)
+  const initialProductId = searchParams.get("product_id")
+    ? Number(searchParams.get("product_id"))
+    : undefined;
+  const [selectedProductId, setSelectedProductId] = useState<number | undefined>(initialProductId);
+
+  // Modal state for reset confirmation
+  const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
+
+  // Product selector search filter
+  const [productSearchTerm, setProductSearchTerm] = useState("");
+
+  const queryClient = useQueryClient();
+
+  // 1. Fetch Global Pricing Settings
+  const {
+    data: pricingSettings,
+    isLoading: isSettingsLoading,
+    isError: isSettingsError,
+    refetch: refetchSettings,
+  } = useQuery({
+    queryKey: ["pricing-settings"],
+    queryFn: getPricingSettings,
+  });
+
+  // 2. Fetch Products list for selector
+  const { data: productsData } = useQuery({
+    queryKey: ["products", "selector"],
+    queryFn: () => getProducts({ page_size: 100 }),
+  });
+
+  // 3. Fetch Product Price Breakdown for selected product
+  const {
+    data: priceBreakdown,
+    isLoading: isBreakdownLoading,
+    isError: isBreakdownError,
+    error: breakdownError,
+    refetch: refetchBreakdown,
+  } = useQuery({
+    queryKey: ["product-pricing", selectedProductId],
+    queryFn: () => getProductPricing(selectedProductId!),
+    enabled: !!selectedProductId && !isNaN(selectedProductId),
+  });
+
+  // Reset Settings Mutation
+  const resetSettingsMutation = useMutation({
+    mutationFn: resetPricingSettings,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["pricing-settings"] });
+      setIsResetConfirmOpen(false);
+    },
+    onError: (err: ApiError) => {
+      alert(err.message || "Failed to reset pricing settings.");
+    },
+  });
+
+  const productsList = productsData?.items || [];
+  const filteredProducts = productsList.filter((p) => {
+    const term = productSearchTerm.toLowerCase();
+    return p.name.toLowerCase().includes(term) || (p.custom_name && p.custom_name.toLowerCase().includes(term));
+  });
+
+  return (
+    <div className="space-y-8">
+      {/* Header Banner */}
+      <div className="p-6 rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900 to-emerald-950/30 border border-slate-800 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+              Commercial Engine
+            </span>
+            <Badge variant="neutral">Authoritative Pricing</Badge>
+          </div>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
+            Pricing & Margin Engine
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-400">
+            Configure global markup formulas and manage per-product price overrides with server-enforced profitability validation.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setIsResetConfirmOpen(true)}
+            className="text-amber-400 border-amber-800/60 hover:bg-amber-950/30 gap-1.5"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Reset Settings to Defaults</span>
+          </Button>
+        </div>
+      </div>
+
+      {/* SECTION 1: GLOBAL PRICING SETTINGS */}
+      <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+              <Settings2 className="w-4 h-4 text-emerald-400" />
+              <span>Global Pricing Rules</span>
+            </h2>
+            <p className="text-xs text-slate-400">
+              Default markup percentage, minimum profit floor, payment gateway buffer, and risk reserves
+            </p>
+          </div>
+
+          {pricingSettings && (
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-slate-500">Configuration Source:</span>
+              <Badge variant={pricingSettings.source === "database" ? "success" : "neutral"}>
+                {pricingSettings.source === "database" ? "Database Configured" : "Environment Defaults"}
+              </Badge>
+            </div>
+          )}
+        </div>
+
+        {isSettingsLoading ? (
+          <Card className="p-6 space-y-4 bg-slate-900 border-slate-800">
+            <Skeleton className="h-12 w-full rounded-xl" />
+            <Skeleton className="h-12 w-full rounded-xl" />
+          </Card>
+        ) : isSettingsError ? (
+          <Card className="border-red-900/40 bg-red-950/20 p-6">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <AlertTriangle className="w-6 h-6 text-red-400" />
+                <span className="text-sm text-red-200">Failed to load global pricing settings.</span>
+              </div>
+              <Button variant="outline" size="sm" onClick={() => refetchSettings()}>
+                <RefreshCw className="w-3.5 h-3.5 mr-1" /> Retry
+              </Button>
+            </div>
+          </Card>
+        ) : pricingSettings ? (
+          <PricingSettingsForm
+            key={pricingSettings.source + (pricingSettings.updated_at || "")}
+            settings={pricingSettings}
+          />
+        ) : null}
+      </div>
+
+      {/* SECTION 2: PRODUCT PRICING BREAKDOWN & PRICE OVERRIDE */}
+      <div className="space-y-4 pt-4 border-t border-slate-800">
+        <div>
+          <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+            <DollarSign className="w-4 h-4 text-emerald-400" />
+            <span>Product Pricing & Canonical Price Override</span>
+          </h2>
+          <p className="text-xs text-slate-400">
+            Inspect authoritative breakdown and enforce custom selling prices through the verified Pricing API
+          </p>
+        </div>
+
+        {/* Product Selector Bar */}
+        <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center">
+          <div className="w-full sm:w-80">
+            <label className="block text-xs font-medium text-slate-400 mb-1">
+              Select Product to Inspect & Override
+            </label>
+            <select
+              value={selectedProductId ?? ""}
+              onChange={(e) => {
+                setSelectedProductId(e.target.value ? Number(e.target.value) : undefined);
+              }}
+              className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
+            >
+              <option value="">-- Choose a product ({filteredProducts.length} shown) --</option>
+              {filteredProducts.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.custom_name || p.name} ({formatMoney(p.customer_price, p.currency)})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="w-full sm:w-64 pt-5 sm:pt-0">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500" />
+              <input
+                type="text"
+                placeholder="Filter dropdown list..."
+                value={productSearchTerm}
+                onChange={(e) => setProductSearchTerm(e.target.value)}
+                className="w-full pl-8 pr-3 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-slate-300 placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Product Price Breakdown Card */}
+        {!selectedProductId ? (
+          <Card className="border-slate-800/80 bg-slate-900/40 p-8 text-center">
+            <Package className="w-10 h-10 text-slate-600 mx-auto mb-2" />
+            <h3 className="text-sm font-medium text-slate-300">No Product Selected</h3>
+            <p className="text-xs text-slate-500 mt-1">
+              Select a product from the dropdown above to view its live financial breakdown and manage price overrides.
+            </p>
+          </Card>
+        ) : isBreakdownLoading ? (
+          <Card className="p-6 space-y-4 bg-slate-900 border-slate-800">
+            <Skeleton className="h-8 w-64 rounded-xl" />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <Skeleton className="h-24 rounded-xl" />
+              <Skeleton className="h-24 rounded-xl" />
+              <Skeleton className="h-24 rounded-xl" />
+            </div>
+          </Card>
+        ) : isBreakdownError || !priceBreakdown ? (
+          <Card className="border-red-900/40 bg-red-950/20 p-6">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <AlertTriangle className="w-6 h-6 text-red-400" />
+                <span className="text-sm text-red-200">
+                  {(breakdownError as ApiError)?.message || "Failed to load pricing breakdown for this product."}
+                </span>
+              </div>
+              <Button variant="outline" size="sm" onClick={() => refetchBreakdown()}>
+                <RefreshCw className="w-3.5 h-3.5 mr-1" /> Retry
+              </Button>
+            </div>
+          </Card>
+        ) : (
+          <ProductOverrideForm
+            key={`${selectedProductId}-${priceBreakdown.override_price_egp}`}
+            breakdown={priceBreakdown}
+            productId={selectedProductId}
+          />
+        )}
+      </div>
+
+      {/* Reset Pricing Settings Confirmation Dialog */}
+      <Dialog
+        isOpen={isResetConfirmOpen}
+        onClose={() => setIsResetConfirmOpen(false)}
+        title="Reset Pricing Settings"
+        description="Revert global pricing rules to environment configuration defaults."
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsResetConfirmOpen(false)}
+              disabled={resetSettingsMutation.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              onClick={() => resetSettingsMutation.mutate()}
+              loading={resetSettingsMutation.isPending}
+            >
+              Reset to Defaults
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="p-4 rounded-xl bg-amber-950/30 border border-amber-800/60 text-xs text-amber-200 space-y-2">
+            <div className="flex items-center gap-2 font-semibold">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>Confirmation Notice</span>
+            </div>
+            <p>
+              This will remove custom database pricing configurations and restore the default values specified in application settings (.env).
+              Existing per-product manual price overrides will remain unaffected.
+            </p>
+          </div>
+          <p className="text-xs text-slate-400">
+            Are you sure you want to revert global pricing settings?
+          </p>
+        </div>
+      </Dialog>
+    </div>
+  );
+}
+
+export default function PricingPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-slate-400 text-xs">Loading Pricing Engine...</div>}>
+      <PricingPageContent />
+    </Suspense>
+  );
+}

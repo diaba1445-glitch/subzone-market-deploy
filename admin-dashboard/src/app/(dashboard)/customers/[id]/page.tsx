@@ -1,0 +1,398 @@
+"use client";
+
+import React from "react";
+import { useParams } from "next/navigation";
+import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
+import { getCustomer } from "@/lib/api/customers";
+import { AdminCustomerDetail, AdminCustomerOrderSummary } from "@/types/models";
+import { formatMoney, formatDate } from "@/lib/utils";
+import { getOrderStatusBadgeVariant } from "@/components/orders/OrderTransitionDialog";
+import { Button } from "@/components/ui/Button";
+import { Badge } from "@/components/ui/Badge";
+import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
+import { Alert } from "@/components/ui/Alert";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { Skeleton } from "@/components/ui/Skeleton";
+import {
+  ArrowLeft,
+  RefreshCw,
+  User,
+  ShoppingBag,
+  DollarSign,
+  Gift,
+  Calendar,
+  Clock,
+  ChevronRight,
+  AlertTriangle,
+} from "lucide-react";
+
+export default function CustomerDetailPage() {
+  const params = useParams();
+  const customerId = Number(params?.id);
+
+  const {
+    data: customer,
+    isLoading,
+    isFetching,
+    isError,
+    error,
+    refetch,
+  } = useQuery<AdminCustomerDetail>({
+    queryKey: ["customer", customerId],
+    queryFn: () => getCustomer(customerId),
+    enabled: !isNaN(customerId) && customerId > 0,
+  });
+
+  if (isLoading) {
+    return (
+      <div className="space-y-6">
+        <Skeleton className="h-8 w-44 rounded-xl" />
+        <Card className="p-6 space-y-4 bg-slate-900 border-slate-800">
+          <Skeleton className="h-10 w-64 rounded-xl" />
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <Skeleton className="h-24 rounded-xl" />
+            <Skeleton className="h-24 rounded-xl" />
+            <Skeleton className="h-24 rounded-xl" />
+            <Skeleton className="h-24 rounded-xl" />
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
+  if (isError || !customer) {
+    return (
+      <div className="space-y-6">
+        <Link
+          href="/customers"
+          className="inline-flex items-center text-xs font-medium text-slate-400 hover:text-white transition-colors gap-1.5"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Back to Customers</span>
+        </Link>
+        <Card className="border-rose-900/40 bg-rose-950/20 p-6">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <AlertTriangle className="w-6 h-6 text-rose-400 shrink-0" />
+              <div>
+                <h3 className="text-sm font-semibold text-rose-200">Customer Not Found</h3>
+                <p className="text-xs text-rose-300/80">
+                  {(error as Error)?.message || "The requested customer profile does not exist."}
+                </p>
+              </div>
+            </div>
+            <Button variant="outline" size="sm" onClick={() => refetch()}>
+              <RefreshCw className="w-3.5 h-3.5 mr-1" /> Retry
+            </Button>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
+  const fullName = [customer.first_name, customer.last_name].filter(Boolean).join(" ");
+  const displayName = customer.username
+    ? `@${customer.username}`
+    : fullName
+    ? fullName
+    : `Customer #${customer.id}`;
+
+  const recentOrders = customer.recent_orders ?? [];
+
+  return (
+    <div className="space-y-6">
+      {/* Top Breadcrumbs & Actions */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <Link
+          href="/customers"
+          className="inline-flex items-center text-xs font-medium text-slate-400 hover:text-white transition-colors gap-1.5"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Back to Customers List</span>
+        </Link>
+
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => refetch()}
+          disabled={isFetching}
+          className="h-8 px-2.5 text-slate-300 hover:text-white text-xs self-start sm:self-auto"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${isFetching ? "animate-spin text-emerald-400" : ""}`} />
+          <span>Refresh</span>
+        </Button>
+      </div>
+
+      {/* Profile Header Card */}
+      <Card className="p-6 bg-slate-900/90 border-slate-800">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-start gap-4">
+            <div className="p-3.5 rounded-2xl bg-slate-800 border border-slate-700 text-emerald-400 shrink-0">
+              <User className="w-6 h-6" />
+            </div>
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="text-xl font-bold text-white tracking-tight">{displayName}</h1>
+                <Badge variant="neutral" className="font-mono text-xs">
+                  TG: {customer.telegram_user_id}
+                </Badge>
+                {customer.language_code && (
+                  <Badge variant="neutral" className="text-[10px] font-mono uppercase">
+                    {customer.language_code}
+                  </Badge>
+                )}
+              </div>
+              {customer.username && fullName && (
+                <p className="text-xs text-slate-300 font-medium">{fullName}</p>
+              )}
+              <div className="flex flex-wrap items-center gap-4 text-xs text-slate-400 pt-1">
+                <span className="inline-flex items-center gap-1">
+                  <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                  Registered: {formatDate(customer.registered_at)}
+                </span>
+                <span>•</span>
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5 text-slate-500" />
+                  Last Active: {formatDate(customer.last_activity_at)}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="text-right self-start md:self-auto">
+            <span className="text-[11px] text-slate-500 font-mono">System User ID #{customer.id}</span>
+          </div>
+        </div>
+
+        {/* Read-Only Governance Banner */}
+        <div className="mt-5">
+          <Alert variant="info" title="Read-Only Telegram Profile">
+            Customer authentication, wallet accounts, and identity credentials are governed exclusively via Telegram.
+            No admin moderation actions (ban, block, suspend, balance adjustments, or profile edits) are supported by the domain.
+          </Alert>
+        </div>
+      </Card>
+
+      {/* Server-Computed Metric Cards (NO Local Frontend Calculations) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {/* Total Spent */}
+        <Card className="p-4 bg-slate-900/80 border-slate-800">
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-slate-400 font-medium">Total Lifetime Spent</span>
+            <div className="p-2 rounded-lg bg-emerald-950/50 text-emerald-400 border border-emerald-800/40">
+              <DollarSign className="w-4 h-4" />
+            </div>
+          </div>
+          <div className="mt-2">
+            <span className="text-xl font-bold text-white tracking-tight">
+              {formatMoney(customer.total_spent, "EGP")}
+            </span>
+            <p className="text-[11px] text-slate-500 mt-1">Fulfilled and completed purchases</p>
+          </div>
+        </Card>
+
+        {/* Completed Orders Count */}
+        <Card className="p-4 bg-slate-900/80 border-slate-800">
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-slate-400 font-medium">Completed Orders</span>
+            <div className="p-2 rounded-lg bg-cyan-950/50 text-cyan-400 border border-cyan-800/40">
+              <ShoppingBag className="w-4 h-4" />
+            </div>
+          </div>
+          <div className="mt-2">
+            <span className="text-xl font-bold text-white tracking-tight">
+              {customer.order_count}
+            </span>
+            <p className="text-[11px] text-slate-500 mt-1">Paid and delivered transactions</p>
+          </div>
+        </Card>
+
+        {/* Last Order Date */}
+        <Card className="p-4 bg-slate-900/80 border-slate-800">
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-slate-400 font-medium">Last Purchase</span>
+            <div className="p-2 rounded-lg bg-indigo-950/50 text-indigo-400 border border-indigo-800/40">
+              <Clock className="w-4 h-4" />
+            </div>
+          </div>
+          <div className="mt-2">
+            <span className="text-sm font-semibold text-slate-200 block truncate" title={customer.last_order_at ? formatDate(customer.last_order_at) : "No orders"}>
+              {customer.last_order_at ? formatDate(customer.last_order_at) : "No purchases yet"}
+            </span>
+            <p className="text-[11px] text-slate-500 mt-1">Most recent completed order</p>
+          </div>
+        </Card>
+
+        {/* Giveaway Participations */}
+        <Card className="p-4 bg-slate-900/80 border-slate-800">
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-slate-400 font-medium">Giveaways Entered</span>
+            <div className="p-2 rounded-lg bg-amber-950/50 text-amber-400 border border-amber-800/40">
+              <Gift className="w-4 h-4" />
+            </div>
+          </div>
+          <div className="mt-2">
+            <span className="text-xl font-bold text-white tracking-tight">
+              {customer.giveaway_participation_count}
+            </span>
+            <p className="text-[11px] text-slate-500 mt-1">Promotional campaigns participated in</p>
+          </div>
+        </Card>
+      </div>
+
+      {/* Customer Identity Card */}
+      <Card className="border-slate-800 bg-slate-900/80">
+        <CardHeader>
+          <CardTitle className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+            <User className="w-4 h-4 text-emerald-400" />
+            <span>Customer Account Identity</span>
+          </CardTitle>
+          <CardDescription className="text-xs text-slate-400">
+            Immutable user attributes stored in the Subzone database.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
+              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Database ID</span>
+              <span className="font-mono text-slate-200 font-semibold">#{customer.id}</span>
+            </div>
+
+            <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
+              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Telegram User ID</span>
+              <span className="font-mono text-slate-200 font-semibold">{customer.telegram_user_id}</span>
+            </div>
+
+            <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
+              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Telegram Username</span>
+              <span className="text-slate-200 font-semibold">
+                {customer.username ? `@${customer.username}` : "None"}
+              </span>
+            </div>
+
+            <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
+              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Language Code</span>
+              <span className="font-mono text-slate-200 uppercase">
+                {customer.language_code || "Not set"}
+              </span>
+            </div>
+
+            <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
+              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">First Name</span>
+              <span className="text-slate-300">{customer.first_name || "—"}</span>
+            </div>
+
+            <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
+              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Last Name</span>
+              <span className="text-slate-300">{customer.last_name || "—"}</span>
+            </div>
+
+            <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
+              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Registered Timestamp</span>
+              <span className="text-slate-300 whitespace-nowrap">{formatDate(customer.registered_at)}</span>
+            </div>
+
+            <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
+              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Last Activity Timestamp</span>
+              <span className="text-slate-300 whitespace-nowrap">{formatDate(customer.last_activity_at)}</span>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Recent Completed Orders Table */}
+      <Card className="border-slate-800 bg-slate-900/80 overflow-hidden">
+        <CardHeader className="border-b border-slate-800 bg-slate-950/30">
+          <div className="flex items-center justify-between">
+            <div>
+              <CardTitle className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                <ShoppingBag className="w-4 h-4 text-emerald-400" />
+                <span>Recent Completed Orders</span>
+              </CardTitle>
+              <CardDescription className="text-xs text-slate-400">
+                The most recent 10 completed or fulfilled purchases by this customer.
+              </CardDescription>
+            </div>
+            <Badge variant="neutral" className="text-xs">
+              {recentOrders.length} Order(s)
+            </Badge>
+          </div>
+        </CardHeader>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                <th className="px-5 py-3">Order Reference</th>
+                <th className="px-5 py-3">Date (UTC)</th>
+                <th className="px-5 py-3">Product</th>
+                <th className="px-5 py-3">Amount</th>
+                <th className="px-5 py-3">Status</th>
+                <th className="px-5 py-3 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/60 text-xs">
+              {recentOrders.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center">
+                    <EmptyState
+                      icon={<ShoppingBag className="w-8 h-8 text-slate-500" />}
+                      title="No completed orders recorded"
+                      description="This customer has not yet completed any fulfilled purchases."
+                    />
+                  </td>
+                </tr>
+              ) : (
+                recentOrders.map((order: AdminCustomerOrderSummary) => {
+                  const statusVariant = getOrderStatusBadgeVariant(order.status);
+                  return (
+                    <tr
+                      key={order.id}
+                      className="hover:bg-slate-800/40 transition-colors"
+                    >
+                      <td className="px-5 py-3.5">
+                        <Link
+                          href={`/orders/${order.id}`}
+                          className="font-mono text-xs font-semibold text-emerald-400 hover:text-emerald-300 hover:underline"
+                        >
+                          {order.internal_order_id}
+                        </Link>
+                      </td>
+                      <td className="px-5 py-3.5 text-slate-400 whitespace-nowrap">
+                        {formatDate(order.created_at)}
+                      </td>
+                      <td className="px-5 py-3.5 text-slate-200 font-medium">
+                        {order.product_name || "—"}
+                      </td>
+                      <td className="px-5 py-3.5 font-semibold text-slate-100 whitespace-nowrap">
+                        {formatMoney(order.customer_amount, order.currency)}
+                      </td>
+                      <td className="px-5 py-3.5 whitespace-nowrap">
+                        <Badge variant={statusVariant} className="font-mono text-[10px]">
+                          {order.status}
+                        </Badge>
+                      </td>
+                      <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                        <Link href={`/orders/${order.id}`}>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 px-2 text-slate-300 hover:text-white text-xs"
+                          >
+                            <span>View Order</span>
+                            <ChevronRight className="w-3.5 h-3.5 ml-1 text-slate-500" />
+                          </Button>
+                        </Link>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+    </div>
+  );
+}

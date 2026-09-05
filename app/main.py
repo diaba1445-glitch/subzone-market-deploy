@@ -5,14 +5,25 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from .admin.analytics import router as admin_analytics_router
+from .admin.categories import router as admin_categories_router
+from .admin.customers import router as admin_customers_router
+from .admin.giveaways import router as admin_giveaways_router
+from .admin.orders import router as admin_orders_router
+from .admin.pricing import router as admin_pricing_router
+from .admin.products import router as admin_products_router
+from .admin.promotions import router as admin_promotions_router
+from .admin_auth_api import admin_v1_router
 from .api import router
 from .config import get_settings
-from .db import create_all_tables
+from .db import SessionLocal, create_all_tables
 from .jobs import run_periodic_jobs
 from .logging_config import configure_logging
 from .security import RateLimiter
+from .services.admin_auth import bootstrap_admin_user
 from .telegram import TelegramPollingWorker, configure_bot_commands
 
 
@@ -22,6 +33,17 @@ async def lifespan(app: FastAPI):
     configure_logging(settings.log_level)
     if settings.auto_create_tables:
         create_all_tables()
+
+    # Idempotently bootstrap initial admin user if configured
+    if settings.admin_bootstrap_username and settings.admin_bootstrap_password:
+        db = SessionLocal()
+        try:
+            bootstrap_admin_user(db, settings)
+        except Exception:
+            logging.getLogger(__name__).warning("Failed to bootstrap admin user during startup", exc_info=True)
+        finally:
+            db.close()
+
     stop_event = asyncio.Event()
     tasks: list[asyncio.Task] = []
     telegram_worker: TelegramPollingWorker | None = None
@@ -50,14 +72,69 @@ async def lifespan(app: FastAPI):
             await asyncio.gather(*tasks, return_exceptions=True)
 
 
-app = FastAPI(title="Subzone Store Bot", version=get_settings().app_version, lifespan=lifespan)
+settings = get_settings()
+app = FastAPI(title="Subzone Store Bot", version=settings.app_version, lifespan=lifespan)
+
+# Configure CORS for the Web Admin Dashboard origin
+cors_origins = settings.get_cors_allowed_origins()
+if cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["*"],
+    )
+
 app.include_router(router)
-rate_limiter = RateLimiter(get_settings().rate_limit_requests, get_settings().rate_limit_window_seconds)
+app.include_router(admin_v1_router)
+app.include_router(admin_products_router)
+app.include_router(admin_categories_router)
+app.include_router(admin_pricing_router)
+app.include_router(admin_orders_router)
+app.include_router(admin_customers_router)
+app.include_router(admin_promotions_router)
+app.include_router(admin_giveaways_router)
+app.include_router(admin_analytics_router)
+
+# Tiered rate limiters: login brute-force, admin API, public
+public_rate_limiter = RateLimiter(settings.rate_limit_requests, settings.rate_limit_window_seconds)
+admin_api_rate_limiter = RateLimiter(settings.admin_api_rate_limit_requests, settings.admin_api_rate_limit_window_seconds)
+login_rate_limiter = RateLimiter(settings.admin_login_rate_limit_requests, settings.admin_login_rate_limit_window_seconds)
 
 
 @app.middleware("http")
 async def request_rate_limit(request: Request, call_next):
-    client_host = request.client.host if request.client else "unknown"
-    if not rate_limiter.allow(client_host):
-        return JSONResponse(status_code=429, content={"detail": "Too many requests"})
+    # Exempt CORS preflight OPTIONS requests from rate limiting
+    if request.method == "OPTIONS":
+        return await call_next(request)
+
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        client_host = forwarded.split(",")[0].strip()
+    elif request.client:
+        client_host = request.client.host
+    else:
+        client_host = "unknown"
+
+    path = request.url.path
+
+    # Strict brute-force protection for login
+    if path == "/api/v1/admin/auth/login":
+        if not login_rate_limiter.allow(f"login:{client_host}"):
+            return JSONResponse(status_code=429, content={"detail": "Too many login attempts. Please wait."})
+    # Generous quota for authenticated Admin API operations
+    elif path.startswith("/api/v1/admin/") or path.startswith("/api/admin/"):
+        if not admin_api_rate_limiter.allow(f"admin:{client_host}"):
+            return JSONResponse(status_code=429, content={"detail": "Admin rate limit exceeded"})
+    # Payment webhooks have signature verification; avoid accidental webhook rate limiting
+    elif path in {"/webhooks/payment", "/api/webhooks/payment"}:
+        pass
+    # Public unauthenticated traffic
+    else:
+        if not public_rate_limiter.allow(client_host):
+            return JSONResponse(status_code=429, content={"detail": "Too many requests"})
+
     return await call_next(request)
+
+

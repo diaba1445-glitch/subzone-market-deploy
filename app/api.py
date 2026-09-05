@@ -13,6 +13,7 @@ from .db import get_db
 from .models import AuditLog, Category, Order, Payment, PricingRule, Product, Provider, RefundTransaction, SupplierOrder
 from .providers.insightx import InsightXProvider
 from .providers.payment_gateway import Sha7nawyPaymentProvider
+from .providers.registry import get_supplier_provider
 from .schemas import (
     CatalogChangeActionRequest,
     CatalogChangeResponse,

@@ -41,6 +41,11 @@ class RateLimiter:
             events.append(now)
             return True
 
+    def reset(self) -> None:
+        with self._lock:
+            self._events.clear()
+
+
 
 def admin_api_guard(
     x_admin_key: str | None = Header(default=None),

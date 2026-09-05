@@ -1,0 +1,712 @@
+"use client";
+
+import React, { useState, useEffect } from "react";
+import Link from "next/link";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { getProducts, createProduct, archiveProduct, CreateProductPayload } from "@/lib/api/products";
+import { getCategories } from "@/lib/api/categories";
+import { AdminProductListItem } from "@/types/models";
+import { ApiError } from "@/lib/api/client";
+import { formatMoney } from "@/lib/utils";
+import { Button } from "@/components/ui/Button";
+import { Input } from "@/components/ui/Input";
+import { Badge } from "@/components/ui/Badge";
+import { Card } from "@/components/ui/Card";
+import { Dialog } from "@/components/ui/Dialog";
+import { Alert } from "@/components/ui/Alert";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { Skeleton } from "@/components/ui/Skeleton";
+import {
+  Package,
+  Plus,
+  Search,
+  RefreshCw,
+  Archive,
+  DollarSign,
+  AlertTriangle,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Edit3,
+} from "lucide-react";
+
+export default function ProductsPage() {
+  const queryClient = useQueryClient();
+
+  // Filters and pagination state
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [categoryId, setCategoryId] = useState<number | undefined>(undefined);
+  const [isActiveFilter, setIsActiveFilter] = useState<boolean | undefined>(undefined);
+  const [storeVisibleFilter, setStoreVisibleFilter] = useState<boolean | undefined>(undefined);
+
+  // Debounce search input
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+      setPage(1);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  // Modals state
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [archivingProduct, setArchivingProduct] = useState<AdminProductListItem | null>(null);
+
+  // Create product form state
+  const [createName, setCreateName] = useState("");
+  const [createCustomName, setCreateCustomName] = useState("");
+  const [createSupplierCost, setCreateSupplierCost] = useState("");
+  const [createCustomerPrice, setCreateCustomerPrice] = useState("");
+  const [createCategoryId, setCreateCategoryId] = useState<number | undefined>(undefined);
+  const [createDescription, setCreateDescription] = useState("");
+  const [createStoreVisible, setCreateStoreVisible] = useState(true);
+  const [createIsActive, setCreateIsActive] = useState(true);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  // 1. Fetch Categories for filter and form
+  const { data: categories = [] } = useQuery({
+    queryKey: ["categories"],
+    queryFn: getCategories,
+  });
+
+  // 2. Fetch Products with server-side pagination and filters
+  const {
+    data: productsData,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: [
+      "products",
+      page,
+      pageSize,
+      debouncedSearch,
+      categoryId,
+      isActiveFilter,
+      storeVisibleFilter,
+    ],
+    queryFn: () =>
+      getProducts({
+        page,
+        page_size: pageSize,
+        search: debouncedSearch || undefined,
+        category_id: categoryId,
+        is_active: isActiveFilter,
+        store_visible: storeVisibleFilter,
+      }),
+  });
+
+  // 3. Create Product Mutation
+  const createMutation = useMutation({
+    mutationFn: (payload: CreateProductPayload) => createProduct(payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      setIsCreateOpen(false);
+      resetCreateForm();
+      setSuccessMessage("Product created successfully.");
+      setTimeout(() => setSuccessMessage(null), 4000);
+    },
+    onError: (err: ApiError) => {
+      const detail = err.detail as { error?: string; message?: string } | undefined;
+      setFormError(detail?.message || err.message || "Failed to create product.");
+    },
+  });
+
+  // 4. Archive Product Mutation
+  const archiveMutation = useMutation({
+    mutationFn: (id: number) => archiveProduct(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      setArchivingProduct(null);
+      setSuccessMessage("Product archived successfully.");
+      setTimeout(() => setSuccessMessage(null), 4000);
+    },
+    onError: (err: ApiError) => {
+      alert((err as ApiError)?.message || "Failed to archive product.");
+    },
+  });
+
+  const resetCreateForm = () => {
+    setCreateName("");
+    setCreateCustomName("");
+    setCreateSupplierCost("");
+    setCreateCustomerPrice("");
+    setCreateCategoryId(undefined);
+    setCreateDescription("");
+    setCreateStoreVisible(true);
+    setCreateIsActive(true);
+    setFormError(null);
+  };
+
+  const handleOpenCreate = () => {
+    resetCreateForm();
+    setIsCreateOpen(true);
+  };
+
+  const handleCreateSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!createName.trim()) {
+      setFormError("Product name is required.");
+      return;
+    }
+    const cost = parseFloat(createSupplierCost);
+    const price = parseFloat(createCustomerPrice);
+    if (isNaN(cost) || cost <= 0) {
+      setFormError("Valid supplier cost greater than 0 is required.");
+      return;
+    }
+    if (isNaN(price) || price <= 0) {
+      setFormError("Valid customer price greater than 0 is required.");
+      return;
+    }
+
+    setFormError(null);
+    createMutation.mutate({
+      name: createName.trim(),
+      custom_name: createCustomName.trim() ? createCustomName.trim() : undefined,
+      supplier_cost: createSupplierCost.trim(),
+      customer_price: createCustomerPrice.trim(),
+      category_id: createCategoryId ? Number(createCategoryId) : undefined,
+      description: createDescription.trim() ? createDescription.trim() : undefined,
+      store_visible: createStoreVisible,
+      is_active: createIsActive,
+      currency: "EGP",
+    });
+  };
+
+  const products = productsData?.items || [];
+  const totalProducts = productsData?.total || 0;
+  const totalPages = productsData?.pages || productsData?.total_pages || 1;
+
+  return (
+    <div className="space-y-6">
+      {/* Header Banner */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-6 rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900 to-emerald-950/30 border border-slate-800 shadow-xl">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+              Catalog Management
+            </span>
+            <Badge variant="neutral">Server-Side Filtered</Badge>
+          </div>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
+            Product Catalog
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-400">
+            Manage product offerings, catalog visibility, and pricing navigation. All price mutations are decoupled from product metadata.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <Button onClick={handleOpenCreate} className="gap-2 shrink-0">
+            <Plus className="w-4 h-4" />
+            <span>Create Product</span>
+          </Button>
+        </div>
+      </div>
+
+      {/* Success Notification */}
+      {successMessage && (
+        <Alert variant="success" className="animate-in fade-in duration-200">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+            <span>{successMessage}</span>
+          </div>
+        </Alert>
+      )}
+
+      {/* Filter and Search Bar */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        {/* Search */}
+        <div className="relative">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+          <input
+            type="text"
+            placeholder="Search product, supplier ID..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full pl-9 pr-4 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-colors"
+          />
+        </div>
+
+        {/* Category Filter */}
+        <div>
+          <select
+            value={categoryId ?? ""}
+            onChange={(e) => {
+              setCategoryId(e.target.value ? Number(e.target.value) : undefined);
+              setPage(1);
+            }}
+            className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
+          >
+            <option value="">All Categories</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Active Status Filter */}
+        <div>
+          <select
+            value={isActiveFilter === undefined ? "" : isActiveFilter ? "true" : "false"}
+            onChange={(e) => {
+              setIsActiveFilter(
+                e.target.value === "" ? undefined : e.target.value === "true"
+              );
+              setPage(1);
+            }}
+            className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
+          >
+            <option value="">All Active States</option>
+            <option value="true">Active Only</option>
+            <option value="false">Archived / Inactive Only</option>
+          </select>
+        </div>
+
+        {/* Store Visibility Filter */}
+        <div>
+          <select
+            value={storeVisibleFilter === undefined ? "" : storeVisibleFilter ? "true" : "false"}
+            onChange={(e) => {
+              setStoreVisibleFilter(
+                e.target.value === "" ? undefined : e.target.value === "true"
+              );
+              setPage(1);
+            }}
+            className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
+          >
+            <option value="">All Visibility States</option>
+            <option value="true">Visible in Store Only</option>
+            <option value="false">Hidden from Store Only</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Main Table Area */}
+      {isLoading ? (
+        <Card className="border-slate-800/80 bg-slate-900/60 p-6 space-y-4">
+          <Skeleton className="h-8 w-full rounded-xl" />
+          <Skeleton className="h-12 w-full rounded-xl" />
+          <Skeleton className="h-12 w-full rounded-xl" />
+          <Skeleton className="h-12 w-full rounded-xl" />
+          <Skeleton className="h-12 w-full rounded-xl" />
+        </Card>
+      ) : isError ? (
+        <Card className="border-red-900/40 bg-red-950/20 p-6">
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <AlertTriangle className="w-6 h-6 text-red-400 shrink-0" />
+              <div>
+                <h3 className="text-sm font-semibold text-red-200">Failed to load products</h3>
+                <p className="text-xs text-red-300/80">{(error as ApiError)?.message || "A network or server error occurred."}</p>
+              </div>
+            </div>
+            <Button variant="outline" size="sm" onClick={() => refetch()} className="gap-2">
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry</span>
+            </Button>
+          </div>
+        </Card>
+      ) : products.length === 0 ? (
+        <EmptyState
+          icon={<Package className="w-10 h-10 text-emerald-400" />}
+          title={debouncedSearch || categoryId ? "No matching products found" : "No products in catalog"}
+          description={
+            debouncedSearch || categoryId
+              ? "Try adjusting your search criteria or removing active filters."
+              : "Create your first product or import catalog offerings to begin selling."
+          }
+          action={
+            !debouncedSearch && !categoryId ? (
+              <Button onClick={handleOpenCreate} className="gap-2 mt-4">
+                <Plus className="w-4 h-4" />
+                <span>Create Product</span>
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <Card className="border-slate-800/80 bg-slate-900/70 overflow-hidden shadow-xl">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs sm:text-sm">
+              <thead className="bg-slate-950/60 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
+                <tr>
+                  <th className="px-5 py-3.5 font-medium">Product</th>
+                  <th className="px-5 py-3.5 font-medium">Category</th>
+                  <th className="px-5 py-3.5 font-medium">Customer Price</th>
+                  <th className="px-5 py-3.5 font-medium">Pricing Mode</th>
+                  <th className="px-5 py-3.5 font-medium">Status</th>
+                  <th className="px-5 py-3.5 font-medium">Store Visibility</th>
+                  <th className="px-5 py-3.5 font-medium text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60 text-slate-300">
+                {products.map((p) => {
+                  const category = categories.find((c) => c.id === p.category_id);
+                  const isOverridden = p.has_price_override;
+
+                  return (
+                    <tr key={p.id} className="hover:bg-slate-800/30 transition-colors">
+                      <td className="px-5 py-4">
+                        <div className="space-y-0.5">
+                          <Link
+                            href={`/products/${p.id}`}
+                            className="font-medium text-slate-100 hover:text-emerald-400 transition-colors flex items-center gap-1.5"
+                          >
+                            <span>{p.custom_name || p.name}</span>
+                          </Link>
+                          {p.custom_name && (
+                            <span className="text-[11px] text-slate-500 block truncate max-w-xs">
+                              Catalog: {p.name}
+                            </span>
+                          )}
+                          <span className="text-[10px] font-mono text-slate-500 block">
+                            ID: {p.supplier_product_id}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-5 py-4">
+                        {category ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700/60">
+                            {category.name}
+                          </span>
+                        ) : (
+                          <span className="text-slate-500 text-xs">Uncategorized</span>
+                        )}
+                      </td>
+                      <td className="px-5 py-4 font-semibold text-emerald-400">
+                        {formatMoney(p.customer_price, p.currency)}
+                      </td>
+                      <td className="px-5 py-4">
+                        {isOverridden ? (
+                          <Badge variant="warning">Price Override</Badge>
+                        ) : (
+                          <Badge variant="neutral">Formula Driven</Badge>
+                        )}
+                      </td>
+                      <td className="px-5 py-4">
+                        {p.is_active ? (
+                          <Badge variant="success">Active</Badge>
+                        ) : (
+                          <Badge variant="neutral">Archived</Badge>
+                        )}
+                      </td>
+                      <td className="px-5 py-4">
+                        {p.store_visible ? (
+                          <span className="text-xs text-emerald-400 font-medium">Visible</span>
+                        ) : (
+                          <span className="text-xs text-slate-500">Hidden</span>
+                        )}
+                      </td>
+                      <td className="px-5 py-4 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <Link href={`/products/${p.id}`}>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-8 px-2 text-slate-300 hover:text-white"
+                              title="View & Edit Product Details"
+                            >
+                              <Edit3 className="w-3.5 h-3.5 mr-1" />
+                              <span>Edit</span>
+                            </Button>
+                          </Link>
+
+                          <Link href={`/pricing?product_id=${p.id}`}>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-8 px-2 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-950/20"
+                              title="Open in Pricing Engine"
+                            >
+                              <DollarSign className="w-3.5 h-3.5 mr-1" />
+                              <span>Pricing</span>
+                            </Button>
+                          </Link>
+
+                          {p.is_active && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setArchivingProduct(p)}
+                              className="h-8 px-2 text-amber-400 hover:text-amber-300 hover:bg-amber-950/20"
+                              title="Archive Product"
+                            >
+                              <Archive className="w-3.5 h-3.5 mr-1" />
+                              <span>Archive</span>
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Pagination Footer */}
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 px-5 py-4 border-t border-slate-800 bg-slate-950/40 text-xs text-slate-400">
+            <div className="flex items-center gap-4">
+              <span>
+                Showing {products.length > 0 ? (page - 1) * pageSize + 1 : 0} to{" "}
+                {Math.min(page * pageSize, totalProducts)} of {totalProducts} products
+              </span>
+              <div className="flex items-center gap-1">
+                <span>Per page:</span>
+                <select
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                  className="bg-slate-900 border border-slate-800 rounded px-2 py-0.5 text-xs text-slate-200"
+                >
+                  <option value={10}>10</option>
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={page <= 1}
+                className="h-8 px-2.5"
+              >
+                <ChevronLeft className="w-4 h-4" />
+                <span>Previous</span>
+              </Button>
+              <span className="px-2 text-slate-300 font-medium">
+                Page {page} of {totalPages}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                disabled={page >= totalPages}
+                className="h-8 px-2.5"
+              >
+                <span>Next</span>
+                <ChevronRight className="w-4 h-4" />
+              </Button>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {/* Create Product Dialog */}
+      <Dialog
+        isOpen={isCreateOpen}
+        onClose={() => setIsCreateOpen(false)}
+        title="Create New Product"
+        description="Add a manual offering or service to your catalog. Protected against catalog decoupling bypass."
+        size="lg"
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsCreateOpen(false)}
+              disabled={createMutation.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={handleCreateSubmit}
+              loading={createMutation.isPending}
+            >
+              Create Product
+            </Button>
+          </>
+        }
+      >
+        <form onSubmit={handleCreateSubmit} className="space-y-4">
+          {formError && <Alert variant="error">{formError}</Alert>}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Input
+              label="Product Catalog Name"
+              placeholder="e.g., Discord Nitro 1 Month"
+              value={createName}
+              onChange={(e) => setCreateName(e.target.value)}
+              required
+              autoFocus
+            />
+
+            <Input
+              label="Custom Display Name (Optional)"
+              placeholder="e.g., Special Nitro Promo"
+              value={createCustomName}
+              onChange={(e) => setCreateCustomName(e.target.value)}
+              helperText="Overrides catalog name in customer store"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Input
+              label="Supplier Cost (EGP)"
+              placeholder="e.g., 200.00"
+              type="number"
+              step="0.01"
+              min="0.01"
+              value={createSupplierCost}
+              onChange={(e) => setCreateSupplierCost(e.target.value)}
+              required
+              helperText="Authoritative base supplier procurement cost"
+            />
+
+            <Input
+              label="Customer Price (EGP)"
+              placeholder="e.g., 250.00"
+              type="number"
+              step="0.01"
+              min="0.01"
+              value={createCustomerPrice}
+              onChange={(e) => setCreateCustomerPrice(e.target.value)}
+              required
+              helperText="Initial selling price in EGP"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Category
+            </label>
+            <select
+              value={createCategoryId ?? ""}
+              onChange={(e) => setCreateCategoryId(e.target.value ? Number(e.target.value) : undefined)}
+              className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
+            >
+              <option value="">Select a Category (Optional)</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Description (Optional)
+            </label>
+            <textarea
+              rows={3}
+              placeholder="Product details, delivery instructions, or subscription benefits..."
+              value={createDescription}
+              onChange={(e) => setCreateDescription(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-colors"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="flex items-center justify-between p-3 rounded-xl bg-slate-950/50 border border-slate-800">
+              <div>
+                <span className="text-xs font-medium text-slate-200 block">Store Visibility</span>
+                <span className="text-[11px] text-slate-400">Show to customers in store</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={createStoreVisible}
+                onClick={() => setCreateStoreVisible(!createStoreVisible)}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                  createStoreVisible ? "bg-emerald-500" : "bg-slate-700"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                    createStoreVisible ? "translate-x-5" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between p-3 rounded-xl bg-slate-950/50 border border-slate-800">
+              <div>
+                <span className="text-xs font-medium text-slate-200 block">Active Status</span>
+                <span className="text-[11px] text-slate-400">Available for catalog operations</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={createIsActive}
+                onClick={() => setCreateIsActive(!createIsActive)}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                  createIsActive ? "bg-emerald-500" : "bg-slate-700"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                    createIsActive ? "translate-x-5" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* Archive Product Confirmation Dialog */}
+      <Dialog
+        isOpen={!!archivingProduct}
+        onClose={() => setArchivingProduct(null)}
+        title="Archive Product"
+        description={`Confirm archiving for "${archivingProduct?.custom_name || archivingProduct?.name}".`}
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setArchivingProduct(null)}
+              disabled={archiveMutation.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              onClick={() => archivingProduct && archiveMutation.mutate(archivingProduct.id)}
+              loading={archiveMutation.isPending}
+            >
+              Archive Product
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="p-4 rounded-xl bg-amber-950/30 border border-amber-800/60 text-xs text-amber-200 space-y-2">
+            <div className="flex items-center gap-2 font-semibold">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>Safe Archive (Soft-Delete)</span>
+            </div>
+            <p>
+              Archiving sets this product to inactive and hides it from store browsing.
+              Historical order records, financial snapshots, and giveaways referencing this product will be safely preserved.
+            </p>
+          </div>
+
+          <p className="text-xs text-slate-400">
+            Are you sure you want to archive this product? You can reactivate it later from the product detail page.
+          </p>
+        </div>
+      </Dialog>
+    </div>
+  );
+}

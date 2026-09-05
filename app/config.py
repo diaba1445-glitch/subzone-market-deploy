@@ -119,6 +119,24 @@ class Settings(BaseSettings):
     rate_limit_requests: int = Field(default=20, ge=1)
     rate_limit_window_seconds: int = Field(default=60, ge=1)
 
+    # ---- Web Admin Dashboard & Auth settings (Phase 1) ----
+    admin_bootstrap_username: str = ""
+    admin_bootstrap_password: str = ""
+    admin_bootstrap_role: str = "superadmin"
+
+    admin_session_cookie_name: str = "subzone_admin_session"
+    admin_session_max_age_seconds: int = Field(default=86400 * 7, ge=300)
+    admin_cookie_secure: bool = False
+    admin_cookie_samesite: str = "lax"
+    admin_cookie_domain: str = ""
+
+    cors_allowed_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+
+    admin_login_rate_limit_requests: int = Field(default=5, ge=1)
+    admin_login_rate_limit_window_seconds: int = Field(default=60, ge=1)
+    admin_api_rate_limit_requests: int = Field(default=120, ge=1)
+    admin_api_rate_limit_window_seconds: int = Field(default=60, ge=1)
+
     @staticmethod
     def _parse_id_list(value: Any, field_name: str = "ID list") -> list[int]:
         """Shared parser for comma-separated Telegram ID environment variables.
@@ -236,6 +254,14 @@ class Settings(BaseSettings):
     def reseller_is_configured(self) -> bool:
         """Returns True if the Reseller API (Provider B) is configured."""
         return bool(self.reseller_api_base_url and self.reseller_api_key)
+
+    def get_cors_allowed_origins(self) -> list[str]:
+        if not self.cors_allowed_origins:
+            return []
+        return [o.strip() for o in self.cors_allowed_origins.split(",") if o.strip()]
+
+    def is_production(self) -> bool:
+        return self.app_env.lower() in {"production", "prod"}
 
 
 @lru_cache

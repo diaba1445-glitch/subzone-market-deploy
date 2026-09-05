@@ -735,3 +735,72 @@ class GiveawayAttempt(Base):
 
     giveaway: Mapped["Giveaway"] = relationship(back_populates="attempts")
     user: Mapped["User"] = relationship()
+
+
+# ---------------------------------------------------------------------------
+# Web Admin Dashboard Models (Phase 1)
+# ---------------------------------------------------------------------------
+
+
+class AdminUser(Base):
+    """Administrator user account for Web Admin Dashboard access."""
+
+    __tablename__ = "admin_users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
+    email: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(50), default="superadmin", server_default="superadmin", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    sessions: Mapped[list["AdminSession"]] = relationship(back_populates="admin_user", cascade="all, delete-orphan")
+    audit_logs: Mapped[list["AdminAuditLog"]] = relationship(back_populates="admin_user")
+
+
+class AdminSession(Base):
+    """Server-side session for an authenticated web administrator."""
+
+    __tablename__ = "admin_sessions"
+    __table_args__ = (
+        Index("ix_admin_sessions_token_hash", "session_token_hash"),
+        Index("ix_admin_sessions_user_id", "admin_user_id"),
+        Index("ix_admin_sessions_expires_at", "expires_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    session_token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    admin_user_id: Mapped[int] = mapped_column(ForeignKey("admin_users.id", ondelete="CASCADE"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    admin_user: Mapped["AdminUser"] = relationship(back_populates="sessions")
+
+
+class AdminAuditLog(Base):
+    """Audit trail recording all security and administrative operations performed by admins."""
+
+    __tablename__ = "admin_audit_logs"
+    __table_args__ = (
+        Index("ix_admin_audit_logs_action", "action"),
+        Index("ix_admin_audit_logs_user_id", "admin_user_id"),
+        Index("ix_admin_audit_logs_created_at", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    admin_user_id: Mapped[int | None] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    action: Mapped[str] = mapped_column(String(80), nullable=False)
+    resource_type: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    resource_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    details: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    admin_user: Mapped["AdminUser | None"] = relationship(back_populates="audit_logs")
+

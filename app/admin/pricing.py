@@ -1,0 +1,265 @@
+﻿from __future__ import annotations
+
+from decimal import Decimal
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.orm import Session
+
+from ..admin_dependencies import get_current_admin
+from ..config import Settings, get_settings
+from ..db import get_db
+from ..models import AdminUser
+from ..pricing import money
+from ..schemas import (
+    AdminProductPriceBreakdownResponse,
+    AdminProductPriceOverrideRequest,
+    AdminPricingSettingsResponse,
+    AdminPricingSettingsUpdateRequest,
+)
+from ..services.admin_audit import log_admin_audit
+from ..services.catalog import CatalogService
+from ..services.pricing_settings_service import PricingSettingsService
+
+router = APIRouter(prefix="/api/v1/admin/pricing", tags=["Admin Pricing"])
+
+
+def _get_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+@router.get("/settings", response_model=AdminPricingSettingsResponse, summary="Get effective global pricing settings")
+def get_pricing_settings(
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> AdminPricingSettingsResponse:
+    """Return the currently active global pricing settings.
+
+    Source will be 'database' if admin has configured via the Telegram or API,
+    otherwise 'env_defaults' (from .env / Settings).
+    """
+    svc = PricingSettingsService(db)
+    row = svc.get_current()
+    effective = svc.get_effective(settings)
+
+    return AdminPricingSettingsResponse(
+        default_markup_percent=effective.markup_value,
+        min_profit_egp=effective.min_profit,
+        estimated_gateway_fee_percent=effective.gateway_fee_percent,
+        risk_reserve_egp=effective.risk_reserve,
+        source=effective.source,
+        updated_at=row.updated_at if row else None,
+        updated_by=row.updated_by if row else None,
+    )
+
+
+@router.patch("/settings", response_model=AdminPricingSettingsResponse, summary="Update global pricing settings")
+def update_pricing_settings(
+    body: AdminPricingSettingsUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> AdminPricingSettingsResponse:
+    """Update one or more global pricing parameters.
+
+    Reuses PricingSettingsService which validates numeric bounds and
+    records a legacy AuditLog entry per changed field.
+    """
+    # Require at least one field
+    if all(v is None for v in [body.markup_percent, body.min_profit_egp, body.gateway_fee_percent, body.risk_reserve_egp]):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="At least one pricing field must be provided.",
+        )
+
+    svc = PricingSettingsService(db)
+    # Snapshot effective state before update (for audit log)
+    old_effective = svc.get_effective(settings)
+
+    # Validate individual fields via service validation rules
+    try:
+        row = svc.update(
+            admin_telegram_id=admin.id if admin.id else 0,
+            markup_percent=body.markup_percent,
+            min_profit_egp=body.min_profit_egp,
+            gateway_fee_percent=body.gateway_fee_percent,
+            risk_reserve_egp=body.risk_reserve_egp,
+            settings=settings,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"error": "VALIDATION_ERROR", "message": str(exc)},
+        )
+
+    new_effective = svc.get_effective(settings)
+
+    # Phase 1 admin audit log (in addition to the legacy AuditLog from PricingSettingsService)
+    log_admin_audit(
+        db=db,
+        action="PRICING_SETTINGS_UPDATED",
+        admin_user_id=admin.id if admin.id else None,
+        resource_type="pricing_settings",
+        resource_id="1",
+        details={
+            "before": {
+                "markup_percent": str(old_effective.markup_value),
+                "min_profit_egp": str(old_effective.min_profit),
+                "gateway_fee_percent": str(old_effective.gateway_fee_percent),
+                "risk_reserve_egp": str(old_effective.risk_reserve),
+            },
+            "after": {
+                "markup_percent": str(new_effective.markup_value),
+                "min_profit_egp": str(new_effective.min_profit),
+                "gateway_fee_percent": str(new_effective.gateway_fee_percent),
+                "risk_reserve_egp": str(new_effective.risk_reserve),
+            },
+        },
+        ip_address=_get_client_ip(request),
+    )
+
+    return AdminPricingSettingsResponse(
+        default_markup_percent=new_effective.markup_value,
+        min_profit_egp=new_effective.min_profit,
+        estimated_gateway_fee_percent=new_effective.gateway_fee_percent,
+        risk_reserve_egp=new_effective.risk_reserve,
+        source=new_effective.source,
+        updated_at=row.updated_at,
+        updated_by=row.updated_by,
+    )
+
+
+@router.post("/settings/reset", status_code=status.HTTP_200_OK, summary="Reset pricing settings to .env defaults")
+def reset_pricing_settings(
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> AdminPricingSettingsResponse:
+    """Delete the database pricing settings row, reverting to .env defaults.
+
+    The legacy PricingSettingsService.reset_to_env_defaults() handles the
+    deletion and writes a legacy AuditLog entry. This endpoint additionally
+    records a Phase 1 AdminAuditLog entry.
+    """
+    svc = PricingSettingsService(db)
+    old_effective = svc.get_effective(settings)
+
+    svc.reset_to_env_defaults(admin_telegram_id=admin.id if admin.id else 0)
+
+    new_effective = svc.get_effective(settings)
+
+    log_admin_audit(
+        db=db,
+        action="PRICING_SETTINGS_RESET",
+        admin_user_id=admin.id if admin.id else None,
+        resource_type="pricing_settings",
+        resource_id="1",
+        details={
+            "before_source": old_effective.source,
+            "reverted_to": "env_defaults",
+        },
+        ip_address=_get_client_ip(request),
+    )
+
+    return AdminPricingSettingsResponse(
+        default_markup_percent=new_effective.markup_value,
+        min_profit_egp=new_effective.min_profit,
+        estimated_gateway_fee_percent=new_effective.gateway_fee_percent,
+        risk_reserve_egp=new_effective.risk_reserve,
+        source=new_effective.source,
+        updated_at=None,
+        updated_by=None,
+    )
+
+
+@router.get("/products/{product_id}", response_model=AdminProductPriceBreakdownResponse, summary="Get pricing breakdown for a product")
+def get_product_pricing(
+    product_id: int,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> AdminProductPriceBreakdownResponse:
+    """Return the full pricing breakdown including profit, fee, reserve, and override status."""
+    catalog_svc = CatalogService(db, settings=settings)
+    try:
+        breakdown = catalog_svc.get_price_breakdown_for_admin(product_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+    return AdminProductPriceBreakdownResponse(**breakdown)
+
+
+@router.patch("/products/{product_id}", response_model=AdminProductPriceBreakdownResponse, summary="Set or clear product price override")
+def set_product_price_override(
+    product_id: int,
+    body: AdminProductPriceOverrideRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> AdminProductPriceBreakdownResponse:
+    """The ONLY authoritative endpoint for changing a product selling price.
+
+    - Set override_price_egp to a value to apply a manual override.
+    - Set override_price_egp to null to clear the override and revert to the
+      pricing-engine suggested price.
+
+    The backend validates profitability using the canonical pricing formula
+    (supplier_cost + gateway_fee + risk_reserve + min_profit <= override_price).
+    Unprofitable prices are rejected with 422 MINIMUM_PROFIT_VIOLATION.
+    """
+    catalog_svc = CatalogService(db, settings=settings)
+
+    # Fetch old price for audit log
+    old_breakdown = None
+    try:
+        old_breakdown = catalog_svc.get_price_breakdown_for_admin(product_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+    old_price = old_breakdown.get("final_customer_price_egp")
+
+    if body.override_price_egp is None:
+        # Clear override
+        try:
+            catalog_svc.clear_price_override(product_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    else:
+        # Set override â€” validates profitability server-side
+        try:
+            _product, _bd = catalog_svc.set_price_override(product_id, money(body.override_price_egp))
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={
+                    "error": "MINIMUM_PROFIT_VIOLATION",
+                    "message": str(exc),
+                },
+            )
+
+    new_breakdown = catalog_svc.get_price_breakdown_for_admin(product_id)
+    new_price = new_breakdown.get("final_customer_price_egp")
+
+    log_admin_audit(
+        db=db,
+        action="PRODUCT_PRICE_CHANGED",
+        admin_user_id=admin.id if admin.id else None,
+        resource_type="product",
+        resource_id=str(product_id),
+        details={
+            "product_id": product_id,
+            "product_name": new_breakdown.get("product_name"),
+            "old_price": str(old_price) if old_price is not None else None,
+            "new_price": str(new_price) if new_price is not None else None,
+            "override_active": new_breakdown.get("override_active"),
+        },
+        ip_address=_get_client_ip(request),
+    )
+
+    return AdminProductPriceBreakdownResponse(**new_breakdown)
