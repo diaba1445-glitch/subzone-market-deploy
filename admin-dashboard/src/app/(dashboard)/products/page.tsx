@@ -781,10 +781,10 @@ export default function ProductsPage() {
                               {/* Real-time Source Bot Balance Capacity */}
                               {p.balance_capacity !== null && p.balance_capacity !== undefined && (
                                 <div className="flex items-center gap-1">
-                                  {(p.balance_capacity || 0) > 0 ? (
-                                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-cyan-300 bg-cyan-950/60 px-2 py-0.5 rounded-md border border-cyan-800/60 shadow-sm" title="Units covered by current upstream bot balance">
+                                  {p.is_purchasable ? (
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-cyan-300 bg-cyan-950/60 px-2 py-0.5 rounded-md border border-cyan-800/60 shadow-sm" title="Units purchasable right now with current upstream bot balance">
                                       <Zap className="w-2.5 h-2.5 fill-cyan-400/20 text-cyan-400" />
-                                      <span>{p.balance_capacity} via balance</span>
+                                      <span>{p.purchasable_quantity ?? p.balance_capacity} via balance</span>
                                     </span>
                                   ) : (
                                     <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-400 bg-amber-950/40 px-2 py-0.5 rounded-md border border-amber-800/40" title="Source bot balance cannot cover unit cost">
@@ -802,7 +802,7 @@ export default function ProductsPage() {
                                 <span>Out of Stock</span>
                               </span>
                               <span className="text-[10px] text-slate-500 block">
-                                Unavailable
+                                Unavailable in source bot
                               </span>
                             </div>
                           )}

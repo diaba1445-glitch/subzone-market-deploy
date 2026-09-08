@@ -85,7 +85,27 @@ def list_products(
     capacity_svc = SupplierCapacityService(db, settings)
     all_active_products = list(db.scalars(select(Product).where(Product.is_active.is_(True))))
     active_capacities = capacity_svc.get_category_capacities(all_active_products)
-    balance_purchasable_count = sum(1 for c in active_capacities.values() if (c.balance_capacity or 0) > 0)
+
+    avail_ids = [
+        pid for pid, c in active_capacities.items()
+        if c.supplier_available and (c.supplier_stock is None or c.supplier_stock > 0)
+    ]
+    oos_ids = [
+        pid for pid, c in active_capacities.items()
+        if not c.supplier_available or (c.supplier_stock is not None and c.supplier_stock <= 0)
+    ]
+    purchasable_ids = [
+        pid for pid, c in active_capacities.items()
+        if c.is_purchasable
+    ]
+
+    available_count = len(avail_ids) if active_capacities else (
+        db.scalar(select(func.count()).select_from(Product).where(Product.is_active.is_(True), Product.availability.is_(True))) or 0
+    )
+    out_of_stock_count = len(oos_ids) if active_capacities else (
+        db.scalar(select(func.count()).select_from(Product).where(Product.is_active.is_(True), Product.availability.is_(False))) or 0
+    )
+    balance_purchasable_count = len(purchasable_ids)
 
     provider_balances: dict[str, str] = {}
     snap_ix = capacity_svc.get_capacity_snapshot(provider_slug="insightx")
@@ -115,9 +135,14 @@ def list_products(
     if store_visible is not None:
         q = q.where(Product.store_visible.is_(store_visible))
     if availability is not None:
-        q = q.where(Product.availability.is_(availability))
+        if active_capacities:
+            if availability is True:
+                q = q.where(Product.id.in_(avail_ids))
+            else:
+                q = q.where(or_(Product.id.in_(oos_ids), Product.is_active.is_(False)))
+        else:
+            q = q.where(Product.availability.is_(availability))
     if purchasable_only:
-        purchasable_ids = [pid for pid, c in active_capacities.items() if (c.balance_capacity or 0) > 0]
         q = q.where(Product.id.in_(purchasable_ids))
 
     total = db.scalar(select(func.count()).select_from(q.subquery()))
@@ -137,23 +162,19 @@ def list_products(
     else:
         products = list(db.scalars(q.order_by(order_expr, Product.id.asc()).offset(offset).limit(page_size)))
 
-    # Global active stock counts for KPI badges
-    available_count = db.scalar(
-        select(func.count()).select_from(Product).where(Product.is_active.is_(True), Product.availability.is_(True))
-    ) or 0
-    out_of_stock_count = db.scalar(
-        select(func.count()).select_from(Product).where(Product.is_active.is_(True), Product.availability.is_(False))
-    ) or 0
-
     items = []
     for p in products:
         item = AdminProductListItem.model_validate(p)
-        item.stock = _extract_stock(p)
         cap = active_capacities.get(p.id)
         if cap:
+            is_in_stock = cap.supplier_available and (cap.supplier_stock is None or cap.supplier_stock > 0)
+            item.availability = is_in_stock
+            item.stock = cap.supplier_stock
             item.balance_capacity = cap.balance_capacity
             item.purchasable_quantity = cap.available_quantity
-            item.is_purchasable = (cap.balance_capacity or 0) > 0
+            item.is_purchasable = cap.is_purchasable
+        else:
+            item.stock = _extract_stock(p)
         items.append(item)
 
     return AdminProductListResponse(
@@ -186,7 +207,19 @@ def get_product(
         breakdown = None
 
     resp = AdminProductDetailResponse.model_validate(product)
-    resp = resp.model_copy(update={"pricing_breakdown": breakdown})
+    cap = SupplierCapacityService(db, settings).get_product_capacity(product)
+    if cap:
+        is_in_stock = cap.supplier_available and (cap.supplier_stock is None or cap.supplier_stock > 0)
+        resp = resp.model_copy(update={
+            "pricing_breakdown": breakdown,
+            "availability": is_in_stock,
+            "stock": cap.supplier_stock,
+            "balance_capacity": cap.balance_capacity,
+            "purchasable_quantity": cap.available_quantity,
+            "is_purchasable": cap.is_purchasable,
+        })
+    else:
+        resp = resp.model_copy(update={"pricing_breakdown": breakdown})
     return resp
 
 
