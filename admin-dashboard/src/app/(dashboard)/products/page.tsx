@@ -281,16 +281,16 @@ export default function ProductsPage() {
   return (
     <div className="space-y-6">
       {/* Header Banner with Mode Toggle */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-6 rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900 to-emerald-950/30 border border-slate-800 shadow-xl">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-6 rounded-2xl bg-gradient-to-r from-[#0d111a] via-[#0f1424] to-indigo-950/30 border border-indigo-900/30 shadow-2xl">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+            <span className="text-xs font-semibold uppercase tracking-wider text-indigo-400">
               Catalog Management
             </span>
             <Badge variant="neutral">Multi-Provider Unified</Badge>
           </div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white flex items-center gap-2.5">
-            <Package className="w-6 h-6 text-emerald-400" />
+            <Package className="w-6 h-6 text-indigo-400" />
             <span>Product Catalog</span>
           </h1>
           <p className="text-xs sm:text-sm text-slate-400">
@@ -300,12 +300,12 @@ export default function ProductsPage() {
 
         <div className="flex flex-wrap items-center gap-3">
           {/* View Mode Switch */}
-          <div className="flex items-center p-1 rounded-xl bg-slate-950/80 border border-slate-800 text-xs">
+          <div className="flex items-center p-1 rounded-xl bg-[#0b0e17] border border-slate-800 text-xs">
             <button
               onClick={() => setViewMode("storefront")}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-all ${
                 viewMode === "storefront"
-                  ? "bg-emerald-600 text-white shadow-sm"
+                  ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-950/50 border border-indigo-500/30"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
@@ -316,7 +316,7 @@ export default function ProductsPage() {
               onClick={() => setViewMode("inventory")}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-all ${
                 viewMode === "inventory"
-                  ? "bg-emerald-600 text-white shadow-sm"
+                  ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-950/50 border border-indigo-500/30"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
@@ -344,13 +344,13 @@ export default function ProductsPage() {
           }}
           className={`p-4 rounded-2xl border text-left transition-all ${
             availabilityFilter === undefined && !purchasableOnlyFilter
-              ? "bg-slate-900/90 border-slate-700 shadow-md ring-1 ring-slate-600"
-              : "bg-slate-950/60 border-slate-800 hover:bg-slate-900/60"
+              ? "bg-[#0f1424] border-indigo-500/60 shadow-lg shadow-indigo-950/30 ring-1 ring-indigo-500/40"
+              : "bg-[#0d111a]/80 border-slate-800/80 hover:bg-[#0f1424]/60 hover:border-slate-700"
           }`}
         >
           <div className="flex items-center justify-between">
             <span className="text-xs text-slate-400 font-medium">All Catalog Offerings</span>
-            <span className="text-[10px] font-semibold text-slate-400 uppercase bg-slate-800 px-1.5 py-0.5 rounded border border-slate-700">
+            <span className="text-[10px] font-semibold text-slate-400 uppercase bg-slate-800/80 px-1.5 py-0.5 rounded border border-slate-700">
               Total
             </span>
           </div>
@@ -368,8 +368,8 @@ export default function ProductsPage() {
           }}
           className={`p-4 rounded-2xl border text-left transition-all ${
             availabilityFilter === true && !purchasableOnlyFilter
-              ? "bg-emerald-950/40 border-emerald-500/60 shadow-md ring-1 ring-emerald-500/50"
-              : "bg-slate-950/60 border-slate-800 hover:bg-emerald-950/20"
+              ? "bg-emerald-950/40 border-emerald-500/60 shadow-lg shadow-emerald-950/30 ring-1 ring-emerald-500/50"
+              : "bg-[#0d111a]/80 border-slate-800/80 hover:bg-emerald-950/20 hover:border-emerald-800/40"
           }`}
         >
           <div className="flex items-center justify-between">
@@ -397,8 +397,8 @@ export default function ProductsPage() {
           }}
           className={`p-4 rounded-2xl border text-left transition-all ${
             purchasableOnlyFilter
-              ? "bg-cyan-950/50 border-cyan-400/70 shadow-md ring-1 ring-cyan-400/60"
-              : "bg-slate-950/60 border-slate-800 hover:bg-cyan-950/20"
+              ? "bg-cyan-950/50 border-cyan-400/70 shadow-lg shadow-cyan-950/40 ring-1 ring-cyan-400/60"
+              : "bg-[#0d111a]/80 border-slate-800/80 hover:bg-cyan-950/20 hover:border-cyan-800/40"
           }`}
         >
           <div className="flex items-center justify-between">
@@ -413,12 +413,12 @@ export default function ProductsPage() {
           <div className="text-2xl font-bold text-cyan-400 mt-1.5">{balancePurchasableCount}</div>
           <div className="flex items-center gap-2 mt-1 text-[10px] text-slate-400 flex-wrap">
             {providerBalances.insightx && (
-              <span className="bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800 text-slate-300">
+              <span className="bg-[#07090e] px-1.5 py-0.5 rounded border border-slate-800 text-slate-300">
                 InsightX: <strong className="text-cyan-300">{providerBalances.insightx}</strong>
               </span>
             )}
             {providerBalances.reseller && (
-              <span className="bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800 text-slate-300">
+              <span className="bg-[#07090e] px-1.5 py-0.5 rounded border border-slate-800 text-slate-300">
                 Reseller: <strong className="text-cyan-300">{providerBalances.reseller}</strong>
               </span>
             )}
@@ -435,21 +435,21 @@ export default function ProductsPage() {
           }}
           className={`p-4 rounded-2xl border text-left transition-all ${
             availabilityFilter === false && !purchasableOnlyFilter
-              ? "bg-red-950/40 border-red-500/60 shadow-md ring-1 ring-red-500/50"
-              : "bg-slate-950/60 border-slate-800 hover:bg-red-950/20"
+              ? "bg-rose-950/40 border-rose-500/60 shadow-lg shadow-rose-950/30 ring-1 ring-rose-500/50"
+              : "bg-[#0d111a]/80 border-slate-800/80 hover:bg-rose-950/20 hover:border-rose-800/40"
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs text-red-400 font-medium flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-red-400" />
+            <span className="text-xs text-rose-400 font-medium flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-rose-400" />
               <span>Out of Stock</span>
             </span>
-            <span className="text-[10px] font-semibold text-red-300 uppercase bg-red-950/80 px-1.5 py-0.5 rounded border border-red-800/60">
+            <span className="text-[10px] font-semibold text-rose-300 uppercase bg-rose-950/80 px-1.5 py-0.5 rounded border border-rose-800/60">
               Zero Stock
             </span>
           </div>
-          <div className="text-2xl font-bold text-red-400 mt-1.5">{outOfStockCount}</div>
-          <span className="text-[11px] text-red-500/80 block mt-0.5">
+          <div className="text-2xl font-bold text-rose-400 mt-1.5">{outOfStockCount}</div>
+          <span className="text-[11px] text-rose-500/80 block mt-0.5">
             {availabilityFilter === false && !purchasableOnlyFilter ? "Active filter (click to clear)" : "Click to filter out-of-stock only"}
           </span>
         </button>
@@ -475,7 +475,7 @@ export default function ProductsPage() {
             placeholder="Search product, supplier ID..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-colors"
+            className="w-full pl-9 pr-4 py-2 bg-[#0b0e17] border border-slate-800/90 rounded-xl text-xs sm:text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-colors"
           />
         </div>
 
@@ -487,7 +487,7 @@ export default function ProductsPage() {
               setProviderId(e.target.value ? Number(e.target.value) : undefined);
               setPage(1);
             }}
-            className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
+            className="w-full px-3 py-2 bg-[#0b0e17] border border-slate-800/90 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-indigo-500 transition-colors"
           >
             <option value="">All Providers ({providers.length})</option>
             {providers.map((p) => (
@@ -506,7 +506,7 @@ export default function ProductsPage() {
               setCategoryId(e.target.value ? Number(e.target.value) : undefined);
               setPage(1);
             }}
-            className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
+            className="w-full px-3 py-2 bg-[#0b0e17] border border-slate-800/90 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-indigo-500 transition-colors"
           >
             <option value="">All Categories ({categories.length})</option>
             {categories.map((c) => (
@@ -546,7 +546,7 @@ export default function ProductsPage() {
               }
               setPage(1);
             }}
-            className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
+            className="w-full px-3 py-2 bg-[#0b0e17] border border-slate-800/90 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-indigo-500 transition-colors"
           >
             <option value="">All Stock Statuses</option>
             <option value="purchasable">⚡ Purchasable via Balance ({balancePurchasableCount})</option>
@@ -565,7 +565,7 @@ export default function ProductsPage() {
               );
               setPage(1);
             }}
-            className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
+            className="w-full px-3 py-2 bg-[#0b0e17] border border-slate-800/90 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-indigo-500 transition-colors"
           >
             <option value="">All Visibility States</option>
             <option value="true">Visible in Store Only</option>
@@ -576,9 +576,9 @@ export default function ProductsPage() {
 
       {/* Mode Banner Description */}
       {viewMode === "storefront" && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3.5 rounded-xl bg-emerald-950/20 border border-emerald-800/40 text-xs text-emerald-300">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3.5 rounded-xl bg-indigo-950/25 border border-indigo-800/40 text-xs text-indigo-200">
           <div className="flex items-center gap-2.5">
-            <ListOrdered className="w-4 h-4 text-emerald-400 shrink-0" />
+            <ListOrdered className="w-4 h-4 text-indigo-400 shrink-0" />
             <span>
               <strong>Storefront Sequence Mode:</strong> Products are listed in their canonical store display sequence across all providers. Visible products appear first (#1..#N); hidden offerings are placed at the bottom.
             </span>
@@ -588,7 +588,7 @@ export default function ProductsPage() {
             <span className="text-slate-600">•</span>
             <span className="text-emerald-400">🟢 {availableCount} In Stock</span>
             <span className="text-slate-600">•</span>
-            <span className="text-red-400">❌ {outOfStockCount} Out of Stock</span>
+            <span className="text-rose-400">❌ {outOfStockCount} Out of Stock</span>
           </div>
         </div>
       )}
@@ -653,10 +653,10 @@ export default function ProductsPage() {
           }
         />
       ) : (
-        <Card className="border-slate-800/80 bg-slate-900/70 overflow-hidden shadow-xl">
+        <Card className="border-slate-800/80 bg-[#0d111a]/85 overflow-hidden shadow-2xl backdrop-blur-md">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs sm:text-sm">
-              <thead className="bg-slate-950/60 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
+              <thead className="bg-[#07090e]/80 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
                 <tr>
                   {viewMode === "storefront" && (
                     <th className="px-4 py-3.5 font-medium w-16 text-center">Store Pos</th>
@@ -686,7 +686,7 @@ export default function ProductsPage() {
                     <React.Fragment key={p.id}>
                       {/* Divider when transitioning to hidden products placed at the bottom */}
                       {isFirstHidden && (
-                        <tr key={`hidden-divider-${p.id}`} className="bg-slate-950/90 border-y-2 border-slate-700/80">
+                        <tr key={`hidden-divider-${p.id}`} className="bg-[#0b0e17] border-y-2 border-slate-800">
                           <td colSpan={viewMode === "storefront" ? 8 : 7} className="px-5 py-2.5">
                             <div className="flex items-center justify-between text-xs text-slate-400">
                               <div className="flex items-center gap-2 font-medium">
@@ -704,12 +704,12 @@ export default function ProductsPage() {
                         </tr>
                       )}
 
-                      <tr className="hover:bg-slate-800/30 transition-colors">
+                      <tr className="hover:bg-indigo-950/15 transition-colors">
                         {/* Storefront Rank Column */}
                         {viewMode === "storefront" && (
                           <td className="px-4 py-4 text-center">
                             {p.store_visible ? (
-                              <span className="inline-flex items-center justify-center min-w-7 px-2 py-1 rounded-lg text-xs font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                              <span className="inline-flex items-center justify-center min-w-7 px-2 py-1 rounded-lg text-xs font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 shadow-sm shadow-indigo-950/30">
                                 #{currentRank}
                               </span>
                             ) : (
@@ -725,7 +725,7 @@ export default function ProductsPage() {
                           <div className="space-y-0.5">
                             <Link
                               href={`/products/${p.id}`}
-                              className="font-medium text-slate-100 hover:text-emerald-400 transition-colors flex items-center gap-1.5"
+                              className="font-medium text-slate-100 hover:text-indigo-400 transition-colors flex items-center gap-1.5"
                             >
                               <span>{p.custom_name || p.name}</span>
                             </Link>
@@ -742,7 +742,7 @@ export default function ProductsPage() {
 
                         {/* Provider Badge */}
                         <td className="px-4 py-4">
-                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700/60">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800/90 text-slate-300 border border-slate-700/60">
                             {getProviderName(p.provider_id)}
                           </span>
                         </td>
@@ -750,7 +750,7 @@ export default function ProductsPage() {
                         {/* Category Badge */}
                         <td className="px-4 py-4">
                           {category ? (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700/60">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-slate-800/90 text-slate-300 border border-slate-700/60">
                               {category.name}
                             </span>
                           ) : (
@@ -759,7 +759,7 @@ export default function ProductsPage() {
                         </td>
 
                         {/* Customer Price */}
-                        <td className="px-4 py-4 font-semibold text-emerald-400">
+                        <td className="px-4 py-4 font-semibold text-indigo-300 font-mono">
                           {formatMoney(p.customer_price, p.currency)}
                         </td>
 
@@ -781,13 +781,13 @@ export default function ProductsPage() {
                               {/* Real-time Source Bot Balance Capacity */}
                               {p.balance_capacity !== null && p.balance_capacity !== undefined && (
                                 <div className="flex items-center gap-1">
-                                  {p.is_purchasable ? (
-                                    <span className="inline-flex items-center gap-1 text-[10px] font-medium text-cyan-400 bg-cyan-950/50 px-1.5 py-0.5 rounded border border-cyan-800/50" title="Max units purchasable with current source bot balance">
-                                      <Zap className="w-2.5 h-2.5 fill-cyan-400/20" />
+                                  {(p.balance_capacity || 0) > 0 ? (
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-cyan-300 bg-cyan-950/60 px-2 py-0.5 rounded-md border border-cyan-800/60 shadow-sm" title="Units covered by current upstream bot balance">
+                                      <Zap className="w-2.5 h-2.5 fill-cyan-400/20 text-cyan-400" />
                                       <span>{p.balance_capacity} via balance</span>
                                     </span>
                                   ) : (
-                                    <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-400 bg-amber-950/50 px-1.5 py-0.5 rounded border border-amber-800/50" title="Source bot balance cannot cover unit cost">
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-400 bg-amber-950/40 px-2 py-0.5 rounded-md border border-amber-800/40" title="Source bot balance cannot cover unit cost">
                                       <AlertCircle className="w-2.5 h-2.5 text-amber-400" />
                                       <span>0 via balance (low wallet)</span>
                                     </span>
@@ -797,8 +797,8 @@ export default function ProductsPage() {
                             </div>
                           ) : (
                             <div className="space-y-0.5">
-                              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-red-950/60 text-red-400 border border-red-800/60">
-                                <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
+                              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-rose-950/60 text-rose-400 border border-rose-800/60">
+                                <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
                                 <span>Out of Stock</span>
                               </span>
                               <span className="text-[10px] text-slate-500 block">
@@ -891,7 +891,7 @@ export default function ProductsPage() {
                                 </Link>
 
                                 <Link href={`/pricing?product_id=${p.id}`}>
-                                  <Button variant="ghost" size="sm" className="h-8 px-2 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-950/20 gap-1" title="Pricing Engine">
+                                  <Button variant="ghost" size="sm" className="h-8 px-2 text-indigo-400 hover:text-indigo-300 hover:bg-indigo-950/30 gap-1" title="Pricing Engine">
                                     <DollarSign className="w-3.5 h-3.5" />
                                     <span>Pricing</span>
                                   </Button>
@@ -995,7 +995,7 @@ export default function ProductsPage() {
               type="button"
               onClick={handleConfirmJump}
               loading={reorderMutation.isPending}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white"
+              className="bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white shadow-md shadow-indigo-950/50 border border-indigo-500/30"
             >
               Update Position
             </Button>
@@ -1111,7 +1111,7 @@ export default function ProductsPage() {
               <select
                 value={createCategoryId ?? ""}
                 onChange={(e) => setCreateCategoryId(e.target.value ? Number(e.target.value) : undefined)}
-                className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
+                className="w-full px-3 py-2 bg-[#0b0e17] border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-indigo-500 transition-colors"
               >
                 <option value="">Select a Category (Optional)</option>
                 {categories.map((c) => (
@@ -1129,7 +1129,7 @@ export default function ProductsPage() {
               <select
                 value={createProviderId ?? ""}
                 onChange={(e) => setCreateProviderId(e.target.value ? Number(e.target.value) : undefined)}
-                className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
+                className="w-full px-3 py-2 bg-[#0b0e17] border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-indigo-500 transition-colors"
               >
                 <option value="">Default Provider (InsightX)</option>
                 {providers.map((p) => (
@@ -1150,12 +1150,12 @@ export default function ProductsPage() {
               placeholder="Product details, delivery instructions, or subscription benefits..."
               value={createDescription}
               onChange={(e) => setCreateDescription(e.target.value)}
-              className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-colors"
+              className="w-full px-3 py-2 bg-[#0b0e17] border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 transition-colors"
             />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="flex items-center justify-between p-3 rounded-xl bg-slate-950/50 border border-slate-800">
+            <div className="flex items-center justify-between p-3 rounded-xl bg-[#0b0e17] border border-slate-800">
               <div>
                 <span className="text-xs font-medium text-slate-200 block">Store Visibility</span>
                 <span className="text-[11px] text-slate-400">Show to customers in store</span>
@@ -1166,7 +1166,7 @@ export default function ProductsPage() {
                 aria-checked={createStoreVisible}
                 onClick={() => setCreateStoreVisible(!createStoreVisible)}
                 className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                  createStoreVisible ? "bg-emerald-500" : "bg-slate-700"
+                  createStoreVisible ? "bg-indigo-600 shadow-sm shadow-indigo-950/60" : "bg-slate-700"
                 }`}
               >
                 <span
@@ -1178,7 +1178,7 @@ export default function ProductsPage() {
               </button>
             </div>
 
-            <div className="flex items-center justify-between p-3 rounded-xl bg-slate-950/50 border border-slate-800">
+            <div className="flex items-center justify-between p-3 rounded-xl bg-[#0b0e17] border border-slate-800">
               <div>
                 <span className="text-xs font-medium text-slate-200 block">Active Status</span>
                 <span className="text-[11px] text-slate-400">Available for catalog operations</span>
@@ -1189,7 +1189,7 @@ export default function ProductsPage() {
                 aria-checked={createIsActive}
                 onClick={() => setCreateIsActive(!createIsActive)}
                 className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                  createIsActive ? "bg-emerald-500" : "bg-slate-700"
+                  createIsActive ? "bg-indigo-600 shadow-sm shadow-indigo-950/60" : "bg-slate-700"
                 }`}
               >
                 <span

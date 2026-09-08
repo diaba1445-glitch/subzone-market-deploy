@@ -85,7 +85,7 @@ def list_products(
     capacity_svc = SupplierCapacityService(db, settings)
     all_active_products = list(db.scalars(select(Product).where(Product.is_active.is_(True))))
     active_capacities = capacity_svc.get_category_capacities(all_active_products)
-    balance_purchasable_count = sum(1 for c in active_capacities.values() if c.is_purchasable)
+    balance_purchasable_count = sum(1 for c in active_capacities.values() if (c.balance_capacity or 0) > 0)
 
     provider_balances: dict[str, str] = {}
     snap_ix = capacity_svc.get_capacity_snapshot(provider_slug="insightx")
@@ -117,7 +117,7 @@ def list_products(
     if availability is not None:
         q = q.where(Product.availability.is_(availability))
     if purchasable_only:
-        purchasable_ids = [pid for pid, c in active_capacities.items() if c.is_purchasable]
+        purchasable_ids = [pid for pid, c in active_capacities.items() if (c.balance_capacity or 0) > 0]
         q = q.where(Product.id.in_(purchasable_ids))
 
     total = db.scalar(select(func.count()).select_from(q.subquery()))
@@ -153,7 +153,7 @@ def list_products(
         if cap:
             item.balance_capacity = cap.balance_capacity
             item.purchasable_quantity = cap.available_quantity
-            item.is_purchasable = cap.is_purchasable
+            item.is_purchasable = (cap.balance_capacity or 0) > 0
         items.append(item)
 
     return AdminProductListResponse(

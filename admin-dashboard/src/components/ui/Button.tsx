@@ -17,11 +17,11 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       "inline-flex items-center justify-center font-medium rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 disabled:opacity-50 disabled:pointer-events-none cursor-pointer";
 
     const variantStyles = {
-      primary: "bg-emerald-600 text-white hover:bg-emerald-500 focus:ring-emerald-500 shadow-sm shadow-emerald-900/30",
-      secondary: "bg-slate-800 text-slate-100 hover:bg-slate-700 focus:ring-slate-400 border border-slate-700",
+      primary: "bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white shadow-md shadow-indigo-950/50 border border-indigo-500/30 focus:ring-indigo-500",
+      secondary: "bg-slate-850 text-slate-100 hover:bg-slate-800 focus:ring-indigo-400 border border-slate-750",
       danger: "bg-rose-600 text-white hover:bg-rose-500 focus:ring-rose-500 shadow-sm shadow-rose-900/30",
-      outline: "border border-slate-700 text-slate-200 hover:bg-slate-800/60 focus:ring-slate-400",
-      ghost: "text-slate-300 hover:bg-slate-800 hover:text-white focus:ring-slate-400",
+      outline: "border border-slate-750 text-slate-200 hover:bg-slate-800/60 focus:ring-indigo-400",
+      ghost: "text-slate-300 hover:bg-slate-850 hover:text-white focus:ring-indigo-400",
     };
 
     const sizeStyles = {
