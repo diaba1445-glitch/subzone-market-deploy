@@ -32,7 +32,33 @@ import {
   Sparkles,
   ShieldCheck,
   FileText,
+  ChevronDown,
+  ChevronUp,
+  Percent,
+  DollarSign,
+  Clock,
+  Truck,
+  Info,
+  Tag,
+  Eye,
+  Sliders,
 } from "lucide-react";
+
+function cleanTelegramHtml(text: string | null | undefined): string {
+  if (!text) return "";
+  return text
+    .replace(/<tg-emoji[^>]*>(.*?)<\/tg-emoji>/gi, "$1")
+    .replace(/<\/?blockquote>/gi, " ")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 export default function ApprovalsPage() {
   const queryClient = useQueryClient();
@@ -48,6 +74,21 @@ export default function ApprovalsPage() {
   const [actionNote, setActionNote] = useState("");
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Expandable proposal details state
+  const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
+
+  const toggleExpand = (id: number) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
 
   // 1. Fetch Providers
   const { data: providers = [] } = useQuery({
@@ -164,20 +205,22 @@ export default function ApprovalsPage() {
   return (
     <div className="space-y-6">
       {/* Header Banner */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-6 rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900 to-emerald-950/30 border border-slate-800 shadow-xl">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-6 rounded-2xl bg-gradient-to-r from-[#0d111a] via-[#0f1424] to-indigo-950/30 border border-indigo-900/30 shadow-xl">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+            <span className="text-xs font-semibold uppercase tracking-wider text-indigo-400">
               Catalog Staging & Governance
             </span>
-            <Badge variant="warning">Decoupled Approval Layer</Badge>
+            <Badge variant="neutral" className="bg-indigo-950/80 text-indigo-300 border-indigo-800/60">
+              Decoupled Approval Layer
+            </Badge>
           </div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white flex items-center gap-2.5">
-            <CheckCheck className="w-6 h-6 text-emerald-400" />
+            <CheckCheck className="w-6 h-6 text-indigo-400" />
             <span>Catalog Approvals</span>
           </h1>
           <p className="text-xs sm:text-sm text-slate-400">
-            Review incoming supplier offerings and price updates before publishing them to the live customer store.
+            Review incoming supplier offerings, price changes, and metadata updates before publishing them to the live customer store.
           </p>
         </div>
 
@@ -187,7 +230,7 @@ export default function ApprovalsPage() {
             size="sm"
             onClick={() => refetch()}
             loading={isFetching}
-            className="gap-2"
+            className="gap-2 border-slate-800 bg-[#0d111a] hover:bg-slate-800 text-slate-300"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>Refresh</span>
@@ -200,7 +243,7 @@ export default function ApprovalsPage() {
                 setActionNote("");
                 setIsBatchApproveOpen(true);
               }}
-              className="gap-2 bg-emerald-600 hover:bg-emerald-500 text-white"
+              className="gap-2 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white shadow-md shadow-indigo-950/50"
             >
               <ShieldCheck className="w-4 h-4" />
               <span>Approve All ({changes.length})</span>
@@ -211,7 +254,7 @@ export default function ApprovalsPage() {
 
       {/* Notifications */}
       {successMessage && (
-        <Alert variant="success" className="animate-in fade-in duration-200">
+        <Alert variant="success" className="animate-in fade-in duration-200 bg-emerald-950/30 border-emerald-800/60">
           <div className="flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-400" />
             <span>{successMessage}</span>
@@ -220,7 +263,7 @@ export default function ApprovalsPage() {
       )}
 
       {errorMessage && (
-        <Alert variant="error" className="animate-in fade-in duration-200">
+        <Alert variant="error" className="animate-in fade-in duration-200 bg-red-950/30 border-red-800/60">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-red-400" />
             <span>{errorMessage}</span>
@@ -230,8 +273,8 @@ export default function ApprovalsPage() {
 
       {/* Summary KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <Card className="p-4 border-slate-800/80 bg-slate-900/60 flex items-center gap-4">
-          <div className="w-11 h-11 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+        <Card className="p-4 border-slate-800/80 bg-[#0d111a] flex items-center gap-4">
+          <div className="w-11 h-11 rounded-xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-400">
             <Sparkles className="w-5 h-5" />
           </div>
           <div>
@@ -241,8 +284,8 @@ export default function ApprovalsPage() {
           </div>
         </Card>
 
-        <Card className="p-4 border-slate-800/80 bg-slate-900/60 flex items-center gap-4">
-          <div className="w-11 h-11 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
+        <Card className="p-4 border-slate-800/80 bg-[#0d111a] flex items-center gap-4">
+          <div className="w-11 h-11 rounded-xl bg-violet-500/10 border border-violet-500/20 flex items-center justify-center text-violet-400">
             <TrendingUp className="w-5 h-5" />
           </div>
           <div>
@@ -252,8 +295,8 @@ export default function ApprovalsPage() {
           </div>
         </Card>
 
-        <Card className="p-4 border-slate-800/80 bg-slate-900/60 flex items-center gap-4">
-          <div className="w-11 h-11 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400">
+        <Card className="p-4 border-slate-800/80 bg-[#0d111a] flex items-center gap-4">
+          <div className="w-11 h-11 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
             <Layers className="w-5 h-5" />
           </div>
           <div>
@@ -269,34 +312,46 @@ export default function ApprovalsPage() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => setTypeFilter("")}
-            className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors ${
+            className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all ${
               typeFilter === ""
-                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                : "bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800"
+                ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm shadow-indigo-950/50"
+                : "bg-[#0d111a] text-slate-400 hover:text-slate-200 border border-slate-800"
             }`}
           >
             All Proposals ({changes.length})
           </button>
           <button
             onClick={() => setTypeFilter("NEW_PRODUCT")}
-            className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors ${
+            className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all ${
               typeFilter === "NEW_PRODUCT"
-                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                : "bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800"
+                ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm shadow-indigo-950/50"
+                : "bg-[#0d111a] text-slate-400 hover:text-slate-200 border border-slate-800"
             }`}
           >
             New Offerings ({newProductCount})
           </button>
           <button
             onClick={() => setTypeFilter("PRICE_CHANGE")}
-            className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors ${
+            className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all ${
               typeFilter === "PRICE_CHANGE"
-                ? "bg-blue-500/20 text-blue-300 border border-blue-500/30"
-                : "bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800"
+                ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm shadow-indigo-950/50"
+                : "bg-[#0d111a] text-slate-400 hover:text-slate-200 border border-slate-800"
             }`}
           >
             Price Changes ({priceChangeCount})
           </button>
+          {otherCount > 0 && (
+            <button
+              onClick={() => setTypeFilter("PRODUCT_UPDATE")}
+              className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all ${
+                typeFilter === "PRODUCT_UPDATE"
+                  ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm shadow-indigo-950/50"
+                  : "bg-[#0d111a] text-slate-400 hover:text-slate-200 border border-slate-800"
+              }`}
+            >
+              Metadata Updates ({otherCount})
+            </button>
+          )}
         </div>
 
         {/* Provider Filter */}
@@ -304,7 +359,7 @@ export default function ApprovalsPage() {
           <select
             value={providerFilter ?? ""}
             onChange={(e) => setProviderFilter(e.target.value ? Number(e.target.value) : undefined)}
-            className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
+            className="w-full px-3 py-2 bg-[#0d111a] border border-slate-800 rounded-xl text-xs text-slate-200 focus:outline-none focus:border-indigo-500 transition-colors"
           >
             <option value="">All Providers ({providers.length})</option>
             {providers.map((p) => (
@@ -318,10 +373,10 @@ export default function ApprovalsPage() {
 
       {/* Main Content Area */}
       {isLoading ? (
-        <Card className="border-slate-800/80 bg-slate-900/60 p-6 space-y-4">
-          <Skeleton className="h-10 w-full rounded-xl" />
-          <Skeleton className="h-20 w-full rounded-xl" />
-          <Skeleton className="h-20 w-full rounded-xl" />
+        <Card className="border-slate-800/80 bg-[#0d111a] p-6 space-y-4">
+          <Skeleton className="h-10 w-full rounded-xl bg-slate-800/50" />
+          <Skeleton className="h-20 w-full rounded-xl bg-slate-800/50" />
+          <Skeleton className="h-20 w-full rounded-xl bg-slate-800/50" />
         </Card>
       ) : isError ? (
         <Card className="border-red-900/40 bg-red-950/20 p-6">
@@ -333,7 +388,7 @@ export default function ApprovalsPage() {
                 <p className="text-xs text-red-300/80">{(error as ApiError)?.message || "Server error"}</p>
               </div>
             </div>
-            <Button variant="outline" size="sm" onClick={() => refetch()} className="gap-2">
+            <Button variant="outline" size="sm" onClick={() => refetch()} className="gap-2 border-slate-800 bg-[#0d111a]">
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Retry</span>
             </Button>
@@ -341,7 +396,7 @@ export default function ApprovalsPage() {
         </Card>
       ) : changes.length === 0 ? (
         <EmptyState
-          icon={<ShieldCheck className="w-12 h-12 text-emerald-400" />}
+          icon={<ShieldCheck className="w-12 h-12 text-indigo-400" />}
           title="All Caught Up!"
           description={
             typeFilter || providerFilter
@@ -356,108 +411,480 @@ export default function ApprovalsPage() {
             const current = ch.current_data || {};
             const isNewProduct = ch.change_type === "NEW_PRODUCT";
             const isPriceChange = ch.change_type === "PRICE_CHANGE";
+            const isProductUpdate = ch.change_type === "PRODUCT_UPDATE";
+            const isExpanded = expandedIds.has(ch.id);
+
+            // Clean descriptions for both card snippet and diff drawer
+            const rawDescription = proposed.description || current.description || "";
+            const cleanDescription = cleanTelegramHtml(rawDescription);
+            const cleanCurrDescription = cleanTelegramHtml(current.description || "");
+            const cleanPropDescription = cleanTelegramHtml(proposed.description || "");
+
+            // Price change financial metrics
+            const currPrice = parseFloat(current.customer_price || "0");
+            const propPrice = parseFloat(proposed.customer_price ?? proposed.suggested_price ?? "0");
+            const priceDelta = propPrice - currPrice;
+            const pricePct = currPrice > 0 ? ((priceDelta / currPrice) * 100) : 0;
+
+            const currCost = parseFloat(current.supplier_cost || "0");
+            const propCost = parseFloat(proposed.supplier_cost || "0");
+            const costDelta = propCost - currCost;
+            const costPct = currCost > 0 ? ((costDelta / currCost) * 100) : 0;
+
+            const currMargin = currPrice - currCost;
+            const propMargin = propPrice - propCost;
+            const marginDelta = propMargin - currMargin;
+            const propMarginPct = propPrice > 0 ? ((propMargin / propPrice) * 100) : 0;
+
+            // Metadata changes detection
+            const nameChanged = Boolean(current.name && proposed.name && current.name !== proposed.name);
+            const durationChanged = Boolean(current.duration !== proposed.duration && (current.duration || proposed.duration));
+            const deliveryChanged = Boolean(current.delivery_type !== proposed.delivery_type && (current.delivery_type || proposed.delivery_type));
+            const descChanged = Boolean(cleanCurrDescription !== cleanPropDescription && (cleanCurrDescription || cleanPropDescription));
+
+            // New product financials
+            const newCost = parseFloat(proposed.supplier_cost || "0");
+            const newPrice = parseFloat(proposed.customer_price ?? proposed.suggested_price ?? "0");
+            const newMargin = newPrice - newCost;
+            const newMarginPct = newPrice > 0 ? ((newMargin / newPrice) * 100) : 0;
 
             return (
               <Card
                 key={ch.id}
-                className="border-slate-800/90 bg-slate-900/70 p-5 rounded-2xl shadow-lg hover:border-slate-700/80 transition-all"
+                className="border-slate-800/90 bg-[#0d111a] rounded-2xl shadow-lg hover:border-slate-700/80 transition-all overflow-hidden"
               >
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                  {/* Left Column: Info & Provider */}
-                  <div className="space-y-2 max-w-xl">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-950/60 text-emerald-300 border border-emerald-800/60">
-                        {ch.provider_name || `Provider #${ch.provider_id}`}
-                      </span>
+                <div className="p-5">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    {/* Left Column: Info & Provider */}
+                    <div className="space-y-2 max-w-xl min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-950/60 text-indigo-300 border border-indigo-800/60">
+                          {ch.provider_name || `Provider #${ch.provider_id}`}
+                        </span>
 
-                      {isNewProduct && (
-                        <Badge variant="success">New Offering</Badge>
-                      )}
-                      {isPriceChange && (
-                        <Badge variant="neutral">Price Change</Badge>
-                      )}
-                      {!isNewProduct && !isPriceChange && (
-                        <Badge variant="warning">{ch.change_type}</Badge>
-                      )}
+                        {isNewProduct && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-950/60 text-emerald-300 border border-emerald-800/60">
+                            <Sparkles className="w-3 h-3" />
+                            <span>New Offering</span>
+                          </span>
+                        )}
+                        {isPriceChange && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-blue-950/60 text-blue-300 border border-blue-800/60">
+                            <TrendingUp className="w-3 h-3" />
+                            <span>Price Change</span>
+                          </span>
+                        )}
+                        {isProductUpdate && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-950/60 text-amber-300 border border-amber-800/60">
+                            <Sliders className="w-3 h-3" />
+                            <span>Product Update</span>
+                          </span>
+                        )}
+                        {!isNewProduct && !isPriceChange && !isProductUpdate && (
+                          <Badge variant="warning">{ch.change_type}</Badge>
+                        )}
 
-                      <span className="text-[11px] font-mono text-slate-500">
-                        Supplier ID: {ch.supplier_product_id}
+                        <span className="text-[11px] font-mono text-slate-500">
+                          Supplier ID: {ch.supplier_product_id}
+                        </span>
+                      </div>
+
+                      <h3 className="text-base font-bold text-white truncate">
+                        {ch.product_name || proposed.name || "Product Offering"}
+                      </h3>
+
+                      {cleanDescription && (
+                        <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
+                          {cleanDescription.replace(/\n+/g, " • ")}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Middle Column: Visual Delta & Financial Metrics */}
+                    <div className="p-3.5 rounded-xl bg-[#090d16] border border-slate-800/90 shrink-0 min-w-[280px]">
+                      {isNewProduct ? (
+                        <div className="space-y-2 text-xs">
+                          <div className="grid grid-cols-2 gap-3">
+                            <div>
+                              <span className="text-slate-500 block text-[10px] uppercase font-semibold">Procurement Cost</span>
+                              <span className="font-mono text-slate-300 font-medium">
+                                {formatMoney(newCost, proposed.currency || "EGP")}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500 block text-[10px] uppercase font-semibold">Customer Price</span>
+                              <span className="font-mono font-bold text-emerald-400">
+                                {formatMoney(newPrice, proposed.currency || "EGP")}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between pt-1 border-t border-slate-800/60 text-[11px]">
+                            <span className="text-slate-400">Est. Profit Margin</span>
+                            <span className="font-mono font-semibold text-indigo-300">
+                              +{formatMoney(newMargin, "EGP")} ({newMarginPct.toFixed(1)}%)
+                            </span>
+                          </div>
+                        </div>
+                      ) : isPriceChange ? (
+                        <div className="space-y-2 text-xs">
+                          {/* Price Before -> After */}
+                          <div className="flex items-center justify-between gap-3">
+                            <div>
+                              <span className="text-slate-500 block text-[10px] uppercase font-semibold">Store Price</span>
+                              <span className="font-mono text-slate-400 line-through">
+                                {formatMoney(currPrice, current.currency || "EGP")}
+                              </span>
+                            </div>
+                            <ArrowRight className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                            <div className="text-right">
+                              <span className="text-slate-500 block text-[10px] uppercase font-semibold">Proposed Price</span>
+                              <span className="font-mono font-bold text-white">
+                                {formatMoney(propPrice, proposed.currency || "EGP")}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Delta Badges & Supplier Cost */}
+                          <div className="flex items-center justify-between pt-1.5 border-t border-slate-800/60 text-[11px]">
+                            <span className="text-slate-400 flex items-center gap-1">
+                              <span>Delta:</span>
+                              <span className={`font-mono font-semibold flex items-center gap-0.5 ${
+                                priceDelta > 0 ? "text-emerald-400" : priceDelta < 0 ? "text-amber-400" : "text-slate-300"
+                              }`}>
+                                {priceDelta > 0 ? (
+                                  <TrendingUp className="w-3 h-3" />
+                                ) : priceDelta < 0 ? (
+                                  <TrendingDown className="w-3 h-3" />
+                                ) : null}
+                                {priceDelta > 0 ? "+" : ""}{formatMoney(priceDelta, "EGP")} ({pricePct > 0 ? "+" : ""}{pricePct.toFixed(1)}%)
+                              </span>
+                            </span>
+                            <span className="text-[10px] text-slate-500 font-mono">
+                              Cost: {formatMoney(currCost, "EGP")} → {formatMoney(propCost, "EGP")}
+                            </span>
+                          </div>
+                        </div>
+                      ) : isProductUpdate ? (
+                        <div className="space-y-1.5 text-xs">
+                          <span className="text-slate-500 block text-[10px] uppercase font-semibold">Detected Metadata Changes</span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {nameChanged && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-indigo-950/60 text-indigo-300 border border-indigo-800/50">
+                                <Tag className="w-2.5 h-2.5" />
+                                <span>Name Changed</span>
+                              </span>
+                            )}
+                            {durationChanged && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-violet-950/60 text-violet-300 border border-violet-800/50">
+                                <Clock className="w-2.5 h-2.5" />
+                                <span>Duration: {current.duration || "None"} → {proposed.duration || "None"}</span>
+                              </span>
+                            )}
+                            {deliveryChanged && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-blue-950/60 text-blue-300 border border-blue-800/50">
+                                <Truck className="w-2.5 h-2.5" />
+                                <span>Delivery: {current.delivery_type || "None"} → {proposed.delivery_type || "None"}</span>
+                              </span>
+                            )}
+                            {descChanged && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-amber-950/60 text-amber-300 border border-amber-800/50">
+                                <FileText className="w-2.5 h-2.5" />
+                                <span>Description Updated</span>
+                              </span>
+                            )}
+                            {!nameChanged && !durationChanged && !deliveryChanged && !descChanged && (
+                              <span className="text-[11px] text-slate-400">
+                                Upstream metadata refreshed
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="text-xs text-slate-400">
+                          <span>Metadata proposal pending review</span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Right Column: Actions */}
+                    <div className="flex items-center gap-2 justify-end shrink-0">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => toggleExpand(ch.id)}
+                        className={`gap-1.5 border-slate-800 text-xs transition-colors ${
+                          isExpanded
+                            ? "bg-indigo-950/50 text-indigo-300 border-indigo-800/60"
+                            : "bg-[#090d16] text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>{isExpanded ? "Hide Diff" : "Inspect Diff"}</span>
+                        {isExpanded ? (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        )}
+                      </Button>
+
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleOpenReject(ch)}
+                        className="gap-1.5 text-red-400 hover:text-red-300 hover:bg-red-950/30 border-red-900/40 bg-[#090d16]"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>Reject</span>
+                      </Button>
+
+                      <Button
+                        size="sm"
+                        onClick={() => handleOpenApprove(ch)}
+                        className="gap-1.5 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white shadow-md shadow-indigo-950/50"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Approve & Publish</span>
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Expandable Side-by-Side Diff Drawer */}
+                {isExpanded && (
+                  <div className="border-t border-slate-800/80 bg-[#070a11] p-5 space-y-4 animate-in slide-in-from-top-2 duration-200">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+                        <Sliders className="w-4 h-4 text-indigo-400" />
+                        <span>Side-by-Side Field Comparison</span>
+                      </h4>
+                      <span className="text-[11px] text-slate-500 font-mono">
+                        Synced: {ch.updated_at ? new Date(ch.updated_at).toLocaleString() : "Recently"}
                       </span>
                     </div>
 
-                    <h3 className="text-base font-bold text-white">
-                      {ch.product_name || proposed.name || "Product Offering"}
-                    </h3>
+                    {/* Comparison Table */}
+                    <div className="overflow-x-auto rounded-xl border border-slate-800/80">
+                      <table className="w-full text-left text-xs text-slate-300">
+                        <thead className="bg-[#0b0f19] text-[11px] uppercase tracking-wider text-slate-400 border-b border-slate-800/80">
+                          <tr>
+                            <th className="p-3 font-semibold">Attribute</th>
+                            <th className="p-3 font-semibold">Current (Live Store)</th>
+                            <th className="p-3 font-semibold">Proposed (Supplier Sync)</th>
+                            <th className="p-3 font-semibold">Delta / Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/60 bg-[#080c14]">
+                          {/* Product Name */}
+                          <tr className={nameChanged ? "bg-indigo-950/20" : ""}>
+                            <td className="p-3 font-medium text-slate-400 flex items-center gap-1.5">
+                              <Tag className="w-3.5 h-3.5 text-slate-500" />
+                              <span>Name</span>
+                            </td>
+                            <td className="p-3 text-slate-300">{current.name || ch.product_name || "—"}</td>
+                            <td className="p-3 font-medium text-white">{proposed.name || ch.product_name || "—"}</td>
+                            <td className="p-3">
+                              {nameChanged ? (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-500/20 text-indigo-300">
+                                  Updated
+                                </span>
+                              ) : (
+                                <span className="text-slate-500 text-[11px]">Unchanged</span>
+                              )}
+                            </td>
+                          </tr>
 
-                    {proposed.description && (
-                      <p className="text-xs text-slate-400 line-clamp-2">
-                        {proposed.description}
-                      </p>
+                          {/* Customer Selling Price */}
+                          <tr className={isPriceChange ? "bg-blue-950/20" : ""}>
+                            <td className="p-3 font-medium text-slate-400 flex items-center gap-1.5">
+                              <DollarSign className="w-3.5 h-3.5 text-slate-500" />
+                              <span>Customer Price</span>
+                            </td>
+                            <td className="p-3 font-mono text-slate-300">
+                              {current.customer_price ? formatMoney(currPrice, current.currency || "EGP") : "—"}
+                            </td>
+                            <td className="p-3 font-mono font-bold text-emerald-400">
+                              {proposed.customer_price || proposed.suggested_price
+                                ? formatMoney(propPrice, proposed.currency || "EGP")
+                                : "—"}
+                            </td>
+                            <td className="p-3">
+                              {isPriceChange ? (
+                                <span className={`font-mono text-xs font-semibold ${
+                                  priceDelta > 0 ? "text-emerald-400" : priceDelta < 0 ? "text-amber-400" : "text-slate-400"
+                                }`}>
+                                  {priceDelta > 0 ? "+" : ""}{formatMoney(priceDelta, "EGP")} ({pricePct > 0 ? "+" : ""}{pricePct.toFixed(1)}%)
+                                </span>
+                              ) : isNewProduct ? (
+                                <span className="text-emerald-400 text-[11px] font-semibold">New Price</span>
+                              ) : (
+                                <span className="text-slate-500 text-[11px]">Unchanged</span>
+                              )}
+                            </td>
+                          </tr>
+
+                          {/* Supplier Cost */}
+                          <tr className={costDelta !== 0 ? "bg-indigo-950/10" : ""}>
+                            <td className="p-3 font-medium text-slate-400 flex items-center gap-1.5">
+                              <Percent className="w-3.5 h-3.5 text-slate-500" />
+                              <span>Supplier Cost</span>
+                            </td>
+                            <td className="p-3 font-mono text-slate-400">
+                              {current.supplier_cost ? formatMoney(currCost, current.currency || "EGP") : "—"}
+                            </td>
+                            <td className="p-3 font-mono font-medium text-slate-200">
+                              {proposed.supplier_cost ? formatMoney(propCost, proposed.currency || "EGP") : "—"}
+                            </td>
+                            <td className="p-3">
+                              {costDelta !== 0 ? (
+                                <span className={`font-mono text-xs ${costDelta > 0 ? "text-amber-400" : "text-emerald-400"}`}>
+                                  {costDelta > 0 ? "+" : ""}{formatMoney(costDelta, "EGP")} ({costPct > 0 ? "+" : ""}{costPct.toFixed(1)}%)
+                                </span>
+                              ) : isNewProduct ? (
+                                <span className="text-slate-400 text-[11px]">Base Cost</span>
+                              ) : (
+                                <span className="text-slate-500 text-[11px]">Unchanged</span>
+                              )}
+                            </td>
+                          </tr>
+
+                          {/* Unit Profit Margin */}
+                          {(currPrice > 0 || propPrice > 0) && (
+                            <tr>
+                              <td className="p-3 font-medium text-slate-400 flex items-center gap-1.5">
+                                <TrendingUp className="w-3.5 h-3.5 text-slate-500" />
+                                <span>Unit Profit Margin</span>
+                              </td>
+                              <td className="p-3 font-mono text-slate-400">
+                                {currPrice > 0 ? `${formatMoney(currMargin, "EGP")} (${((currMargin / currPrice) * 100).toFixed(1)}%)` : "—"}
+                              </td>
+                              <td className="p-3 font-mono font-semibold text-indigo-300">
+                                {propPrice > 0 ? `${formatMoney(propMargin, "EGP")} (${propMarginPct.toFixed(1)}%)` : "—"}
+                              </td>
+                              <td className="p-3">
+                                {isPriceChange ? (
+                                  <span className={`font-mono text-xs font-semibold ${
+                                    marginDelta >= 0 ? "text-emerald-400" : "text-red-400"
+                                  }`}>
+                                    {marginDelta >= 0 ? "+" : ""}{formatMoney(marginDelta, "EGP")} margin shift
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-500 text-[11px]">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          )}
+
+                          {/* Duration */}
+                          <tr className={durationChanged ? "bg-violet-950/20" : ""}>
+                            <td className="p-3 font-medium text-slate-400 flex items-center gap-1.5">
+                              <Clock className="w-3.5 h-3.5 text-slate-500" />
+                              <span>Duration</span>
+                            </td>
+                            <td className="p-3 text-slate-300">{current.duration || "None"}</td>
+                            <td className="p-3 font-medium text-white">{proposed.duration || "None"}</td>
+                            <td className="p-3">
+                              {durationChanged ? (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-violet-500/20 text-violet-300">
+                                  Changed
+                                </span>
+                              ) : (
+                                <span className="text-slate-500 text-[11px]">Unchanged</span>
+                              )}
+                            </td>
+                          </tr>
+
+                          {/* Delivery Type */}
+                          <tr className={deliveryChanged ? "bg-blue-950/20" : ""}>
+                            <td className="p-3 font-medium text-slate-400 flex items-center gap-1.5">
+                              <Truck className="w-3.5 h-3.5 text-slate-500" />
+                              <span>Delivery Type</span>
+                            </td>
+                            <td className="p-3 text-slate-300">{current.delivery_type || "None"}</td>
+                            <td className="p-3 font-medium text-white">{proposed.delivery_type || "None"}</td>
+                            <td className="p-3">
+                              {deliveryChanged ? (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-500/20 text-blue-300">
+                                  Changed
+                                </span>
+                              ) : (
+                                <span className="text-slate-500 text-[11px]">Unchanged</span>
+                              )}
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Side-by-Side Clean Description View */}
+                    {(cleanPropDescription || cleanCurrDescription) && (
+                      <div className="space-y-2 pt-2">
+                        <h5 className="text-xs font-semibold text-slate-300 flex items-center gap-2">
+                          <FileText className="w-3.5 h-3.5 text-indigo-400" />
+                          <span>Sanitized Description Comparison</span>
+                          {descChanged && (
+                            <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                              Content Modified
+                            </span>
+                          )}
+                        </h5>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          <div className="p-3 rounded-xl bg-[#090d16] border border-slate-800/80">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 block mb-1">
+                              Current Store Description
+                            </span>
+                            <p className="text-xs text-slate-400 whitespace-pre-line leading-relaxed max-h-48 overflow-y-auto pr-1">
+                              {cleanCurrDescription || <span className="italic text-slate-600">No previous description</span>}
+                            </p>
+                          </div>
+                          <div className="p-3 rounded-xl bg-[#090d16] border border-indigo-900/40">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-indigo-400 block mb-1">
+                              Proposed Supplier Description (Cleaned)
+                            </span>
+                            <p className="text-xs text-slate-200 whitespace-pre-line leading-relaxed max-h-48 overflow-y-auto pr-1">
+                              {cleanPropDescription || <span className="italic text-slate-600">No description proposed</span>}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Additional Supplier Metadata details */}
+                    {proposed.product_metadata && (
+                      <div className="p-3 rounded-xl bg-[#090d16] border border-slate-800/60 flex flex-wrap items-center gap-x-6 gap-y-2 text-[11px] text-slate-400">
+                        {proposed.product_metadata.supplier_source_cost && (
+                          <div>
+                            <span className="text-slate-500">Source Cost: </span>
+                            <span className="font-mono text-slate-300">
+                              {proposed.product_metadata.supplier_source_cost} {proposed.product_metadata.supplier_currency || ""}
+                            </span>
+                          </div>
+                        )}
+                        {proposed.product_metadata.supplier_source_cost_usdt && (
+                          <div>
+                            <span className="text-slate-500">Cost (USDT): </span>
+                            <span className="font-mono text-slate-300">
+                              ${proposed.product_metadata.supplier_source_cost_usdt}
+                            </span>
+                          </div>
+                        )}
+                        {proposed.product_metadata.exchange_rate_at_sync && (
+                          <div>
+                            <span className="text-slate-500">Sync FX Rate: </span>
+                            <span className="font-mono text-slate-300">
+                              {proposed.product_metadata.exchange_rate_at_sync} EGP/USD
+                            </span>
+                          </div>
+                        )}
+                        <div>
+                          <span className="text-slate-500">Provider: </span>
+                          <span className="text-slate-300 font-medium">
+                            {ch.provider_name || `ID #${ch.provider_id}`}
+                          </span>
+                        </div>
+                      </div>
                     )}
                   </div>
-
-                  {/* Middle Column: Diff Visualization */}
-                  <div className="flex items-center gap-4 p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">
-                    {isNewProduct ? (
-                      <div className="grid grid-cols-2 gap-4 text-xs">
-                        <div>
-                          <span className="text-slate-500 block text-[10px] uppercase">Supplier Cost</span>
-                          <span className="font-mono text-slate-300">
-                            {formatMoney(proposed.supplier_cost, proposed.currency || "EGP")}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-slate-500 block text-[10px] uppercase">Selling Price</span>
-                          <span className="font-mono font-semibold text-emerald-400">
-                            {formatMoney(proposed.customer_price, proposed.currency || "EGP")}
-                          </span>
-                        </div>
-                      </div>
-                    ) : isPriceChange ? (
-                      <div className="flex items-center gap-4 text-xs">
-                        <div>
-                          <span className="text-slate-500 block text-[10px] uppercase">Current Price</span>
-                          <span className="font-mono text-slate-400 line-through">
-                            {formatMoney(current.customer_price, current.currency || "EGP")}
-                          </span>
-                        </div>
-                        <ArrowRight className="w-4 h-4 text-slate-600" />
-                        <div>
-                          <span className="text-slate-500 block text-[10px] uppercase">Proposed Price</span>
-                          <span className="font-mono font-semibold text-emerald-400">
-                            {formatMoney(proposed.customer_price, proposed.currency || "EGP")}
-                          </span>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="text-xs text-slate-400">
-                        <span>Metadata proposal pending review</span>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Right Column: Actions */}
-                  <div className="flex items-center gap-2 justify-end shrink-0">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => handleOpenReject(ch)}
-                      className="gap-1.5 text-red-400 hover:text-red-300 hover:bg-red-950/30 border-red-900/40"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      <span>Reject</span>
-                    </Button>
-
-                    <Button
-                      size="sm"
-                      onClick={() => handleOpenApprove(ch)}
-                      className="gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Approve & Publish</span>
-                    </Button>
-                  </div>
-                </div>
+                )}
               </Card>
             );
           })}
@@ -476,13 +903,14 @@ export default function ApprovalsPage() {
               variant="outline"
               onClick={() => setApprovingChange(null)}
               disabled={approveMutation.isPending}
+              className="border-slate-800 bg-[#0d111a]"
             >
               Cancel
             </Button>
             <Button
               onClick={handleConfirmApprove}
               loading={approveMutation.isPending}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white"
+              className="bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white shadow-md shadow-indigo-950/50"
             >
               Confirm Approval
             </Button>
@@ -490,8 +918,8 @@ export default function ApprovalsPage() {
         }
       >
         <div className="space-y-4">
-          <div className="p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-800/60 text-xs text-emerald-200 space-y-1">
-            <span className="font-semibold block text-emerald-300">Atomic Catalog Publication</span>
+          <div className="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-800/60 text-xs text-indigo-200 space-y-1">
+            <span className="font-semibold block text-indigo-300">Atomic Catalog Publication</span>
             <p>
               Approving this change will atomically update or create the product in the official customer catalog.
               The product will instantly become available for browsing and purchasing in the store.
@@ -507,7 +935,7 @@ export default function ApprovalsPage() {
               placeholder="e.g., Verified supplier price and margins"
               value={actionNote}
               onChange={(e) => setActionNote(e.target.value)}
-              className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+              className="w-full px-3 py-2 bg-[#090d16] border border-slate-800 rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
             />
           </div>
         </div>
@@ -525,6 +953,7 @@ export default function ApprovalsPage() {
               variant="outline"
               onClick={() => setRejectingChange(null)}
               disabled={rejectMutation.isPending}
+              className="border-slate-800 bg-[#0d111a]"
             >
               Cancel
             </Button>
@@ -556,7 +985,7 @@ export default function ApprovalsPage() {
               placeholder="e.g., Unprofitable margin, duplicate offering, or discontinued"
               value={actionNote}
               onChange={(e) => setActionNote(e.target.value)}
-              className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-red-500"
+              className="w-full px-3 py-2 bg-[#090d16] border border-slate-800 rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-red-500"
             />
           </div>
         </div>
@@ -574,13 +1003,14 @@ export default function ApprovalsPage() {
               variant="outline"
               onClick={() => setIsBatchApproveOpen(false)}
               disabled={batchApproveMutation.isPending}
+              className="border-slate-800 bg-[#0d111a]"
             >
               Cancel
             </Button>
             <Button
               onClick={handleConfirmBatchApprove}
               loading={batchApproveMutation.isPending}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white"
+              className="bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white shadow-md shadow-indigo-950/50"
             >
               Approve All {changes.length} Changes
             </Button>
@@ -588,7 +1018,7 @@ export default function ApprovalsPage() {
         }
       >
         <div className="space-y-4">
-          <div className="p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-800/60 text-xs text-emerald-200">
+          <div className="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-800/60 text-xs text-indigo-200">
             <p>
               This operation will publish all {changes.length} pending proposals from all providers directly into the official Product catalog.
             </p>
@@ -603,7 +1033,7 @@ export default function ApprovalsPage() {
               placeholder="e.g., Bulk approved initial multi-provider sync"
               value={actionNote}
               onChange={(e) => setActionNote(e.target.value)}
-              className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+              className="w-full px-3 py-2 bg-[#090d16] border border-slate-800 rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
             />
           </div>
         </div>
