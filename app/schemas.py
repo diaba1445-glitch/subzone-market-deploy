@@ -177,6 +177,9 @@ class AdminProductListItem(BaseModel):
     currency: str
     availability: bool
     stock: int | None = None
+    balance_capacity: int | None = None
+    purchasable_quantity: int | None = None
+    is_purchasable: bool | None = None
     store_visible: bool
     display_order: int
     is_active: bool
@@ -195,6 +198,8 @@ class AdminProductListResponse(BaseModel):
     pages: int
     available_count: int = 0
     out_of_stock_count: int = 0
+    balance_purchasable_count: int = 0
+    provider_balances: dict[str, str] = Field(default_factory=dict)
 
 
 class AdminProductDetailResponse(AdminProductListItem):

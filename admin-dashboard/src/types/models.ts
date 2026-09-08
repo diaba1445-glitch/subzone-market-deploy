@@ -42,6 +42,9 @@ export interface AdminProductListItem {
   currency: string;
   availability: boolean;
   stock?: number | null;
+  balance_capacity?: number | null;
+  purchasable_quantity?: number | null;
+  is_purchasable?: boolean | null;
   store_visible: boolean;
   display_order: number;
   is_active: boolean;

@@ -9,6 +9,7 @@ export interface ListProductsParams {
   provider_id?: number;
   is_active?: boolean;
   availability?: boolean;
+  purchasable_only?: boolean;
   store_visible?: boolean;
   search?: string;
   sort_by?: string;

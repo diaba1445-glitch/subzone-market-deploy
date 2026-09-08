@@ -23,6 +23,7 @@ from ..schemas import (
     AdminProductUpdateRequest,
 )
 from ..services.admin_audit import log_admin_audit
+from ..services.capacity import SupplierCapacityService
 from ..services.catalog import CatalogService
 
 router = APIRouter(prefix="/api/v1/admin/products", tags=["Admin Products"])
@@ -45,37 +46,30 @@ def _get_client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def _extract_stock(p: Product) -> int | None:
-    meta = p.product_metadata or {}
-    if not isinstance(meta, dict):
-        return None
-    raw = meta.get("supplier_raw")
-    if isinstance(raw, dict) and raw.get("stock") is not None:
+def _extract_stock(product: Product) -> int | None:
+    """Safely extract integer stock count from product metadata across all providers."""
+    meta = product.product_metadata or {}
+    raw = meta.get("supplier_raw") or {}
+    stock_val = meta.get("supplier_stock") if meta.get("supplier_stock") is not None else raw.get("stock")
+    if stock_val is not None:
         try:
-            return int(raw["stock"])
-        except (ValueError, TypeError):
-            pass
-    if meta.get("supplier_stock") is not None:
-        try:
-            return int(meta["supplier_stock"])
+            return int(stock_val)
         except (ValueError, TypeError):
             pass
     return None
 
 
-@router.get("", response_model=AdminProductListResponse, summary="List all products (paginated, searchable, filterable)")
+@router.get("", response_model=AdminProductListResponse, summary="List products with filters")
 def list_products(
-    # Pagination
-    page: int = Query(1, ge=1),
-    page_size: int = Query(25, ge=1, le=200),
-    # Search
-    search: str | None = Query(default=None, description="Search name, custom_name, or supplier_product_id"),
-    # Filters
+    page: int = Query(default=1, ge=1, description="Page number"),
+    page_size: int = Query(default=20, ge=1, le=100, description="Page size"),
+    search: str | None = Query(default=None, description="Search by name, custom_name, or supplier_product_id"),
     category_id: int | None = Query(default=None),
     provider_id: int | None = Query(default=None),
     is_active: bool | None = Query(default=None),
     store_visible: bool | None = Query(default=None),
     availability: bool | None = Query(default=None),
+    purchasable_only: bool | None = Query(default=None, description="Filter by balance purchasable status"),
     # Sorting
     sort_by: str = Query(default="display_order", description="Sort field"),
     sort_dir: str = Query(default="asc", description="asc or desc"),
@@ -85,6 +79,21 @@ def list_products(
     """List products with optional search, filter, sort, and pagination."""
     sort_col = _SORT_FIELDS.get(sort_by, Product.display_order)
     order_expr = sort_col.desc() if sort_dir == "desc" else sort_col.asc()
+
+    # Pre-compute capacity and wallet balances for active products
+    settings = get_settings()
+    capacity_svc = SupplierCapacityService(db, settings)
+    all_active_products = list(db.scalars(select(Product).where(Product.is_active.is_(True))))
+    active_capacities = capacity_svc.get_category_capacities(all_active_products)
+    balance_purchasable_count = sum(1 for c in active_capacities.values() if c.is_purchasable)
+
+    provider_balances: dict[str, str] = {}
+    snap_ix = capacity_svc.get_capacity_snapshot(provider_slug="insightx")
+    if snap_ix and snap_ix.balance_usdt is not None:
+        provider_balances["insightx"] = f"{snap_ix.balance_usdt:.2f} USDT"
+    snap_res = capacity_svc.get_capacity_snapshot(provider_slug="reseller")
+    if snap_res and snap_res.balance_usdt is not None:
+        provider_balances["reseller"] = f"{snap_res.balance_usdt:.2f} EGP"
 
     q = select(Product)
 
@@ -107,13 +116,26 @@ def list_products(
         q = q.where(Product.store_visible.is_(store_visible))
     if availability is not None:
         q = q.where(Product.availability.is_(availability))
+    if purchasable_only:
+        purchasable_ids = [pid for pid, c in active_capacities.items() if c.is_purchasable]
+        q = q.where(Product.id.in_(purchasable_ids))
 
     total = db.scalar(select(func.count()).select_from(q.subquery()))
     total = total or 0
     pages = math.ceil(total / page_size) if total > 0 else 1
     offset = (page - 1) * page_size
 
-    products = list(db.scalars(q.order_by(order_expr, Product.id.asc()).offset(offset).limit(page_size)))
+    if sort_by == "display_order":
+        # Visible products come first in storefront sequence; hidden/inactive products are placed at the bottom
+        order_clauses = [
+            Product.store_visible.desc(),
+            Product.is_active.desc(),
+            order_expr,
+            Product.id.asc(),
+        ]
+        products = list(db.scalars(q.order_by(*order_clauses).offset(offset).limit(page_size)))
+    else:
+        products = list(db.scalars(q.order_by(order_expr, Product.id.asc()).offset(offset).limit(page_size)))
 
     # Global active stock counts for KPI badges
     available_count = db.scalar(
@@ -127,6 +149,11 @@ def list_products(
     for p in products:
         item = AdminProductListItem.model_validate(p)
         item.stock = _extract_stock(p)
+        cap = active_capacities.get(p.id)
+        if cap:
+            item.balance_capacity = cap.balance_capacity
+            item.purchasable_quantity = cap.available_quantity
+            item.is_purchasable = cap.is_purchasable
         items.append(item)
 
     return AdminProductListResponse(
@@ -137,6 +164,8 @@ def list_products(
         pages=pages,
         available_count=available_count,
         out_of_stock_count=out_of_stock_count,
+        balance_purchasable_count=balance_purchasable_count,
+        provider_balances=provider_balances,
     )
 
 

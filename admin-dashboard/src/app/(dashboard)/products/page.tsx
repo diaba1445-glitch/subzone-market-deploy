@@ -45,6 +45,9 @@ import {
   EyeOff,
   CheckCircle,
   XCircle,
+  Zap,
+  AlertCircle,
+  Wallet,
 } from "lucide-react";
 
 export default function ProductsPage() {
@@ -63,6 +66,7 @@ export default function ProductsPage() {
   const [isActiveFilter, setIsActiveFilter] = useState<boolean | undefined>(undefined);
   const [storeVisibleFilter, setStoreVisibleFilter] = useState<boolean | undefined>(undefined);
   const [availabilityFilter, setAvailabilityFilter] = useState<boolean | undefined>(undefined);
+  const [purchasableOnlyFilter, setPurchasableOnlyFilter] = useState<boolean | undefined>(undefined);
 
   // Debounce search input
   useEffect(() => {
@@ -123,6 +127,7 @@ export default function ProductsPage() {
       isActiveFilter,
       storeVisibleFilter,
       availabilityFilter,
+      purchasableOnlyFilter,
       viewMode,
     ],
     queryFn: () =>
@@ -135,6 +140,7 @@ export default function ProductsPage() {
         is_active: isActiveFilter,
         store_visible: storeVisibleFilter,
         availability: availabilityFilter,
+        purchasable_only: purchasableOnlyFilter,
         sort_by: "display_order",
         sort_dir: "asc",
       }),
@@ -264,6 +270,8 @@ export default function ProductsPage() {
   const totalPages = productsData?.pages || productsData?.total_pages || 1;
   const availableCount = productsData?.available_count ?? 0;
   const outOfStockCount = productsData?.out_of_stock_count ?? 0;
+  const balancePurchasableCount = productsData?.balance_purchasable_count ?? 0;
+  const providerBalances = productsData?.provider_balances ?? {};
 
   const getProviderName = (pId: number) => {
     const prov = providers.find((pr) => pr.id === pId);
@@ -325,15 +333,17 @@ export default function ProductsPage() {
       </div>
 
       {/* Stock & Availability Overview KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        {/* 1. All Products */}
         <button
           type="button"
           onClick={() => {
             setAvailabilityFilter(undefined);
+            setPurchasableOnlyFilter(undefined);
             setPage(1);
           }}
           className={`p-4 rounded-2xl border text-left transition-all ${
-            availabilityFilter === undefined
+            availabilityFilter === undefined && !purchasableOnlyFilter
               ? "bg-slate-900/90 border-slate-700 shadow-md ring-1 ring-slate-600"
               : "bg-slate-950/60 border-slate-800 hover:bg-slate-900/60"
           }`}
@@ -348,14 +358,16 @@ export default function ProductsPage() {
           <span className="text-[11px] text-slate-500 block mt-0.5">Click to show all products</span>
         </button>
 
+        {/* 2. Supplier In Stock */}
         <button
           type="button"
           onClick={() => {
+            setPurchasableOnlyFilter(undefined);
             setAvailabilityFilter(availabilityFilter === true ? undefined : true);
             setPage(1);
           }}
           className={`p-4 rounded-2xl border text-left transition-all ${
-            availabilityFilter === true
+            availabilityFilter === true && !purchasableOnlyFilter
               ? "bg-emerald-950/40 border-emerald-500/60 shadow-md ring-1 ring-emerald-500/50"
               : "bg-slate-950/60 border-slate-800 hover:bg-emerald-950/20"
           }`}
@@ -366,23 +378,63 @@ export default function ProductsPage() {
               <span>Available (In Stock)</span>
             </span>
             <span className="text-[10px] font-semibold text-emerald-300 uppercase bg-emerald-950/80 px-1.5 py-0.5 rounded border border-emerald-800/60">
-              Purchasable
+              Supplier Stock
             </span>
           </div>
           <div className="text-2xl font-bold text-emerald-400 mt-1.5">{availableCount}</div>
           <span className="text-[11px] text-emerald-500/80 block mt-0.5">
-            {availabilityFilter === true ? "Active filter (click to clear)" : "Click to filter in-stock only"}
+            {availabilityFilter === true && !purchasableOnlyFilter ? "Active filter (click to clear)" : "Click to filter in-stock only"}
           </span>
         </button>
 
+        {/* 3. Purchasable via Balance (Source Bots) */}
         <button
           type="button"
           onClick={() => {
+            setAvailabilityFilter(undefined);
+            setPurchasableOnlyFilter(purchasableOnlyFilter ? undefined : true);
+            setPage(1);
+          }}
+          className={`p-4 rounded-2xl border text-left transition-all ${
+            purchasableOnlyFilter
+              ? "bg-cyan-950/50 border-cyan-400/70 shadow-md ring-1 ring-cyan-400/60"
+              : "bg-slate-950/60 border-slate-800 hover:bg-cyan-950/20"
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-cyan-400 font-medium flex items-center gap-1.5">
+              <Zap className="w-3.5 h-3.5 text-cyan-400 fill-cyan-400/20" />
+              <span>Purchasable via Balance</span>
+            </span>
+            <span className="text-[10px] font-semibold text-cyan-300 uppercase bg-cyan-950/80 px-1.5 py-0.5 rounded border border-cyan-800/60">
+              Bot Wallets
+            </span>
+          </div>
+          <div className="text-2xl font-bold text-cyan-400 mt-1.5">{balancePurchasableCount}</div>
+          <div className="flex items-center gap-2 mt-1 text-[10px] text-slate-400 flex-wrap">
+            {providerBalances.insightx && (
+              <span className="bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800 text-slate-300">
+                InsightX: <strong className="text-cyan-300">{providerBalances.insightx}</strong>
+              </span>
+            )}
+            {providerBalances.reseller && (
+              <span className="bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800 text-slate-300">
+                Reseller: <strong className="text-cyan-300">{providerBalances.reseller}</strong>
+              </span>
+            )}
+          </div>
+        </button>
+
+        {/* 4. Out of Stock / Unavailable */}
+        <button
+          type="button"
+          onClick={() => {
+            setPurchasableOnlyFilter(undefined);
             setAvailabilityFilter(availabilityFilter === false ? undefined : false);
             setPage(1);
           }}
           className={`p-4 rounded-2xl border text-left transition-all ${
-            availabilityFilter === false
+            availabilityFilter === false && !purchasableOnlyFilter
               ? "bg-red-950/40 border-red-500/60 shadow-md ring-1 ring-red-500/50"
               : "bg-slate-950/60 border-slate-800 hover:bg-red-950/20"
           }`}
@@ -390,7 +442,7 @@ export default function ProductsPage() {
           <div className="flex items-center justify-between">
             <span className="text-xs text-red-400 font-medium flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-red-400" />
-              <span>Out of Stock (Unavailable)</span>
+              <span>Out of Stock</span>
             </span>
             <span className="text-[10px] font-semibold text-red-300 uppercase bg-red-950/80 px-1.5 py-0.5 rounded border border-red-800/60">
               Zero Stock
@@ -398,7 +450,7 @@ export default function ProductsPage() {
           </div>
           <div className="text-2xl font-bold text-red-400 mt-1.5">{outOfStockCount}</div>
           <span className="text-[11px] text-red-500/80 block mt-0.5">
-            {availabilityFilter === false ? "Active filter (click to clear)" : "Click to filter out-of-stock only"}
+            {availabilityFilter === false && !purchasableOnlyFilter ? "Active filter (click to clear)" : "Click to filter out-of-stock only"}
           </span>
         </button>
       </div>
@@ -468,18 +520,38 @@ export default function ProductsPage() {
         {/* Availability / Stock Filter */}
         <div>
           <select
-            value={availabilityFilter === undefined ? "" : availabilityFilter ? "true" : "false"}
+            value={
+              purchasableOnlyFilter
+                ? "purchasable"
+                : availabilityFilter === undefined
+                ? ""
+                : availabilityFilter
+                ? "true"
+                : "false"
+            }
             onChange={(e) => {
-              setAvailabilityFilter(
-                e.target.value === "" ? undefined : e.target.value === "true"
-              );
+              const val = e.target.value;
+              if (val === "purchasable") {
+                setPurchasableOnlyFilter(true);
+                setAvailabilityFilter(undefined);
+              } else if (val === "true") {
+                setAvailabilityFilter(true);
+                setPurchasableOnlyFilter(undefined);
+              } else if (val === "false") {
+                setAvailabilityFilter(false);
+                setPurchasableOnlyFilter(undefined);
+              } else {
+                setAvailabilityFilter(undefined);
+                setPurchasableOnlyFilter(undefined);
+              }
               setPage(1);
             }}
             className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
           >
             <option value="">All Stock Statuses</option>
-            <option value="true">🟢 In Stock Only ({availableCount})</option>
-            <option value="false">❌ Out of Stock Only ({outOfStockCount})</option>
+            <option value="purchasable">⚡ Purchasable via Balance ({balancePurchasableCount})</option>
+            <option value="true">🟢 In Stock (Supplier) ({availableCount})</option>
+            <option value="false">❌ Out of Stock ({outOfStockCount})</option>
           </select>
         </div>
 
@@ -508,10 +580,12 @@ export default function ProductsPage() {
           <div className="flex items-center gap-2.5">
             <ListOrdered className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>
-              <strong>Storefront Sequence Mode:</strong> Products are listed in their canonical store display sequence across all providers. Position #1 is the first item customers see in the Telegram bot.
+              <strong>Storefront Sequence Mode:</strong> Products are listed in their canonical store display sequence across all providers. Visible products appear first (#1..#N); hidden offerings are placed at the bottom.
             </span>
           </div>
           <div className="flex items-center gap-3 shrink-0 font-mono text-[11px]">
+            <span className="text-cyan-400 font-semibold">⚡ {balancePurchasableCount} Purchasable via Balance</span>
+            <span className="text-slate-600">•</span>
             <span className="text-emerald-400">🟢 {availableCount} In Stock</span>
             <span className="text-slate-600">•</span>
             <span className="text-red-400">❌ {outOfStockCount} Out of Stock</span>
@@ -606,198 +680,241 @@ export default function ProductsPage() {
                   const currentRank = (page - 1) * pageSize + idx + 1;
                   const isFirst = currentRank === 1;
                   const isLast = currentRank === totalProducts;
+                  const isFirstHidden = !p.store_visible && (idx === 0 || products[idx - 1]?.store_visible === true);
 
                   return (
-                    <tr key={p.id} className="hover:bg-slate-800/30 transition-colors">
-                      {/* Storefront Rank Column */}
-                      {viewMode === "storefront" && (
-                        <td className="px-4 py-4 text-center">
-                          <span className="inline-flex items-center justify-center min-w-7 px-2 py-1 rounded-lg text-xs font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                            #{currentRank}
-                          </span>
-                        </td>
+                    <React.Fragment key={p.id}>
+                      {/* Divider when transitioning to hidden products placed at the bottom */}
+                      {isFirstHidden && (
+                        <tr key={`hidden-divider-${p.id}`} className="bg-slate-950/90 border-y-2 border-slate-700/80">
+                          <td colSpan={viewMode === "storefront" ? 8 : 7} className="px-5 py-2.5">
+                            <div className="flex items-center justify-between text-xs text-slate-400">
+                              <div className="flex items-center gap-2 font-medium">
+                                <EyeOff className="w-4 h-4 text-slate-500 shrink-0" />
+                                <span className="text-slate-200 font-semibold">Hidden Products (At Bottom of Catalog)</span>
+                                <span className="text-[11px] text-slate-500 hidden sm:inline">
+                                  — These products are not visible in store and kept at the bottom so they do not interrupt visible storefront sequence.
+                                </span>
+                              </div>
+                              <span className="text-[10px] font-mono uppercase bg-slate-800 px-2 py-0.5 rounded border border-slate-700 text-slate-300">
+                                Off Store
+                              </span>
+                            </div>
+                          </td>
+                        </tr>
                       )}
 
-                      {/* Product Name & Subtitle */}
-                      <td className="px-5 py-4">
-                        <div className="space-y-0.5">
-                          <Link
-                            href={`/products/${p.id}`}
-                            className="font-medium text-slate-100 hover:text-emerald-400 transition-colors flex items-center gap-1.5"
-                          >
-                            <span>{p.custom_name || p.name}</span>
-                          </Link>
-                          {p.custom_name && (
-                            <span className="text-[11px] text-slate-500 block truncate max-w-xs">
-                              Catalog: {p.name}
-                            </span>
-                          )}
-                          <span className="text-[10px] font-mono text-slate-500 block">
-                            ID: {p.supplier_product_id}
-                          </span>
-                        </div>
-                      </td>
-
-                      {/* Provider Badge */}
-                      <td className="px-4 py-4">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700/60">
-                          {getProviderName(p.provider_id)}
-                        </span>
-                      </td>
-
-                      {/* Category Badge */}
-                      <td className="px-4 py-4">
-                        {category ? (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700/60">
-                            {category.name}
-                          </span>
-                        ) : (
-                          <span className="text-slate-500 text-xs">Uncategorized</span>
-                        )}
-                      </td>
-
-                      {/* Customer Price */}
-                      <td className="px-4 py-4 font-semibold text-emerald-400">
-                        {formatMoney(p.customer_price, p.currency)}
-                      </td>
-
-                      {/* Stock Status Column */}
-                      <td className="px-4 py-4">
-                        {p.availability ? (
-                          <div className="space-y-0.5">
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-950/60 text-emerald-400 border border-emerald-800/60">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                              <span>In Stock</span>
-                            </span>
-                            {p.stock !== null && p.stock !== undefined && (
-                              <span className="text-[10px] text-slate-400 block font-mono">
-                                {p.stock > 0 ? `${p.stock.toLocaleString()} units` : "Live capacity"}
+                      <tr className="hover:bg-slate-800/30 transition-colors">
+                        {/* Storefront Rank Column */}
+                        {viewMode === "storefront" && (
+                          <td className="px-4 py-4 text-center">
+                            {p.store_visible ? (
+                              <span className="inline-flex items-center justify-center min-w-7 px-2 py-1 rounded-lg text-xs font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                                #{currentRank}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center justify-center min-w-7 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-800/80 text-slate-400 border border-slate-700" title="Hidden from storefront sequence">
+                                Hidden
                               </span>
                             )}
-                          </div>
-                        ) : (
-                          <div className="space-y-0.5">
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-red-950/60 text-red-400 border border-red-800/60">
-                              <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
-                              <span>Out of Stock</span>
-                            </span>
-                            <span className="text-[10px] text-slate-500 block">
-                              Unavailable
-                            </span>
-                          </div>
+                          </td>
                         )}
-                      </td>
 
-                      {/* Pricing Mode (Inventory view) */}
-                      {viewMode === "inventory" && (
+                        {/* Product Name & Subtitle */}
+                        <td className="px-5 py-4">
+                          <div className="space-y-0.5">
+                            <Link
+                              href={`/products/${p.id}`}
+                              className="font-medium text-slate-100 hover:text-emerald-400 transition-colors flex items-center gap-1.5"
+                            >
+                              <span>{p.custom_name || p.name}</span>
+                            </Link>
+                            {p.custom_name && (
+                              <span className="text-[11px] text-slate-500 block truncate max-w-xs">
+                                Catalog: {p.name}
+                              </span>
+                            )}
+                            <span className="text-[10px] font-mono text-slate-500 block">
+                              ID: {p.supplier_product_id}
+                            </span>
+                          </div>
+                        </td>
+
+                        {/* Provider Badge */}
                         <td className="px-4 py-4">
-                          {isOverridden ? (
-                            <Badge variant="warning">Price Override</Badge>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700/60">
+                            {getProviderName(p.provider_id)}
+                          </span>
+                        </td>
+
+                        {/* Category Badge */}
+                        <td className="px-4 py-4">
+                          {category ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700/60">
+                              {category.name}
+                            </span>
                           ) : (
-                            <Badge variant="neutral">Formula Driven</Badge>
+                            <span className="text-slate-500 text-xs">Uncategorized</span>
                           )}
                         </td>
-                      )}
 
-                      {/* Store Visibility */}
-                      <td className="px-4 py-4">
-                        {p.store_visible ? (
-                          <span className="inline-flex items-center gap-1 text-xs text-emerald-400 font-medium">
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Visible</span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-xs text-slate-500">
-                            <EyeOff className="w-3.5 h-3.5" />
-                            <span>Hidden</span>
-                          </span>
-                        )}
-                      </td>
+                        {/* Customer Price */}
+                        <td className="px-4 py-4 font-semibold text-emerald-400">
+                          {formatMoney(p.customer_price, p.currency)}
+                        </td>
 
-                      {/* Actions */}
-                      <td className="px-5 py-4 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          {viewMode === "storefront" ? (
-                            <>
-                              {/* Move Up */}
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => handleMoveProduct(p, -1)}
-                                disabled={isFirst || reorderMutation.isPending}
-                                className="h-7 w-7 p-0"
-                                title="Move Up in Store Order"
-                              >
-                                <ArrowUp className="w-3.5 h-3.5" />
-                              </Button>
-
-                              {/* Move Down */}
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => handleMoveProduct(p, 1)}
-                                disabled={isLast || reorderMutation.isPending}
-                                className="h-7 w-7 p-0"
-                                title="Move Down in Store Order"
-                              >
-                                <ArrowDown className="w-3.5 h-3.5" />
-                              </Button>
-
-                              {/* Jump to Position Modal Trigger */}
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => handleOpenJump(p, currentRank)}
-                                className="h-7 px-2 text-[11px] gap-1"
-                                title="Jump to exact position"
-                              >
-                                <Hash className="w-3 h-3" />
-                                <span>Pos</span>
-                              </Button>
-                            </>
-                          ) : (
-                            <>
-                              <Link href={`/products/${p.id}`}>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  className="h-8 px-2 text-slate-300 hover:text-white"
-                                  title="View & Edit Product Details"
-                                >
-                                  <Edit3 className="w-3.5 h-3.5 mr-1" />
-                                  <span>Edit</span>
-                                </Button>
-                              </Link>
-
-                              <Link href={`/pricing?product_id=${p.id}`}>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  className="h-8 px-2 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-950/20"
-                                  title="Open in Pricing Engine"
-                                >
-                                  <DollarSign className="w-3.5 h-3.5 mr-1" />
-                                  <span>Pricing</span>
-                                </Button>
-                              </Link>
-
-                              {p.is_active && (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => setArchivingProduct(p)}
-                                  className="h-8 px-2 text-amber-400 hover:text-amber-300 hover:bg-amber-950/20"
-                                  title="Archive Product"
-                                >
-                                  <Archive className="w-3.5 h-3.5 mr-1" />
-                                  <span>Archive</span>
-                                </Button>
+                        {/* Stock Status Column */}
+                        <td className="px-4 py-4">
+                          {p.availability ? (
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-950/60 text-emerald-400 border border-emerald-800/60">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                                  <span>In Stock</span>
+                                </span>
+                                {p.stock !== null && p.stock !== undefined && (
+                                  <span className="text-[10px] text-slate-400 font-mono">
+                                    {p.stock > 0 ? `${p.stock.toLocaleString()} units` : "Live"}
+                                  </span>
+                                )}
+                              </div>
+                              {/* Real-time Source Bot Balance Capacity */}
+                              {p.balance_capacity !== null && p.balance_capacity !== undefined && (
+                                <div className="flex items-center gap-1">
+                                  {p.is_purchasable ? (
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-medium text-cyan-400 bg-cyan-950/50 px-1.5 py-0.5 rounded border border-cyan-800/50" title="Max units purchasable with current source bot balance">
+                                      <Zap className="w-2.5 h-2.5 fill-cyan-400/20" />
+                                      <span>{p.balance_capacity} via balance</span>
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-400 bg-amber-950/50 px-1.5 py-0.5 rounded border border-amber-800/50" title="Source bot balance cannot cover unit cost">
+                                      <AlertCircle className="w-2.5 h-2.5 text-amber-400" />
+                                      <span>0 via balance (low wallet)</span>
+                                    </span>
+                                  )}
+                                </div>
                               )}
-                            </>
+                            </div>
+                          ) : (
+                            <div className="space-y-0.5">
+                              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-red-950/60 text-red-400 border border-red-800/60">
+                                <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
+                                <span>Out of Stock</span>
+                              </span>
+                              <span className="text-[10px] text-slate-500 block">
+                                Unavailable
+                              </span>
+                            </div>
                           )}
-                        </div>
-                      </td>
-                    </tr>
+                        </td>
+
+                        {/* Pricing Mode (Inventory view) */}
+                        {viewMode === "inventory" && (
+                          <td className="px-4 py-4">
+                            {isOverridden ? (
+                              <Badge variant="warning">Price Override</Badge>
+                            ) : (
+                              <Badge variant="neutral">Formula Driven</Badge>
+                            )}
+                          </td>
+                        )}
+
+                        {/* Store Visibility */}
+                        <td className="px-4 py-4">
+                          {p.store_visible ? (
+                            <span className="inline-flex items-center gap-1 text-xs text-emerald-400 font-medium">
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Visible</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-xs text-slate-500">
+                              <EyeOff className="w-3.5 h-3.5" />
+                              <span>Hidden</span>
+                            </span>
+                          )}
+                        </td>
+
+                        {/* Actions */}
+                        <td className="px-5 py-4 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {viewMode === "storefront" ? (
+                              p.store_visible ? (
+                                <>
+                                  {/* Move Up */}
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => handleMoveProduct(p, -1)}
+                                    disabled={isFirst || reorderMutation.isPending}
+                                    className="h-7 w-7 p-0"
+                                    title="Move Up in Store Order"
+                                  >
+                                    <ArrowUp className="w-3.5 h-3.5" />
+                                  </Button>
+
+                                  {/* Move Down */}
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => handleMoveProduct(p, 1)}
+                                    disabled={isLast || reorderMutation.isPending}
+                                    className="h-7 w-7 p-0"
+                                    title="Move Down in Store Order"
+                                  >
+                                    <ArrowDown className="w-3.5 h-3.5" />
+                                  </Button>
+
+                                  {/* Jump to Position Modal Trigger */}
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => handleOpenJump(p, currentRank)}
+                                    className="h-7 px-2 text-[11px] gap-1"
+                                    title="Jump to exact position"
+                                  >
+                                    <Hash className="w-3 h-3" />
+                                    <span>Pos</span>
+                                  </Button>
+                                </>
+                              ) : (
+                                <span className="text-[11px] text-slate-500 bg-slate-900 px-2 py-1 rounded border border-slate-800" title="Enable store visibility to reorder in storefront sequence">
+                                  Hidden (Off Store)
+                                </span>
+                              )
+                            ) : (
+                              <>
+                                <Link href={`/products/${p.id}`}>
+                                  <Button variant="ghost" size="sm" className="h-8 px-2 text-slate-300 hover:text-white gap-1" title="View & Edit Details">
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                    <span>Edit</span>
+                                  </Button>
+                                </Link>
+
+                                <Link href={`/pricing?product_id=${p.id}`}>
+                                  <Button variant="ghost" size="sm" className="h-8 px-2 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-950/20 gap-1" title="Pricing Engine">
+                                    <DollarSign className="w-3.5 h-3.5" />
+                                    <span>Pricing</span>
+                                  </Button>
+                                </Link>
+
+                                {p.is_active && (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => setArchivingProduct(p)}
+                                    className="h-8 px-2 text-amber-400 hover:text-amber-300 hover:bg-amber-950/20 gap-1"
+                                    title="Archive Product"
+                                  >
+                                    <Archive className="w-3.5 h-3.5" />
+                                    <span>Archive</span>
+                                  </Button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    </React.Fragment>
                   );
                 })}
               </tbody>

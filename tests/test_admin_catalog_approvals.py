@@ -248,3 +248,81 @@ class TestAdminCatalogApprovalsAPI:
         db.refresh(p2)
         db.refresh(p3)
         assert p3.display_order < p1.display_order < p2.display_order
+
+    def test_hidden_products_placed_at_bottom_when_sorting_by_display_order(self, auth_client, db, provider):
+        """Verify that hidden products appear at the bottom regardless of raw display_order."""
+        # p_vis1: display_order 10, visible
+        # p_hidden: display_order 20, hidden
+        # p_vis2: display_order 30, visible
+        p_vis1 = Product(
+            provider_id=provider.id,
+            supplier_product_id="vis-1",
+            name="Visible 1",
+            currency="EGP",
+            supplier_cost=Decimal("10.00"),
+            customer_price=Decimal("15.00"),
+            display_order=10,
+            is_active=True,
+            store_visible=True,
+            availability=True,
+        )
+        p_hidden = Product(
+            provider_id=provider.id,
+            supplier_product_id="hid-1",
+            name="Hidden Middle",
+            currency="EGP",
+            supplier_cost=Decimal("10.00"),
+            customer_price=Decimal("15.00"),
+            display_order=20,
+            is_active=True,
+            store_visible=False,
+            availability=True,
+        )
+        p_vis2 = Product(
+            provider_id=provider.id,
+            supplier_product_id="vis-2",
+            name="Visible 2",
+            currency="EGP",
+            supplier_cost=Decimal("10.00"),
+            customer_price=Decimal("15.00"),
+            display_order=30,
+            is_active=True,
+            store_visible=True,
+            availability=True,
+        )
+        db.add_all([p_vis1, p_hidden, p_vis2])
+        db.commit()
+
+        r = auth_client.get("/api/v1/admin/products?sort_by=display_order&sort_dir=asc")
+        assert r.status_code == 200
+        items = r.json()["items"]
+        ids = [it["id"] for it in items if it["id"] in {p_vis1.id, p_hidden.id, p_vis2.id}]
+        # Visible products must come first, hidden product at bottom
+        assert ids == [p_vis1.id, p_vis2.id, p_hidden.id]
+
+    def test_products_balance_capacity_and_purchasable_fields(self, auth_client, db, provider):
+        """Verify that balance capacity, purchasable counts, and provider balances are returned."""
+        p = Product(
+            provider_id=provider.id,
+            supplier_product_id="cap-test-1",
+            name="Cap Test",
+            currency="EGP",
+            supplier_cost=Decimal("5.00"),
+            customer_price=Decimal("10.00"),
+            display_order=100,
+            is_active=True,
+            store_visible=True,
+            availability=True,
+        )
+        db.add(p)
+        db.commit()
+
+        r = auth_client.get("/api/v1/admin/products")
+        assert r.status_code == 200
+        data = r.json()
+        assert "balance_purchasable_count" in data
+        assert "provider_balances" in data
+        item = next(it for it in data["items"] if it["id"] == p.id)
+        assert "balance_capacity" in item
+        assert "purchasable_quantity" in item
+        assert "is_purchasable" in item
