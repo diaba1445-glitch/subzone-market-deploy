@@ -30,4 +30,6 @@ export interface PaginatedResponse<T> {
   page_size: number;
   total_pages?: number;
   pages?: number;
+  available_count?: number;
+  out_of_stock_count?: number;
 }

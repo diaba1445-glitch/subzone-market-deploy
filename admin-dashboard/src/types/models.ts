@@ -41,6 +41,7 @@ export interface AdminProductListItem {
   supplier_cost: string;
   currency: string;
   availability: boolean;
+  stock?: number | null;
   store_visible: boolean;
   display_order: number;
   is_active: boolean;

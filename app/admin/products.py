@@ -45,6 +45,24 @@ def _get_client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _extract_stock(p: Product) -> int | None:
+    meta = p.product_metadata or {}
+    if not isinstance(meta, dict):
+        return None
+    raw = meta.get("supplier_raw")
+    if isinstance(raw, dict) and raw.get("stock") is not None:
+        try:
+            return int(raw["stock"])
+        except (ValueError, TypeError):
+            pass
+    if meta.get("supplier_stock") is not None:
+        try:
+            return int(meta["supplier_stock"])
+        except (ValueError, TypeError):
+            pass
+    return None
+
+
 @router.get("", response_model=AdminProductListResponse, summary="List all products (paginated, searchable, filterable)")
 def list_products(
     # Pagination
@@ -97,11 +115,29 @@ def list_products(
 
     products = list(db.scalars(q.order_by(order_expr, Product.id.asc()).offset(offset).limit(page_size)))
 
-    items = [
-        AdminProductListItem.model_validate(p)
-        for p in products
-    ]
-    return AdminProductListResponse(items=items, total=total, page=page, page_size=page_size, pages=pages)
+    # Global active stock counts for KPI badges
+    available_count = db.scalar(
+        select(func.count()).select_from(Product).where(Product.is_active.is_(True), Product.availability.is_(True))
+    ) or 0
+    out_of_stock_count = db.scalar(
+        select(func.count()).select_from(Product).where(Product.is_active.is_(True), Product.availability.is_(False))
+    ) or 0
+
+    items = []
+    for p in products:
+        item = AdminProductListItem.model_validate(p)
+        item.stock = _extract_stock(p)
+        items.append(item)
+
+    return AdminProductListResponse(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        pages=pages,
+        available_count=available_count,
+        out_of_stock_count=out_of_stock_count,
+    )
 
 
 @router.get("/{product_id}", response_model=AdminProductDetailResponse, summary="Get product detail with pricing breakdown")

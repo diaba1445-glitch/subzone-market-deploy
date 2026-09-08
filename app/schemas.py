@@ -176,6 +176,7 @@ class AdminProductListItem(BaseModel):
     customer_price_override_egp: Decimal | None = None
     currency: str
     availability: bool
+    stock: int | None = None
     store_visible: bool
     display_order: int
     is_active: bool
@@ -192,6 +193,8 @@ class AdminProductListResponse(BaseModel):
     page: int
     page_size: int
     pages: int
+    available_count: int = 0
+    out_of_stock_count: int = 0
 
 
 class AdminProductDetailResponse(AdminProductListItem):

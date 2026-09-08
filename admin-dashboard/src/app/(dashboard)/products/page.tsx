@@ -43,6 +43,8 @@ import {
   Hash,
   Eye,
   EyeOff,
+  CheckCircle,
+  XCircle,
 } from "lucide-react";
 
 export default function ProductsPage() {
@@ -60,6 +62,7 @@ export default function ProductsPage() {
   const [providerId, setProviderId] = useState<number | undefined>(undefined);
   const [isActiveFilter, setIsActiveFilter] = useState<boolean | undefined>(undefined);
   const [storeVisibleFilter, setStoreVisibleFilter] = useState<boolean | undefined>(undefined);
+  const [availabilityFilter, setAvailabilityFilter] = useState<boolean | undefined>(undefined);
 
   // Debounce search input
   useEffect(() => {
@@ -119,6 +122,7 @@ export default function ProductsPage() {
       providerId,
       isActiveFilter,
       storeVisibleFilter,
+      availabilityFilter,
       viewMode,
     ],
     queryFn: () =>
@@ -130,6 +134,7 @@ export default function ProductsPage() {
         provider_id: providerId,
         is_active: isActiveFilter,
         store_visible: storeVisibleFilter,
+        availability: availabilityFilter,
         sort_by: "display_order",
         sort_dir: "asc",
       }),
@@ -257,6 +262,8 @@ export default function ProductsPage() {
   const products = productsData?.items || [];
   const totalProducts = productsData?.total || 0;
   const totalPages = productsData?.pages || productsData?.total_pages || 1;
+  const availableCount = productsData?.available_count ?? 0;
+  const outOfStockCount = productsData?.out_of_stock_count ?? 0;
 
   const getProviderName = (pId: number) => {
     const prov = providers.find((pr) => pr.id === pId);
@@ -279,7 +286,7 @@ export default function ProductsPage() {
             <span>Product Catalog</span>
           </h1>
           <p className="text-xs sm:text-sm text-slate-400">
-            Unified catalog across InsightX Store, Reseller API, and custom offerings. View and control the final customer storefront order.
+            Unified catalog across InsightX Store, Reseller API, and custom offerings. View stock status, capacity, and storefront ordering.
           </p>
         </div>
 
@@ -317,6 +324,85 @@ export default function ProductsPage() {
         </div>
       </div>
 
+      {/* Stock & Availability Overview KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <button
+          type="button"
+          onClick={() => {
+            setAvailabilityFilter(undefined);
+            setPage(1);
+          }}
+          className={`p-4 rounded-2xl border text-left transition-all ${
+            availabilityFilter === undefined
+              ? "bg-slate-900/90 border-slate-700 shadow-md ring-1 ring-slate-600"
+              : "bg-slate-950/60 border-slate-800 hover:bg-slate-900/60"
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-slate-400 font-medium">All Catalog Offerings</span>
+            <span className="text-[10px] font-semibold text-slate-400 uppercase bg-slate-800 px-1.5 py-0.5 rounded border border-slate-700">
+              Total
+            </span>
+          </div>
+          <div className="text-2xl font-bold text-white mt-1.5">{totalProducts}</div>
+          <span className="text-[11px] text-slate-500 block mt-0.5">Click to show all products</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setAvailabilityFilter(availabilityFilter === true ? undefined : true);
+            setPage(1);
+          }}
+          className={`p-4 rounded-2xl border text-left transition-all ${
+            availabilityFilter === true
+              ? "bg-emerald-950/40 border-emerald-500/60 shadow-md ring-1 ring-emerald-500/50"
+              : "bg-slate-950/60 border-slate-800 hover:bg-emerald-950/20"
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-emerald-400 font-medium flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <span>Available (In Stock)</span>
+            </span>
+            <span className="text-[10px] font-semibold text-emerald-300 uppercase bg-emerald-950/80 px-1.5 py-0.5 rounded border border-emerald-800/60">
+              Purchasable
+            </span>
+          </div>
+          <div className="text-2xl font-bold text-emerald-400 mt-1.5">{availableCount}</div>
+          <span className="text-[11px] text-emerald-500/80 block mt-0.5">
+            {availabilityFilter === true ? "Active filter (click to clear)" : "Click to filter in-stock only"}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setAvailabilityFilter(availabilityFilter === false ? undefined : false);
+            setPage(1);
+          }}
+          className={`p-4 rounded-2xl border text-left transition-all ${
+            availabilityFilter === false
+              ? "bg-red-950/40 border-red-500/60 shadow-md ring-1 ring-red-500/50"
+              : "bg-slate-950/60 border-slate-800 hover:bg-red-950/20"
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-red-400 font-medium flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-red-400" />
+              <span>Out of Stock (Unavailable)</span>
+            </span>
+            <span className="text-[10px] font-semibold text-red-300 uppercase bg-red-950/80 px-1.5 py-0.5 rounded border border-red-800/60">
+              Zero Stock
+            </span>
+          </div>
+          <div className="text-2xl font-bold text-red-400 mt-1.5">{outOfStockCount}</div>
+          <span className="text-[11px] text-red-500/80 block mt-0.5">
+            {availabilityFilter === false ? "Active filter (click to clear)" : "Click to filter out-of-stock only"}
+          </span>
+        </button>
+      </div>
+
       {/* Success Notification */}
       {successMessage && (
         <Alert variant="success" className="animate-in fade-in duration-200">
@@ -328,9 +414,9 @@ export default function ProductsPage() {
       )}
 
       {/* Filter and Search Bar */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
         {/* Search */}
-        <div className="relative">
+        <div className="relative lg:col-span-2">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
           <input
             type="text"
@@ -379,21 +465,21 @@ export default function ProductsPage() {
           </select>
         </div>
 
-        {/* Active Status Filter */}
+        {/* Availability / Stock Filter */}
         <div>
           <select
-            value={isActiveFilter === undefined ? "" : isActiveFilter ? "true" : "false"}
+            value={availabilityFilter === undefined ? "" : availabilityFilter ? "true" : "false"}
             onChange={(e) => {
-              setIsActiveFilter(
+              setAvailabilityFilter(
                 e.target.value === "" ? undefined : e.target.value === "true"
               );
               setPage(1);
             }}
             className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
           >
-            <option value="">All Active States</option>
-            <option value="true">Active Only</option>
-            <option value="false">Archived / Inactive Only</option>
+            <option value="">All Stock Statuses</option>
+            <option value="true">🟢 In Stock Only ({availableCount})</option>
+            <option value="false">❌ Out of Stock Only ({outOfStockCount})</option>
           </select>
         </div>
 
@@ -418,16 +504,18 @@ export default function ProductsPage() {
 
       {/* Mode Banner Description */}
       {viewMode === "storefront" && (
-        <div className="flex items-center justify-between p-3.5 rounded-xl bg-emerald-950/20 border border-emerald-800/40 text-xs text-emerald-300">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3.5 rounded-xl bg-emerald-950/20 border border-emerald-800/40 text-xs text-emerald-300">
           <div className="flex items-center gap-2.5">
             <ListOrdered className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>
               <strong>Storefront Sequence Mode:</strong> Products are listed in their canonical store display sequence across all providers. Position #1 is the first item customers see in the Telegram bot.
             </span>
           </div>
-          <span className="font-mono text-[11px] text-emerald-400">
-            {totalProducts} products ordered
-          </span>
+          <div className="flex items-center gap-3 shrink-0 font-mono text-[11px]">
+            <span className="text-emerald-400">🟢 {availableCount} In Stock</span>
+            <span className="text-slate-600">•</span>
+            <span className="text-red-400">❌ {outOfStockCount} Out of Stock</span>
+          </div>
         </div>
       )}
 
@@ -458,19 +546,36 @@ export default function ProductsPage() {
       ) : products.length === 0 ? (
         <EmptyState
           icon={<Package className="w-10 h-10 text-emerald-400" />}
-          title={debouncedSearch || categoryId || providerId ? "No matching products found" : "No products in catalog"}
+          title={debouncedSearch || categoryId || providerId || availabilityFilter !== undefined ? "No matching products found" : "No products in catalog"}
           description={
-            debouncedSearch || categoryId || providerId
-              ? "Try adjusting your search criteria or removing active filters."
+            debouncedSearch || categoryId || providerId || availabilityFilter !== undefined
+              ? "Try adjusting your search criteria or clearing your stock/provider filters."
               : "Create your first product or approve pending catalog offerings to begin selling."
           }
           action={
-            !debouncedSearch && !categoryId && !providerId ? (
+            !debouncedSearch && !categoryId && !providerId && availabilityFilter === undefined ? (
               <Button onClick={handleOpenCreate} className="gap-2 mt-4">
                 <Plus className="w-4 h-4" />
                 <span>Create Product</span>
               </Button>
-            ) : undefined
+            ) : (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setSearch("");
+                  setDebouncedSearch("");
+                  setCategoryId(undefined);
+                  setProviderId(undefined);
+                  setAvailabilityFilter(undefined);
+                  setIsActiveFilter(undefined);
+                  setStoreVisibleFilter(undefined);
+                  setPage(1);
+                }}
+                className="gap-2 mt-4"
+              >
+                <span>Clear All Filters</span>
+              </Button>
+            )
           }
         />
       ) : (
@@ -486,6 +591,7 @@ export default function ProductsPage() {
                   <th className="px-4 py-3.5 font-medium">Provider</th>
                   <th className="px-4 py-3.5 font-medium">Category</th>
                   <th className="px-4 py-3.5 font-medium">Customer Price</th>
+                  <th className="px-4 py-3.5 font-medium">Stock Status</th>
                   {viewMode === "inventory" && (
                     <th className="px-4 py-3.5 font-medium">Pricing Mode</th>
                   )}
@@ -553,6 +659,33 @@ export default function ProductsPage() {
                       {/* Customer Price */}
                       <td className="px-4 py-4 font-semibold text-emerald-400">
                         {formatMoney(p.customer_price, p.currency)}
+                      </td>
+
+                      {/* Stock Status Column */}
+                      <td className="px-4 py-4">
+                        {p.availability ? (
+                          <div className="space-y-0.5">
+                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-950/60 text-emerald-400 border border-emerald-800/60">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                              <span>In Stock</span>
+                            </span>
+                            {p.stock !== null && p.stock !== undefined && (
+                              <span className="text-[10px] text-slate-400 block font-mono">
+                                {p.stock > 0 ? `${p.stock.toLocaleString()} units` : "Live capacity"}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="space-y-0.5">
+                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-red-950/60 text-red-400 border border-red-800/60">
+                              <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
+                              <span>Out of Stock</span>
+                            </span>
+                            <span className="text-[10px] text-slate-500 block">
+                              Unavailable
+                            </span>
+                          </div>
+                        )}
                       </td>
 
                       {/* Pricing Mode (Inventory view) */}
