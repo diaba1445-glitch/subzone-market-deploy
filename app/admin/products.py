@@ -325,6 +325,50 @@ def batch_reorder_products(
     return {"reordered": len(body.items)}
 
 
+@router.patch("/{product_id}/reorder", status_code=status.HTTP_200_OK, summary="Move single product to a specific display position")
+def reorder_single_product(
+    product_id: int,
+    body: AdminProductSingleReorderRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """Move product to 1-based `new_position` in the canonical store catalog order."""
+    catalog_svc = CatalogService(db, settings=settings)
+    try:
+        target, updated = catalog_svc.reorder_product(
+            product_id=product_id,
+            new_position=body.new_position,
+            admin_telegram_id=admin.telegram_user_id,
+            provider_id=body.provider_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    log_admin_audit(
+        db=db,
+        action="PRODUCT_POSITION_CHANGED",
+        admin_user_id=admin.id if admin.id else None,
+        resource_type="product",
+        resource_id=str(product_id),
+        details={
+            "new_position": body.new_position,
+            "provider_id": body.provider_id,
+            "new_display_order": target.display_order,
+            "total_reordered": len(updated),
+        },
+        ip_address=_get_client_ip(request),
+    )
+
+    return {
+        "product_id": target.id,
+        "new_position": body.new_position,
+        "display_order": target.display_order,
+        "total_items": len(updated),
+    }
+
+
 @router.patch("/{product_id}", response_model=AdminProductDetailResponse, summary="Update non-price product fields")
 def update_product(
     product_id: int,

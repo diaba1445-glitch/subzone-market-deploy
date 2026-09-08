@@ -5,9 +5,12 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
+import { useQuery } from "@tanstack/react-query";
+import { getPendingApprovalsCount } from "@/lib/api/approvals";
 import {
   LayoutDashboard,
   Package,
+  CheckCheck,
   FolderTree,
   DollarSign,
   ShoppingCart,
@@ -20,6 +23,7 @@ import {
 export const NAV_ITEMS = [
   { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
   { label: "Products", href: "/products", icon: Package },
+  { label: "Approvals", href: "/approvals", icon: CheckCheck },
   { label: "Categories", href: "/categories", icon: FolderTree },
   { label: "Pricing", href: "/pricing", icon: DollarSign },
   { label: "Orders", href: "/orders", icon: ShoppingCart },
@@ -32,6 +36,13 @@ export const NAV_ITEMS = [
 export function AdminSidebar({ onClose }: { onClose?: () => void }) {
   const pathname = usePathname();
   const { user } = useAuth();
+
+  const { data: countData } = useQuery({
+    queryKey: ["approvalsCount"],
+    queryFn: () => getPendingApprovalsCount(),
+    refetchInterval: 15000,
+  });
+  const pendingCount = countData?.pending_count || 0;
 
   return (
     <aside className="w-64 bg-slate-950/95 border-r border-slate-850 flex flex-col h-full select-none">
@@ -56,6 +67,7 @@ export function AdminSidebar({ onClose }: { onClose?: () => void }) {
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = pathname === item.href || (item.href !== "/dashboard" && pathname.startsWith(item.href));
+          const isApprovals = item.href === "/approvals";
 
           return (
             <Link
@@ -71,6 +83,11 @@ export function AdminSidebar({ onClose }: { onClose?: () => void }) {
             >
               <Icon className={cn("w-4 h-4 shrink-0", isActive ? "text-emerald-400" : "text-slate-400")} />
               <span>{item.label}</span>
+              {isApprovals && pendingCount > 0 && (
+                <span className="ml-auto px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse">
+                  {pendingCount}
+                </span>
+              )}
             </Link>
           );
         })}

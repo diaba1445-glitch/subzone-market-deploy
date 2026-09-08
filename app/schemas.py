@@ -70,7 +70,9 @@ class CatalogChangeResponse(BaseModel):
 
     id: int
     provider_id: int
+    provider_name: str | None = None
     product_id: int | None = None
+    product_name: str | None = None
     supplier_product_id: str
     change_type: str
     status: str
@@ -81,6 +83,27 @@ class CatalogChangeResponse(BaseModel):
     reviewed_at: datetime | None = None
     reviewed_by: int | None = None
     review_note: str | None = None
+
+
+class CatalogApprovalsCountResponse(BaseModel):
+    pending_count: int
+
+
+class CatalogChangeBatchApproveRequest(BaseModel):
+    change_ids: list[int] = Field(min_length=1)
+    note: str | None = None
+
+
+class AdminProviderResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    slug: str
+    name: str
+    is_active: bool
+    product_count: int = 0
+    pending_changes_count: int = 0
+
 
 
 # ---------------------------------------------------------------------------

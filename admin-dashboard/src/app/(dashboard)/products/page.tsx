@@ -3,8 +3,15 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { getProducts, createProduct, archiveProduct, CreateProductPayload } from "@/lib/api/products";
+import {
+  getProducts,
+  createProduct,
+  archiveProduct,
+  reorderProductPosition,
+  CreateProductPayload,
+} from "@/lib/api/products";
 import { getCategories } from "@/lib/api/categories";
+import { getProviders } from "@/lib/api/providers";
 import { AdminProductListItem } from "@/types/models";
 import { ApiError } from "@/lib/api/client";
 import { formatMoney } from "@/lib/utils";
@@ -28,17 +35,29 @@ import {
   ChevronLeft,
   ChevronRight,
   Edit3,
+  ArrowUp,
+  ArrowDown,
+  ListOrdered,
+  LayoutGrid,
+  Layers,
+  Hash,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 
 export default function ProductsPage() {
   const queryClient = useQueryClient();
 
+  // View mode: Storefront (Mixed Store Order) vs Inventory (Standard CRUD table)
+  const [viewMode, setViewMode] = useState<"storefront" | "inventory">("storefront");
+
   // Filters and pagination state
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
+  const [pageSize, setPageSize] = useState(50);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [categoryId, setCategoryId] = useState<number | undefined>(undefined);
+  const [providerId, setProviderId] = useState<number | undefined>(undefined);
   const [isActiveFilter, setIsActiveFilter] = useState<boolean | undefined>(undefined);
   const [storeVisibleFilter, setStoreVisibleFilter] = useState<boolean | undefined>(undefined);
 
@@ -54,6 +73,8 @@ export default function ProductsPage() {
   // Modals state
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [archivingProduct, setArchivingProduct] = useState<AdminProductListItem | null>(null);
+  const [jumpProduct, setJumpProduct] = useState<AdminProductListItem | null>(null);
+  const [jumpPositionInput, setJumpPositionInput] = useState<string>("");
 
   // Create product form state
   const [createName, setCreateName] = useState("");
@@ -61,25 +82,33 @@ export default function ProductsPage() {
   const [createSupplierCost, setCreateSupplierCost] = useState("");
   const [createCustomerPrice, setCreateCustomerPrice] = useState("");
   const [createCategoryId, setCreateCategoryId] = useState<number | undefined>(undefined);
+  const [createProviderId, setCreateProviderId] = useState<number | undefined>(undefined);
   const [createDescription, setCreateDescription] = useState("");
   const [createStoreVisible, setCreateStoreVisible] = useState(true);
   const [createIsActive, setCreateIsActive] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  // 1. Fetch Categories for filter and form
+  // 1. Fetch Categories
   const { data: categories = [] } = useQuery({
     queryKey: ["categories"],
     queryFn: getCategories,
   });
 
-  // 2. Fetch Products with server-side pagination and filters
+  // 2. Fetch Providers
+  const { data: providers = [] } = useQuery({
+    queryKey: ["providers"],
+    queryFn: getProviders,
+  });
+
+  // 3. Fetch Products with server-side pagination and filters
   const {
     data: productsData,
     isLoading,
     isError,
     error,
     refetch,
+    isFetching,
   } = useQuery({
     queryKey: [
       "products",
@@ -87,8 +116,10 @@ export default function ProductsPage() {
       pageSize,
       debouncedSearch,
       categoryId,
+      providerId,
       isActiveFilter,
       storeVisibleFilter,
+      viewMode,
     ],
     queryFn: () =>
       getProducts({
@@ -96,12 +127,15 @@ export default function ProductsPage() {
         page_size: pageSize,
         search: debouncedSearch || undefined,
         category_id: categoryId,
+        provider_id: providerId,
         is_active: isActiveFilter,
         store_visible: storeVisibleFilter,
+        sort_by: "display_order",
+        sort_dir: "asc",
       }),
   });
 
-  // 3. Create Product Mutation
+  // 4. Create Product Mutation
   const createMutation = useMutation({
     mutationFn: (payload: CreateProductPayload) => createProduct(payload),
     onSuccess: () => {
@@ -117,7 +151,7 @@ export default function ProductsPage() {
     },
   });
 
-  // 4. Archive Product Mutation
+  // 5. Archive Product Mutation
   const archiveMutation = useMutation({
     mutationFn: (id: number) => archiveProduct(id),
     onSuccess: () => {
@@ -131,12 +165,28 @@ export default function ProductsPage() {
     },
   });
 
+  // 6. Single Reorder Mutation
+  const reorderMutation = useMutation({
+    mutationFn: ({ id, newPosition, providerId }: { id: number; newPosition: number; providerId?: number }) =>
+      reorderProductPosition(id, newPosition, providerId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      setJumpProduct(null);
+      setSuccessMessage("Store display order updated successfully.");
+      setTimeout(() => setSuccessMessage(null), 3000);
+    },
+    onError: (err: ApiError) => {
+      alert((err as ApiError)?.message || "Failed to reorder product.");
+    },
+  });
+
   const resetCreateForm = () => {
     setCreateName("");
     setCreateCustomName("");
     setCreateSupplierCost("");
     setCreateCustomerPrice("");
     setCreateCategoryId(undefined);
+    setCreateProviderId(undefined);
     setCreateDescription("");
     setCreateStoreVisible(true);
     setCreateIsActive(true);
@@ -172,6 +222,7 @@ export default function ProductsPage() {
       supplier_cost: createSupplierCost.trim(),
       customer_price: createCustomerPrice.trim(),
       category_id: createCategoryId ? Number(createCategoryId) : undefined,
+      provider_id: createProviderId ? Number(createProviderId) : undefined,
       description: createDescription.trim() ? createDescription.trim() : undefined,
       store_visible: createStoreVisible,
       is_active: createIsActive,
@@ -179,30 +230,86 @@ export default function ProductsPage() {
     });
   };
 
+  const handleMoveProduct = (p: AdminProductListItem, delta: number) => {
+    const currentIndex = products.findIndex((item) => item.id === p.id);
+    if (currentIndex === -1) return;
+    const targetPos = currentIndex + 1 + delta;
+    if (targetPos < 1 || targetPos > totalProducts) return;
+    reorderMutation.mutate({ id: p.id, newPosition: targetPos, providerId });
+  };
+
+  const handleOpenJump = (p: AdminProductListItem, currentRank: number) => {
+    setJumpProduct(p);
+    setJumpPositionInput(String(currentRank));
+  };
+
+  const handleConfirmJump = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!jumpProduct) return;
+    const target = parseInt(jumpPositionInput, 10);
+    if (isNaN(target) || target < 1 || target > totalProducts) {
+      alert(`Please enter a valid position between 1 and ${totalProducts}.`);
+      return;
+    }
+    reorderMutation.mutate({ id: jumpProduct.id, newPosition: target, providerId });
+  };
+
   const products = productsData?.items || [];
   const totalProducts = productsData?.total || 0;
   const totalPages = productsData?.pages || productsData?.total_pages || 1;
 
+  const getProviderName = (pId: number) => {
+    const prov = providers.find((pr) => pr.id === pId);
+    return prov ? prov.name : `Provider #${pId}`;
+  };
+
   return (
     <div className="space-y-6">
-      {/* Header Banner */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-6 rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900 to-emerald-950/30 border border-slate-800 shadow-xl">
+      {/* Header Banner with Mode Toggle */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-6 rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900 to-emerald-950/30 border border-slate-800 shadow-xl">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
               Catalog Management
             </span>
-            <Badge variant="neutral">Server-Side Filtered</Badge>
+            <Badge variant="neutral">Multi-Provider Unified</Badge>
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
-            Product Catalog
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white flex items-center gap-2.5">
+            <Package className="w-6 h-6 text-emerald-400" />
+            <span>Product Catalog</span>
           </h1>
           <p className="text-xs sm:text-sm text-slate-400">
-            Manage product offerings, catalog visibility, and pricing navigation. All price mutations are decoupled from product metadata.
+            Unified catalog across InsightX Store, Reseller API, and custom offerings. View and control the final customer storefront order.
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {/* View Mode Switch */}
+          <div className="flex items-center p-1 rounded-xl bg-slate-950/80 border border-slate-800 text-xs">
+            <button
+              onClick={() => setViewMode("storefront")}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-all ${
+                viewMode === "storefront"
+                  ? "bg-emerald-600 text-white shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <ListOrdered className="w-3.5 h-3.5" />
+              <span>Storefront (Mixed Order)</span>
+            </button>
+            <button
+              onClick={() => setViewMode("inventory")}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-all ${
+                viewMode === "inventory"
+                  ? "bg-emerald-600 text-white shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span>Table Inventory</span>
+            </button>
+          </div>
+
           <Button onClick={handleOpenCreate} className="gap-2 shrink-0">
             <Plus className="w-4 h-4" />
             <span>Create Product</span>
@@ -221,7 +328,7 @@ export default function ProductsPage() {
       )}
 
       {/* Filter and Search Bar */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         {/* Search */}
         <div className="relative">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
@@ -234,6 +341,25 @@ export default function ProductsPage() {
           />
         </div>
 
+        {/* Provider Filter */}
+        <div>
+          <select
+            value={providerId ?? ""}
+            onChange={(e) => {
+              setProviderId(e.target.value ? Number(e.target.value) : undefined);
+              setPage(1);
+            }}
+            className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
+          >
+            <option value="">All Providers ({providers.length})</option>
+            {providers.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
         {/* Category Filter */}
         <div>
           <select
@@ -244,7 +370,7 @@ export default function ProductsPage() {
             }}
             className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
           >
-            <option value="">All Categories</option>
+            <option value="">All Categories ({categories.length})</option>
             {categories.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -290,11 +416,25 @@ export default function ProductsPage() {
         </div>
       </div>
 
-      {/* Main Table Area */}
+      {/* Mode Banner Description */}
+      {viewMode === "storefront" && (
+        <div className="flex items-center justify-between p-3.5 rounded-xl bg-emerald-950/20 border border-emerald-800/40 text-xs text-emerald-300">
+          <div className="flex items-center gap-2.5">
+            <ListOrdered className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>
+              <strong>Storefront Sequence Mode:</strong> Products are listed in their canonical store display sequence across all providers. Position #1 is the first item customers see in the Telegram bot.
+            </span>
+          </div>
+          <span className="font-mono text-[11px] text-emerald-400">
+            {totalProducts} products ordered
+          </span>
+        </div>
+      )}
+
+      {/* Main Content Area */}
       {isLoading ? (
         <Card className="border-slate-800/80 bg-slate-900/60 p-6 space-y-4">
           <Skeleton className="h-8 w-full rounded-xl" />
-          <Skeleton className="h-12 w-full rounded-xl" />
           <Skeleton className="h-12 w-full rounded-xl" />
           <Skeleton className="h-12 w-full rounded-xl" />
           <Skeleton className="h-12 w-full rounded-xl" />
@@ -318,14 +458,14 @@ export default function ProductsPage() {
       ) : products.length === 0 ? (
         <EmptyState
           icon={<Package className="w-10 h-10 text-emerald-400" />}
-          title={debouncedSearch || categoryId ? "No matching products found" : "No products in catalog"}
+          title={debouncedSearch || categoryId || providerId ? "No matching products found" : "No products in catalog"}
           description={
-            debouncedSearch || categoryId
+            debouncedSearch || categoryId || providerId
               ? "Try adjusting your search criteria or removing active filters."
-              : "Create your first product or import catalog offerings to begin selling."
+              : "Create your first product or approve pending catalog offerings to begin selling."
           }
           action={
-            !debouncedSearch && !categoryId ? (
+            !debouncedSearch && !categoryId && !providerId ? (
               <Button onClick={handleOpenCreate} className="gap-2 mt-4">
                 <Plus className="w-4 h-4" />
                 <span>Create Product</span>
@@ -339,22 +479,40 @@ export default function ProductsPage() {
             <table className="w-full text-left text-xs sm:text-sm">
               <thead className="bg-slate-950/60 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
                 <tr>
+                  {viewMode === "storefront" && (
+                    <th className="px-4 py-3.5 font-medium w-16 text-center">Store Pos</th>
+                  )}
                   <th className="px-5 py-3.5 font-medium">Product</th>
-                  <th className="px-5 py-3.5 font-medium">Category</th>
-                  <th className="px-5 py-3.5 font-medium">Customer Price</th>
-                  <th className="px-5 py-3.5 font-medium">Pricing Mode</th>
-                  <th className="px-5 py-3.5 font-medium">Status</th>
-                  <th className="px-5 py-3.5 font-medium">Store Visibility</th>
+                  <th className="px-4 py-3.5 font-medium">Provider</th>
+                  <th className="px-4 py-3.5 font-medium">Category</th>
+                  <th className="px-4 py-3.5 font-medium">Customer Price</th>
+                  {viewMode === "inventory" && (
+                    <th className="px-4 py-3.5 font-medium">Pricing Mode</th>
+                  )}
+                  <th className="px-4 py-3.5 font-medium">Store Visibility</th>
                   <th className="px-5 py-3.5 font-medium text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60 text-slate-300">
-                {products.map((p) => {
+                {products.map((p, idx) => {
                   const category = categories.find((c) => c.id === p.category_id);
                   const isOverridden = p.has_price_override;
+                  const currentRank = (page - 1) * pageSize + idx + 1;
+                  const isFirst = currentRank === 1;
+                  const isLast = currentRank === totalProducts;
 
                   return (
                     <tr key={p.id} className="hover:bg-slate-800/30 transition-colors">
+                      {/* Storefront Rank Column */}
+                      {viewMode === "storefront" && (
+                        <td className="px-4 py-4 text-center">
+                          <span className="inline-flex items-center justify-center min-w-7 px-2 py-1 rounded-lg text-xs font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                            #{currentRank}
+                          </span>
+                        </td>
+                      )}
+
+                      {/* Product Name & Subtitle */}
                       <td className="px-5 py-4">
                         <div className="space-y-0.5">
                           <Link
@@ -373,7 +531,16 @@ export default function ProductsPage() {
                           </span>
                         </div>
                       </td>
-                      <td className="px-5 py-4">
+
+                      {/* Provider Badge */}
+                      <td className="px-4 py-4">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700/60">
+                          {getProviderName(p.provider_id)}
+                        </span>
+                      </td>
+
+                      {/* Category Badge */}
+                      <td className="px-4 py-4">
                         {category ? (
                           <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700/60">
                             {category.name}
@@ -382,67 +549,118 @@ export default function ProductsPage() {
                           <span className="text-slate-500 text-xs">Uncategorized</span>
                         )}
                       </td>
-                      <td className="px-5 py-4 font-semibold text-emerald-400">
+
+                      {/* Customer Price */}
+                      <td className="px-4 py-4 font-semibold text-emerald-400">
                         {formatMoney(p.customer_price, p.currency)}
                       </td>
-                      <td className="px-5 py-4">
-                        {isOverridden ? (
-                          <Badge variant="warning">Price Override</Badge>
-                        ) : (
-                          <Badge variant="neutral">Formula Driven</Badge>
-                        )}
-                      </td>
-                      <td className="px-5 py-4">
-                        {p.is_active ? (
-                          <Badge variant="success">Active</Badge>
-                        ) : (
-                          <Badge variant="neutral">Archived</Badge>
-                        )}
-                      </td>
-                      <td className="px-5 py-4">
+
+                      {/* Pricing Mode (Inventory view) */}
+                      {viewMode === "inventory" && (
+                        <td className="px-4 py-4">
+                          {isOverridden ? (
+                            <Badge variant="warning">Price Override</Badge>
+                          ) : (
+                            <Badge variant="neutral">Formula Driven</Badge>
+                          )}
+                        </td>
+                      )}
+
+                      {/* Store Visibility */}
+                      <td className="px-4 py-4">
                         {p.store_visible ? (
-                          <span className="text-xs text-emerald-400 font-medium">Visible</span>
+                          <span className="inline-flex items-center gap-1 text-xs text-emerald-400 font-medium">
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Visible</span>
+                          </span>
                         ) : (
-                          <span className="text-xs text-slate-500">Hidden</span>
+                          <span className="inline-flex items-center gap-1 text-xs text-slate-500">
+                            <EyeOff className="w-3.5 h-3.5" />
+                            <span>Hidden</span>
+                          </span>
                         )}
                       </td>
+
+                      {/* Actions */}
                       <td className="px-5 py-4 text-right">
                         <div className="flex items-center justify-end gap-1.5">
-                          <Link href={`/products/${p.id}`}>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-8 px-2 text-slate-300 hover:text-white"
-                              title="View & Edit Product Details"
-                            >
-                              <Edit3 className="w-3.5 h-3.5 mr-1" />
-                              <span>Edit</span>
-                            </Button>
-                          </Link>
+                          {viewMode === "storefront" ? (
+                            <>
+                              {/* Move Up */}
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => handleMoveProduct(p, -1)}
+                                disabled={isFirst || reorderMutation.isPending}
+                                className="h-7 w-7 p-0"
+                                title="Move Up in Store Order"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </Button>
 
-                          <Link href={`/pricing?product_id=${p.id}`}>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-8 px-2 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-950/20"
-                              title="Open in Pricing Engine"
-                            >
-                              <DollarSign className="w-3.5 h-3.5 mr-1" />
-                              <span>Pricing</span>
-                            </Button>
-                          </Link>
+                              {/* Move Down */}
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => handleMoveProduct(p, 1)}
+                                disabled={isLast || reorderMutation.isPending}
+                                className="h-7 w-7 p-0"
+                                title="Move Down in Store Order"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </Button>
 
-                          {p.is_active && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setArchivingProduct(p)}
-                              className="h-8 px-2 text-amber-400 hover:text-amber-300 hover:bg-amber-950/20"
-                              title="Archive Product"
-                            >
-                              <Archive className="w-3.5 h-3.5 mr-1" />
-                              <span>Archive</span>
-                            </Button>
+                              {/* Jump to Position Modal Trigger */}
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => handleOpenJump(p, currentRank)}
+                                className="h-7 px-2 text-[11px] gap-1"
+                                title="Jump to exact position"
+                              >
+                                <Hash className="w-3 h-3" />
+                                <span>Pos</span>
+                              </Button>
+                            </>
+                          ) : (
+                            <>
+                              <Link href={`/products/${p.id}`}>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-8 px-2 text-slate-300 hover:text-white"
+                                  title="View & Edit Product Details"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5 mr-1" />
+                                  <span>Edit</span>
+                                </Button>
+                              </Link>
+
+                              <Link href={`/pricing?product_id=${p.id}`}>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-8 px-2 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-950/20"
+                                  title="Open in Pricing Engine"
+                                >
+                                  <DollarSign className="w-3.5 h-3.5 mr-1" />
+                                  <span>Pricing</span>
+                                </Button>
+                              </Link>
+
+                              {p.is_active && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => setArchivingProduct(p)}
+                                  className="h-8 px-2 text-amber-400 hover:text-amber-300 hover:bg-amber-950/20"
+                                  title="Archive Product"
+                                >
+                                  <Archive className="w-3.5 h-3.5 mr-1" />
+                                  <span>Archive</span>
+                                </Button>
+                              )}
+                            </>
                           )}
                         </div>
                       </td>
@@ -470,10 +688,10 @@ export default function ProductsPage() {
                   }}
                   className="bg-slate-900 border border-slate-800 rounded px-2 py-0.5 text-xs text-slate-200"
                 >
-                  <option value={10}>10</option>
                   <option value={25}>25</option>
                   <option value={50}>50</option>
                   <option value={100}>100</option>
+                  <option value={200}>200</option>
                 </select>
               </div>
             </div>
@@ -506,6 +724,59 @@ export default function ProductsPage() {
           </div>
         </Card>
       )}
+
+      {/* Jump Position Modal */}
+      <Dialog
+        isOpen={!!jumpProduct}
+        onClose={() => setJumpProduct(null)}
+        title="Set Store Display Position"
+        description={`Set custom position in the mixed store sequence for "${jumpProduct?.custom_name || jumpProduct?.name}".`}
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setJumpProduct(null)}
+              disabled={reorderMutation.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={handleConfirmJump}
+              loading={reorderMutation.isPending}
+              className="bg-emerald-600 hover:bg-emerald-500 text-white"
+            >
+              Update Position
+            </Button>
+          </>
+        }
+      >
+        <form onSubmit={handleConfirmJump} className="space-y-4">
+          <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 text-xs text-slate-300 space-y-1">
+            <span>Enter a number between <strong>1</strong> and <strong>{totalProducts}</strong>.</span>
+            <p className="text-slate-400">
+              The canonical store reorder engine will automatically adjust other products and preserve gap spacing.
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              New Position #
+            </label>
+            <Input
+              type="number"
+              min={1}
+              max={totalProducts}
+              value={jumpPositionInput}
+              onChange={(e) => setJumpPositionInput(e.target.value)}
+              placeholder="e.g., 1"
+              required
+              autoFocus
+            />
+          </div>
+        </form>
+      </Dialog>
 
       {/* Create Product Dialog */}
       <Dialog
@@ -582,22 +853,42 @@ export default function ProductsPage() {
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
-              Category
-            </label>
-            <select
-              value={createCategoryId ?? ""}
-              onChange={(e) => setCreateCategoryId(e.target.value ? Number(e.target.value) : undefined)}
-              className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
-            >
-              <option value="">Select a Category (Optional)</option>
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Category
+              </label>
+              <select
+                value={createCategoryId ?? ""}
+                onChange={(e) => setCreateCategoryId(e.target.value ? Number(e.target.value) : undefined)}
+                className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
+              >
+                <option value="">Select a Category (Optional)</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Provider Origin
+              </label>
+              <select
+                value={createProviderId ?? ""}
+                onChange={(e) => setCreateProviderId(e.target.value ? Number(e.target.value) : undefined)}
+                className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
+              >
+                <option value="">Default Provider (InsightX)</option>
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div>

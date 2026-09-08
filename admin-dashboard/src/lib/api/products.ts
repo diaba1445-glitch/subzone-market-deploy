@@ -80,3 +80,21 @@ export async function reorderProducts(items: { id: number; display_order: number
     body: { items },
   });
 }
+
+export interface SingleReorderResponse {
+  product_id: number;
+  new_position: number;
+  display_order: number;
+  total_items: number;
+}
+
+export async function reorderProductPosition(
+  productId: number,
+  newPosition: number,
+  providerId?: number
+): Promise<SingleReorderResponse> {
+  return apiClient<SingleReorderResponse>(`/api/v1/admin/products/${productId}/reorder`, {
+    method: "PATCH",
+    body: { new_position: newPosition, provider_id: providerId },
+  });
+}

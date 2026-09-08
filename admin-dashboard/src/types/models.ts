@@ -388,3 +388,38 @@ export interface AdminCustomersAnalyticsResponse {
   date_from: string | null;
   date_to: string | null;
 }
+
+// ----------------------------------------------------------------------------
+// Providers & Catalog Approvals
+// ----------------------------------------------------------------------------
+
+export interface Provider {
+  id: number;
+  slug: string;
+  name: string;
+  is_active: boolean;
+  product_count: number;
+  pending_changes_count: number;
+}
+
+export interface CatalogChange {
+  id: number;
+  provider_id: number;
+  provider_name?: string | null;
+  product_id: number | null;
+  product_name?: string | null;
+  supplier_product_id: string;
+  change_type: "NEW_PRODUCT" | "PRICE_CHANGE" | "PRODUCT_UPDATE" | "PRODUCT_DISABLE" | "PRODUCT_REMOVE" | string;
+  status: "PENDING" | "APPROVED" | "REJECTED" | "STALE" | string;
+  current_data: Record<string, any>;
+  proposed_data: Record<string, any>;
+  created_at: string;
+  updated_at: string;
+  reviewed_at?: string | null;
+  reviewed_by?: number | null;
+  review_note?: string | null;
+}
+
+export interface CatalogApprovalsCountResponse {
+  pending_count: number;
+}
