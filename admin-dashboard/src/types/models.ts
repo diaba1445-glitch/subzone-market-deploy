@@ -276,8 +276,10 @@ export interface AdminGiveawayListItem {
   id: number;
   name: string;
   status: string;
-  product_id: number;
-  product_name: string;
+  prize_type?: string;
+  product_id: number | null;
+  product_name: string | null;
+  winner_message?: string | null;
   ticket_count: number;
   winner_count: number;
   winners_claimed: number;
@@ -305,8 +307,10 @@ export interface AdminGiveawayDetail {
   name: string;
   description: string | null;
   status: string;
-  product_id: number;
-  product_name: string;
+  prize_type?: string;
+  product_id: number | null;
+  product_name: string | null;
+  winner_message?: string | null;
   ticket_count: number;
   winner_count: number;
   starts_at: string | null;

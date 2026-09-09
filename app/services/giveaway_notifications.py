@@ -178,7 +178,9 @@ def build_giveaway_bundle_snapshot(
     )
 
     prize_name = (
-        (gw.product.custom_name or gw.product.name) if gw.product else "N/A"
+        (gw.product.custom_name or gw.product.name)
+        if gw.product
+        else ("Custom Winner Message" if getattr(gw, "winner_message", None) else "N/A")
     )
 
     starts_str = (

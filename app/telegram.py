@@ -4189,18 +4189,33 @@ class TelegramBot:
             participant = gw_svc.get_user_participation(gw.id, db_user.id)
             if participant:
                 if participant.is_winner:
-                    prod_name_safe = html.escape(gw.product.name if gw.product else gw.name)
-                    self._send_or_edit(
-                        chat_id,
-                        message_id,
-                        f"🏆 <b>You already won this Giveaway!</b>\n\n"
-                        f"🎁 <b>{prod_name_safe}</b>\n\n"
-                        f"📦 Your prize is secured in your orders.",
-                        keyboard([
-                            [('📦 My Orders', 'orders')],
-                            [('🎁 Back to Giveaways', 'giveaways')],
-                        ])
-                    )
+                    if gw.winner_message and not gw.product_id:
+                        msg_safe = html.escape(gw.winner_message)
+                        self._send_or_edit(
+                            chat_id,
+                            message_id,
+                            f"🏆 <b>You already won this Giveaway!</b>\n\n"
+                            f"🎁 <b>{html.escape(gw.name)}</b>\n\n"
+                            f"🏆 <b>Your Winner Message & Prize Details:</b>\n"
+                            f"{msg_safe}",
+                            keyboard([
+                                [('🎁 Back to Giveaways', 'giveaways')],
+                                [('🛍️ Store', 'store')],
+                            ])
+                        )
+                    else:
+                        prod_name_safe = html.escape(gw.product.name if gw.product else gw.name)
+                        self._send_or_edit(
+                            chat_id,
+                            message_id,
+                            f"🏆 <b>You already won this Giveaway!</b>\n\n"
+                            f"🎁 <b>{prod_name_safe}</b>\n\n"
+                            f"📦 Your prize is secured in your orders.",
+                            keyboard([
+                                [('📦 My Orders', 'orders')],
+                                [('🎁 Back to Giveaways', 'giveaways')],
+                            ])
+                        )
                     return
 
                 rem_secs = gw_svc.get_remaining_cooldown(gw.id, db_user.id)
@@ -4270,19 +4285,35 @@ class TelegramBot:
 
         if result.type == AttemptResultType.WIN:
             gw = gw_svc.get_giveaway(giveaway_id)
-            prod_name_safe = html.escape(gw.product.name if gw and gw.product else (gw.name if gw else "Prize"))
-            text = (
-                "🎉 <b>CONGRATULATIONS!</b> 🎉\n\n"
-                "You won!\n\n"
-                f"🎁 <b>{prod_name_safe}</b>\n"
-                f"🎟 Winning Number: <b>#{ticket_number:02d}</b>\n\n"
-                "✅ Prize secured!\n"
-                "Your subscription is being delivered."
-            )
-            buttons = [
-                [('📦 My Orders', 'orders')],
-                [('🎁 Back to Giveaways', 'giveaways')],
-            ]
+            if gw and gw.winner_message and not gw.product_id:
+                msg_safe = html.escape(gw.winner_message)
+                text = (
+                    "🎉 <b>CONGRATULATIONS!</b> 🎉\n\n"
+                    "You won!\n\n"
+                    f"🎁 <b>{html.escape(gw.name)}</b>\n"
+                    f"🎟 Winning Number: <b>#{ticket_number:02d}</b>\n\n"
+                    f"🏆 <b>Winner Message & Prize Details:</b>\n"
+                    f"{msg_safe}\n\n"
+                    "✅ Prize delivered successfully!"
+                )
+                buttons = [
+                    [('🎁 Back to Giveaways', 'giveaways')],
+                    [('🛍️ Store', 'store')],
+                ]
+            else:
+                prod_name_safe = html.escape(gw.product.name if gw and gw.product else (gw.name if gw else "Prize"))
+                text = (
+                    "🎉 <b>CONGRATULATIONS!</b> 🎉\n\n"
+                    "You won!\n\n"
+                    f"🎁 <b>{prod_name_safe}</b>\n"
+                    f"🎟 Winning Number: <b>#{ticket_number:02d}</b>\n\n"
+                    "✅ Prize secured!\n"
+                    "Your subscription is being delivered."
+                )
+                buttons = [
+                    [('📦 My Orders', 'orders')],
+                    [('🎁 Back to Giveaways', 'giveaways')],
+                ]
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
         elif result.type == AttemptResultType.LOSS:
@@ -4306,6 +4337,7 @@ class TelegramBot:
                     "😔 <b>Hard Luck!</b>\n\n"
                     f"You picked <b>#{ticket_number:02d}</b>.\n\n"
                     f"#{ticket_number:02d} wasn't a winning number.\n\n"
+                    "Next attempt: in 1 hour\n\n"
                     "💡 <i>Tip: Invite friends to earn more instant tickets without waiting!</i>"
                 )
                 buttons = [

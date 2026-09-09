@@ -22,6 +22,7 @@ import {
   Package,
   Trophy,
   Calendar,
+  MessageSquareText,
 } from "lucide-react";
 
 export function getGiveawayStatusBadgeVariant(
@@ -232,15 +233,22 @@ export default function GiveawaysPage() {
                         </Link>
                       </td>
 
-                      {/* Prize Product */}
+                      {/* Prize Product / Custom Message */}
                       <td className="px-5 py-4">
-                        <Link
-                          href={`/products/${gw.product_id}`}
-                          className="text-slate-300 hover:text-white hover:underline flex items-center gap-1"
-                        >
-                          <Package className="w-3 h-3 text-slate-500 shrink-0" />
-                          <span>{gw.product_name || `Product #${gw.product_id}`}</span>
-                        </Link>
+                        {gw.product_id ? (
+                          <Link
+                            href={`/products/${gw.product_id}`}
+                            className="text-slate-300 hover:text-white hover:underline flex items-center gap-1"
+                          >
+                            <Package className="w-3 h-3 text-slate-500 shrink-0" />
+                            <span>{gw.product_name || `Product #${gw.product_id}`}</span>
+                          </Link>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-amber-500/10 border border-amber-500/20 text-amber-400">
+                            <MessageSquareText className="w-3 h-3 shrink-0" />
+                            <span>Custom Message</span>
+                          </span>
+                        )}
                       </td>
 
                       {/* Status */}

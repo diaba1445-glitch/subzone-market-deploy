@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from datetime import datetime
 
@@ -36,8 +36,10 @@ class AdminGiveawayListItem(BaseModel):
     id: int
     name: str
     status: str
-    product_id: int
-    product_name: str
+    prize_type: str = "PRODUCT"
+    product_id: int | None = None
+    product_name: str | None = None
+    winner_message: str | None = None
     ticket_count: int
     winner_count: int
     winners_claimed: int
@@ -73,8 +75,10 @@ class AdminGiveawayDetailResponse(BaseModel):
     name: str
     description: str | None
     status: str
-    product_id: int
-    product_name: str
+    prize_type: str = "PRODUCT"
+    product_id: int | None = None
+    product_name: str | None = None
+    winner_message: str | None = None
     ticket_count: int
     winner_count: int
     starts_at: datetime | None
@@ -89,7 +93,9 @@ class AdminGiveawayDetailResponse(BaseModel):
 
 class AdminGiveawayCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
-    product_id: int
+    prize_type: str = Field(default="PRODUCT", description="PRODUCT or CUSTOM_MESSAGE")
+    product_id: int | None = Field(default=None)
+    winner_message: str | None = Field(default=None, max_length=2000)
     ticket_count: int = Field(..., ge=MIN_TICKETS, le=MAX_TICKETS)
     winner_count: int = Field(..., ge=MIN_WINNERS, le=MAX_WINNERS)
     description: str | None = Field(default=None, max_length=2000)
@@ -140,8 +146,10 @@ def _build_list_item(gw: Giveaway, winners_claimed: int) -> AdminGiveawayListIte
         id=gw.id,
         name=gw.name,
         status=gw.status,
+        prize_type=gw.prize_type or "PRODUCT",
         product_id=gw.product_id,
         product_name=gw.product.display_name if gw.product else "",
+        winner_message=gw.winner_message,
         ticket_count=gw.ticket_count,
         winner_count=gw.winner_count,
         winners_claimed=winners_claimed,
@@ -149,6 +157,40 @@ def _build_list_item(gw: Giveaway, winners_claimed: int) -> AdminGiveawayListIte
         ends_at=gw.ends_at,
         created_at=gw.created_at,
         updated_at=gw.updated_at,
+    )
+
+
+def _build_detail_response(gw: Giveaway, stats: Any) -> AdminGiveawayDetailResponse:
+    return AdminGiveawayDetailResponse(
+        id=gw.id,
+        name=gw.name,
+        description=gw.description,
+        status=gw.status,
+        prize_type=gw.prize_type or "PRODUCT",
+        product_id=gw.product_id,
+        product_name=gw.product.display_name if gw.product else "",
+        winner_message=gw.winner_message,
+        ticket_count=gw.ticket_count,
+        winner_count=gw.winner_count,
+        starts_at=gw.starts_at,
+        ends_at=gw.ends_at,
+        ended_at=gw.ended_at,
+        created_by=gw.created_by,
+        created_at=gw.created_at,
+        updated_at=gw.updated_at,
+        statistics=AdminGiveawayStatisticsResponse(
+            total_tickets=stats.total_tickets,
+            winner_count=stats.winner_count,
+            claimed_winners=stats.claimed_winners,
+            remaining_prizes=stats.remaining_prizes,
+            total_attempts=stats.total_attempts,
+            unique_participants=stats.unique_participants,
+            losses=stats.losses,
+            wins=stats.wins,
+            already_claimed=stats.already_claimed,
+            win_probability_percent=stats.win_probability_percent,
+        ),
+        allowed_transitions=_allowed_transitions(gw),
     )
 
 
@@ -215,35 +257,7 @@ def get_giveaway(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Giveaway not found")
 
     stats = svc.get_giveaway_statistics(giveaway_id)
-    return AdminGiveawayDetailResponse(
-        id=gw.id,
-        name=gw.name,
-        description=gw.description,
-        status=gw.status,
-        product_id=gw.product_id,
-        product_name=gw.product.display_name if gw.product else "",
-        ticket_count=gw.ticket_count,
-        winner_count=gw.winner_count,
-        starts_at=gw.starts_at,
-        ends_at=gw.ends_at,
-        ended_at=gw.ended_at,
-        created_by=gw.created_by,
-        created_at=gw.created_at,
-        updated_at=gw.updated_at,
-        statistics=AdminGiveawayStatisticsResponse(
-            total_tickets=stats.total_tickets,
-            winner_count=stats.winner_count,
-            claimed_winners=stats.claimed_winners,
-            remaining_prizes=stats.remaining_prizes,
-            total_attempts=stats.total_attempts,
-            unique_participants=stats.unique_participants,
-            losses=stats.losses,
-            wins=stats.wins,
-            already_claimed=stats.already_claimed,
-            win_probability_percent=stats.win_probability_percent,
-        ),
-        allowed_transitions=_allowed_transitions(gw),
-    )
+    return _build_detail_response(gw, stats)
 
 
 @router.post("", response_model=AdminGiveawayDetailResponse, status_code=status.HTTP_201_CREATED,
@@ -266,6 +280,8 @@ def create_giveaway(
             starts_at=body.starts_at,
             ends_at=body.ends_at,
             created_by=admin.id,
+            prize_type=body.prize_type,
+            winner_message=body.winner_message,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
@@ -276,40 +292,12 @@ def create_giveaway(
         admin_user_id=admin.id if admin.id != 0 else None,
         resource_type="giveaway",
         resource_id=str(gw.id),
-        details={"name": gw.name, "product_id": gw.product_id, "ticket_count": gw.ticket_count, "winner_count": gw.winner_count},
+        details={"name": gw.name, "prize_type": gw.prize_type, "product_id": gw.product_id, "ticket_count": gw.ticket_count, "winner_count": gw.winner_count},
         ip_address=_get_client_ip(request),
     )
 
     stats = svc.get_giveaway_statistics(gw.id)
-    return AdminGiveawayDetailResponse(
-        id=gw.id,
-        name=gw.name,
-        description=gw.description,
-        status=gw.status,
-        product_id=gw.product_id,
-        product_name=gw.product.display_name if gw.product else "",
-        ticket_count=gw.ticket_count,
-        winner_count=gw.winner_count,
-        starts_at=gw.starts_at,
-        ends_at=gw.ends_at,
-        ended_at=gw.ended_at,
-        created_by=gw.created_by,
-        created_at=gw.created_at,
-        updated_at=gw.updated_at,
-        statistics=AdminGiveawayStatisticsResponse(
-            total_tickets=stats.total_tickets,
-            winner_count=stats.winner_count,
-            claimed_winners=stats.claimed_winners,
-            remaining_prizes=stats.remaining_prizes,
-            total_attempts=stats.total_attempts,
-            unique_participants=stats.unique_participants,
-            losses=stats.losses,
-            wins=stats.wins,
-            already_claimed=stats.already_claimed,
-            win_probability_percent=stats.win_probability_percent,
-        ),
-        allowed_transitions=_allowed_transitions(gw),
-    )
+    return _build_detail_response(gw, stats)
 
 
 @router.patch("/{giveaway_id}", response_model=AdminGiveawayDetailResponse, summary="Giveaway lifecycle transition")
@@ -374,35 +362,7 @@ def patch_giveaway(
     )
 
     stats = svc.get_giveaway_statistics(gw.id)
-    return AdminGiveawayDetailResponse(
-        id=gw.id,
-        name=gw.name,
-        description=gw.description,
-        status=gw.status,
-        product_id=gw.product_id,
-        product_name=gw.product.display_name if gw.product else "",
-        ticket_count=gw.ticket_count,
-        winner_count=gw.winner_count,
-        starts_at=gw.starts_at,
-        ends_at=gw.ends_at,
-        ended_at=gw.ended_at,
-        created_by=gw.created_by,
-        created_at=gw.created_at,
-        updated_at=gw.updated_at,
-        statistics=AdminGiveawayStatisticsResponse(
-            total_tickets=stats.total_tickets,
-            winner_count=stats.winner_count,
-            claimed_winners=stats.claimed_winners,
-            remaining_prizes=stats.remaining_prizes,
-            total_attempts=stats.total_attempts,
-            unique_participants=stats.unique_participants,
-            losses=stats.losses,
-            wins=stats.wins,
-            already_claimed=stats.already_claimed,
-            win_probability_percent=stats.win_probability_percent,
-        ),
-        allowed_transitions=_allowed_transitions(gw),
-    )
+    return _build_detail_response(gw, stats)
 
 
 @router.get("/{giveaway_id}/winners", response_model=AdminGiveawayWinnersResponse, summary="List giveaway winners")

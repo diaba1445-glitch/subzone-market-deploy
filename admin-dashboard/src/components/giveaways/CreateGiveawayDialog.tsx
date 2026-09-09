@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Dialog } from "@/components/ui/Dialog";
 import { Alert } from "@/components/ui/Alert";
-import { Gift, ShieldCheck } from "lucide-react";
+import { Gift, ShieldCheck, Package, MessageSquareText } from "lucide-react";
 
 export interface CreateGiveawayDialogProps {
   isOpen: boolean;
@@ -25,7 +25,9 @@ export function CreateGiveawayDialog({
   const queryClient = useQueryClient();
 
   const [name, setName] = useState("");
+  const [prizeType, setPrizeType] = useState<"PRODUCT" | "CUSTOM_MESSAGE">("PRODUCT");
   const [productId, setProductId] = useState<number | undefined>(undefined);
+  const [winnerMessage, setWinnerMessage] = useState("");
   const [ticketCount, setTicketCount] = useState<number>(100);
   const [winnerCount, setWinnerCount] = useState<number>(1);
   const [description, setDescription] = useState("");
@@ -56,7 +58,9 @@ export function CreateGiveawayDialog({
 
   const resetForm = () => {
     setName("");
+    setPrizeType("PRODUCT");
     setProductId(undefined);
+    setWinnerMessage("");
     setTicketCount(100);
     setWinnerCount(1);
     setDescription("");
@@ -75,9 +79,16 @@ export function CreateGiveawayDialog({
       return;
     }
 
-    if (!productId) {
-      setFormError("Please select a prize product from the catalog.");
-      return;
+    if (prizeType === "PRODUCT") {
+      if (!productId) {
+        setFormError("Please select a prize product from the catalog.");
+        return;
+      }
+    } else {
+      if (!winnerMessage.trim()) {
+        setFormError("Winner message is required for custom message giveaway.");
+        return;
+      }
     }
 
     if (ticketCount < 1 || ticketCount > 1000000) {
@@ -97,7 +108,9 @@ export function CreateGiveawayDialog({
 
     createMutation.mutate({
       name: trimmedName,
-      product_id: productId,
+      prize_type: prizeType,
+      product_id: prizeType === "PRODUCT" ? productId : null,
+      winner_message: prizeType === "CUSTOM_MESSAGE" ? winnerMessage.trim() : null,
       ticket_count: ticketCount,
       winner_count: winnerCount,
       description: description.trim() ? description.trim() : undefined,
@@ -145,26 +158,88 @@ export function CreateGiveawayDialog({
           required
         />
 
-        {/* Prize Product Picker */}
+        {/* Prize Type Option Selector */}
         <div>
           <label className="block text-xs font-medium text-slate-300 mb-1.5">
-            Prize Product <span className="text-rose-400">*</span>
+            Prize Type Option <span className="text-rose-400">*</span>
           </label>
-          <select
-            value={productId ?? ""}
-            onChange={(e) => setProductId(e.target.value ? Number(e.target.value) : undefined)}
-            disabled={createMutation.isPending}
-            className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
-            required
-          >
-            <option value="">Select a catalog product...</option>
-            {products.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} (#{p.id})
-              </option>
-            ))}
-          </select>
+          <div className="grid grid-cols-2 gap-2 p-1 bg-slate-950/80 border border-slate-800 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setPrizeType("PRODUCT")}
+              disabled={createMutation.isPending}
+              className={`flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-medium transition-all ${
+                prizeType === "PRODUCT"
+                  ? "bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 shadow-sm"
+                  : "text-slate-400 hover:text-slate-200 border border-transparent"
+              }`}
+            >
+              <Package className="w-3.5 h-3.5" />
+              <span>Catalog Product</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPrizeType("CUSTOM_MESSAGE")}
+              disabled={createMutation.isPending}
+              className={`flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-medium transition-all ${
+                prizeType === "CUSTOM_MESSAGE"
+                  ? "bg-amber-500/15 border border-amber-500/30 text-amber-400 shadow-sm"
+                  : "text-slate-400 hover:text-slate-200 border border-transparent"
+              }`}
+            >
+              <MessageSquareText className="w-3.5 h-3.5" />
+              <span>Winner Message (No Product)</span>
+            </button>
+          </div>
         </div>
+
+        {/* Conditional Prize Input */}
+        {prizeType === "PRODUCT" ? (
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Prize Product <span className="text-rose-400">*</span>
+            </label>
+            <select
+              value={productId ?? ""}
+              onChange={(e) => setProductId(e.target.value ? Number(e.target.value) : undefined)}
+              disabled={createMutation.isPending}
+              className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
+              required
+            >
+              <option value="">Select a catalog product...</option>
+              {products.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} (#{p.id})
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-[11px] text-slate-400">
+              When a user wins, an automated zero-cost order will be dispatched to supplier for fulfillment.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label htmlFor="gw-winner-message" className="block text-xs font-medium text-slate-300">
+                Winner Message & Claim Instructions <span className="text-rose-400">*</span>
+              </label>
+              <span className="text-[10px] text-slate-500">{winnerMessage.length}/2000</span>
+            </div>
+            <textarea
+              id="gw-winner-message"
+              rows={4}
+              value={winnerMessage}
+              onChange={(e) => setWinnerMessage(e.target.value)}
+              disabled={createMutation.isPending}
+              placeholder="e.g., Congratulations! You won a 3-month Discord Nitro gift. Claim your prize here: https://discord.gift/example or contact @SubZoneSupport."
+              className="w-full px-3.5 py-2.5 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-amber-500 transition-colors"
+              required
+            />
+            <p className="text-[11px] text-slate-400">
+              Delivered directly and exclusively to winners in Telegram upon picking a winning ticket (no product order created).
+            </p>
+          </div>
+        )}
 
         {/* Tickets & Winners Numbers */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -229,7 +304,7 @@ export function CreateGiveawayDialog({
           </label>
           <textarea
             id="gw-description"
-            rows={3}
+            rows={2}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             disabled={createMutation.isPending}
@@ -253,7 +328,11 @@ export function CreateGiveawayDialog({
             type="submit"
             variant="primary"
             size="sm"
-            disabled={createMutation.isPending || !name.trim() || !productId}
+            disabled={
+              createMutation.isPending ||
+              !name.trim() ||
+              (prizeType === "PRODUCT" ? !productId : !winnerMessage.trim())
+            }
             isLoading={createMutation.isPending}
           >
             <Gift className="w-3.5 h-3.5 mr-1.5" />

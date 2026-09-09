@@ -32,6 +32,7 @@ import {
   ChevronRight,
   ExternalLink,
   AlertTriangle,
+  MessageSquareText,
 } from "lucide-react";
 
 export default function GiveawayDetailPage() {
@@ -412,28 +413,47 @@ export default function GiveawayDetailPage() {
         <CardHeader className="border-b border-slate-800/80">
           <div className="flex items-center justify-between">
             <CardTitle className="text-sm font-semibold text-slate-100 flex items-center gap-2">
-              <Package className="w-4 h-4 text-emerald-400" />
-              <span>Prize Product & Configuration</span>
+              {giveaway.product_id ? (
+                <>
+                  <Package className="w-4 h-4 text-emerald-400" />
+                  <span>Prize Product & Configuration</span>
+                </>
+              ) : (
+                <>
+                  <MessageSquareText className="w-4 h-4 text-amber-400" />
+                  <span>Prize: Custom Winner Message</span>
+                </>
+              )}
             </CardTitle>
-            <Link
-              href={`/products/${giveaway.product_id}`}
-              className="text-xs text-emerald-400 hover:text-emerald-300 hover:underline inline-flex items-center gap-1"
-            >
-              <span>View Catalog Product</span>
-              <ExternalLink className="w-3 h-3" />
-            </Link>
+            {giveaway.product_id && (
+              <Link
+                href={`/products/${giveaway.product_id}`}
+                className="text-xs text-emerald-400 hover:text-emerald-300 hover:underline inline-flex items-center gap-1"
+              >
+                <span>View Catalog Product</span>
+                <ExternalLink className="w-3 h-3" />
+              </Link>
+            )}
           </div>
         </CardHeader>
         <CardContent className="p-5 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
-              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Prize Product</span>
-              <span className="text-white font-semibold">{giveaway.product_name}</span>
+              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">
+                {giveaway.product_id ? "Prize Product" : "Prize Type"}
+              </span>
+              <span className="text-white font-semibold">
+                {giveaway.product_id ? (giveaway.product_name || `Product #${giveaway.product_id}`) : "Custom Winner Message"}
+              </span>
             </div>
 
             <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
-              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Product ID</span>
-              <span className="font-mono text-slate-300">#{giveaway.product_id}</span>
+              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">
+                {giveaway.product_id ? "Product ID" : "Fulfillment Mode"}
+              </span>
+              <span className="font-mono text-slate-300">
+                {giveaway.product_id ? `#${giveaway.product_id}` : "Direct in Telegram"}
+              </span>
             </div>
 
             <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
@@ -446,6 +466,15 @@ export default function GiveawayDetailPage() {
               <span className="text-slate-300">{giveaway.ends_at ? formatDate(giveaway.ends_at) : "Open-ended"}</span>
             </div>
           </div>
+
+          {giveaway.winner_message && !giveaway.product_id && (
+            <div className="mt-3 p-3 bg-amber-950/20 rounded-xl border border-amber-500/20">
+              <span className="text-[10px] text-amber-400 uppercase font-medium block mb-1">
+                Winner Message & Claim Instructions (Delivered on Win)
+              </span>
+              <p className="text-slate-200 whitespace-pre-wrap font-mono text-xs">{giveaway.winner_message}</p>
+            </div>
+          )}
 
           {giveaway.description && (
             <div className="mt-3 p-3 bg-slate-950/60 rounded-xl border border-slate-800">

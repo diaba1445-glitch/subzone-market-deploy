@@ -23,7 +23,9 @@ export async function getGiveaway(id: number): Promise<AdminGiveawayDetail> {
 
 export interface CreateGiveawayPayload {
   name: string;
-  product_id: number;
+  prize_type?: string;
+  product_id?: number | null;
+  winner_message?: string | null;
   ticket_count: number;
   winner_count: number;
   description?: string;

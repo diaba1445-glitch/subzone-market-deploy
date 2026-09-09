@@ -643,7 +643,9 @@ class Giveaway(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="RESTRICT"), nullable=False)
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="RESTRICT"), nullable=True)
+    prize_type: Mapped[str] = mapped_column(String(30), default="PRODUCT", server_default="PRODUCT", nullable=False)
+    winner_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     winner_count: Mapped[int] = mapped_column(Integer, nullable=False)
     ticket_count: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -655,7 +657,7 @@ class Giveaway(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    product: Mapped["Product"] = relationship()
+    product: Mapped["Product | None"] = relationship()
     tickets: Mapped[list["GiveawayTicket"]] = relationship(back_populates="giveaway", cascade="all, delete-orphan")
     participants: Mapped[list["GiveawayParticipant"]] = relationship(back_populates="giveaway", cascade="all, delete-orphan")
     winners: Mapped[list["GiveawayWinner"]] = relationship(back_populates="giveaway", cascade="all, delete-orphan")
@@ -715,7 +717,7 @@ class GiveawayWinner(Base):
     giveaway_id: Mapped[int] = mapped_column(ForeignKey("giveaways.id", ondelete="RESTRICT"), nullable=False)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     ticket_id: Mapped[int] = mapped_column(ForeignKey("giveaway_tickets.id", ondelete="RESTRICT"), nullable=False)
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="RESTRICT"), nullable=False)
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="RESTRICT"), nullable=True)
     order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id", ondelete="SET NULL"), nullable=True)
     fulfillment_status: Mapped[str] = mapped_column(String(30), default="PENDING", server_default="PENDING", nullable=False)
     won_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
@@ -725,7 +727,7 @@ class GiveawayWinner(Base):
     giveaway: Mapped["Giveaway"] = relationship(back_populates="winners")
     user: Mapped["User"] = relationship()
     ticket: Mapped["GiveawayTicket"] = relationship(back_populates="winner_record")
-    product: Mapped["Product"] = relationship()
+    product: Mapped["Product | None"] = relationship()
     order: Mapped["Order | None"] = relationship()
 
 

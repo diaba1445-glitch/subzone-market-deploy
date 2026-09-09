@@ -148,13 +148,15 @@ class GiveawayService:
     def create_giveaway(
         self,
         name: str,
-        product_id: int,
-        ticket_count: int,
-        winner_count: int,
+        product_id: int | None = None,
+        ticket_count: int = 10,
+        winner_count: int = 1,
         description: str | None = None,
         starts_at: datetime | None = None,
         ends_at: datetime | None = None,
         created_by: int | None = None,
+        prize_type: str = "PRODUCT",
+        winner_message: str | None = None,
     ) -> Giveaway:
         """Create a new Giveaway campaign and atomically pre-generate all tickets."""
         clean_name = name.strip()
@@ -173,8 +175,19 @@ class GiveawayService:
         if starts_at is not None and ends_at is not None and ends_at <= starts_at:
             raise ValueError("Giveaway end time must be strictly after start time.")
 
-        # Verify product fulfillability
-        self.assert_product_fulfillable(product_id)
+        # Validate prize type & fulfillment requirement
+        if prize_type == "CUSTOM_MESSAGE" or (product_id is None and winner_message):
+            prize_type = "CUSTOM_MESSAGE"
+            clean_msg = (winner_message or "").strip()
+            if not clean_msg:
+                raise ValueError("Winner message cannot be empty for custom message giveaway.")
+            winner_message = clean_msg
+            product_id = None
+        else:
+            prize_type = "PRODUCT"
+            if product_id is None:
+                raise ValueError("Product ID is required for catalog product giveaway.")
+            self.assert_product_fulfillable(product_id)
 
         # Cryptographically select winning ticket numbers (secrets module)
         winning_numbers = set(
@@ -185,6 +198,8 @@ class GiveawayService:
         giveaway = Giveaway(
             name=clean_name,
             product_id=product_id,
+            prize_type=prize_type,
+            winner_message=winner_message,
             description=description.strip() if description else None,
             winner_count=winner_count,
             ticket_count=ticket_count,
@@ -224,6 +239,7 @@ class GiveawayService:
                 details={
                     "giveaway_id": giveaway.id,
                     "name": clean_name,
+                    "prize_type": prize_type,
                     "product_id": product_id,
                     "ticket_count": ticket_count,
                     "winner_count": winner_count,
@@ -643,13 +659,14 @@ class GiveawayService:
                     attempted_at=now,
                 )
             )
+            is_product_prize = bool(giveaway.product_id)
             winner = GiveawayWinner(
                 giveaway_id=giveaway_id,
                 user_id=user_id,
                 ticket_id=ticket.id,
                 product_id=giveaway.product_id,
                 order_id=None,
-                fulfillment_status="PENDING",
+                fulfillment_status="PENDING" if is_product_prize else "DELIVERED",
                 won_at=now,
                 created_at=now,
                 updated_at=now,
@@ -657,10 +674,11 @@ class GiveawayService:
             self.db.add(winner)
             self.db.flush()
 
-            # Phase 1C: Create zero-cost grant Order and Payment
-            from .orders import OrderService
-            order_svc = OrderService(self.db, self.settings)
-            order_svc.create_giveaway_order(winner.id)
+            # Phase 1C: Create zero-cost grant Order and Payment if catalog product
+            if is_product_prize:
+                from .orders import OrderService
+                order_svc = OrderService(self.db, self.settings)
+                order_svc.create_giveaway_order(winner.id)
 
             # Check if all prizes claimed -> auto-complete campaign
             claimed_count = (
