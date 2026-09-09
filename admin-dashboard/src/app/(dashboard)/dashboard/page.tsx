@@ -16,6 +16,7 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/com
 import { Button } from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Alert } from "@/components/ui/Alert";
+import { ResourceBotWallets } from "@/components/providers/ResourceBotWallets";
 import {
   DollarSign,
   ShoppingCart,
@@ -119,6 +120,9 @@ export default function DashboardOverviewPage() {
           </div>
         </Alert>
       )}
+
+      {/* RESOURCE BOT WALLETS (SUPPLIER BALANCES) */}
+      <ResourceBotWallets />
 
       {/* METRIC CARDS GRID */}
       {isOverviewLoading ? (

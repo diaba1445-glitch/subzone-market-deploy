@@ -105,6 +105,28 @@ class AdminProviderResponse(BaseModel):
     pending_changes_count: int = 0
 
 
+class AdminProviderWallet(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    provider_id: int
+    slug: str
+    name: str
+    is_active: bool
+    configured: bool
+    status: str  # "ok" | "error" | "unconfigured"
+    balance: Decimal | None = None
+    currency: str | None = None
+    balance_egp: Decimal | None = None
+    rate_to_egp: Decimal | None = None
+    error_message: str | None = None
+    updated_at: datetime
+
+
+class AdminProviderWalletsResponse(BaseModel):
+    wallets: list[AdminProviderWallet]
+    updated_at: datetime
+
+
 
 # ---------------------------------------------------------------------------
 # Admin Auth & Dashboard Schemas (Phase 1)

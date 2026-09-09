@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { SalesTrendChart } from "@/components/analytics/SalesTrendChart";
+import { ResourceBotWallets } from "@/components/providers/ResourceBotWallets";
 import {
   TrendingUp,
   DollarSign,
@@ -263,6 +264,9 @@ export default function AnalyticsPage() {
           )}
         </form>
       )}
+
+      {/* RESOURCE BOT WALLETS (SUPPLIER BALANCES) */}
+      <ResourceBotWallets />
 
       {/* 1. EXECUTIVE OVERVIEW METRICS (ALL TIME) */}
       <div className="space-y-3">

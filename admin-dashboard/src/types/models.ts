@@ -406,6 +406,26 @@ export interface Provider {
   pending_changes_count: number;
 }
 
+export interface ProviderWallet {
+  provider_id: number;
+  slug: string;
+  name: string;
+  is_active: boolean;
+  configured: boolean;
+  status: "ok" | "error" | "unconfigured";
+  balance: number | string | null;
+  currency: string | null;
+  balance_egp?: number | string | null;
+  rate_to_egp?: number | string | null;
+  error_message?: string | null;
+  updated_at: string;
+}
+
+export interface ProviderWalletsResponse {
+  wallets: ProviderWallet[];
+  updated_at: string;
+}
+
 export interface CatalogChange {
   id: number;
   provider_id: number;
