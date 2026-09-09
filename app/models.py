@@ -922,7 +922,8 @@ class ReferralChance(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    referral_id: Mapped[int] = mapped_column(ForeignKey("referrals.id", ondelete="CASCADE"), nullable=False)
+    referral_id: Mapped[int | None] = mapped_column(ForeignKey("referrals.id", ondelete="CASCADE"), nullable=True)
+    promocode_id: Mapped[int | None] = mapped_column(ForeignKey("promocodes.id", ondelete="SET NULL"), nullable=True)
     tier: Mapped[str] = mapped_column(String(20), nullable=False)  # SILVER, GOLD, GIVEAWAY
     giveaway_id: Mapped[int | None] = mapped_column(ForeignKey("giveaways.id", ondelete="SET NULL"), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="AVAILABLE", nullable=False)  # AVAILABLE, CLAIMED, EXPIRED
@@ -934,9 +935,10 @@ class ReferralChance(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     user: Mapped["User"] = relationship()
-    referral: Mapped["Referral"] = relationship(back_populates="chances")
+    referral: Mapped["Referral | None"] = relationship(back_populates="chances")
     giveaway: Mapped["Giveaway | None"] = relationship(foreign_keys=[giveaway_id])
     reward_order: Mapped["Order | None"] = relationship()
+    promocode: Mapped["PromoCode | None"] = relationship()
 
 
 # ---------------------------------------------------------------------------
@@ -957,8 +959,11 @@ class PromoCode(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     code: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
     description: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    discount_type: Mapped[str] = mapped_column(String(20), nullable=False)  # PERCENTAGE, FIXED_AMOUNT
-    discount_value: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    reward_type: Mapped[str] = mapped_column(String(30), default="DISCOUNT", server_default="DISCOUNT", nullable=False)  # DISCOUNT, GIVEAWAY_CHANCE
+    giveaway_id: Mapped[int | None] = mapped_column(ForeignKey("giveaways.id", ondelete="SET NULL"), nullable=True)
+    giveaway_chance_count: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    discount_type: Mapped[str] = mapped_column(String(20), default="FIXED_AMOUNT", nullable=False)  # PERCENTAGE, FIXED_AMOUNT
+    discount_value: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("0.00"), nullable=False)
     max_discount_amount: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
     min_order_amount: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("0.00"), nullable=False)
     max_uses: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -976,6 +981,7 @@ class PromoCode(Base):
 
     product: Mapped["Product | None"] = relationship(foreign_keys=[applicable_product_id])
     category: Mapped["Category | None"] = relationship(foreign_keys=[applicable_category_id])
+    giveaway: Mapped["Giveaway | None"] = relationship(foreign_keys=[giveaway_id])
     usages: Mapped[list["PromoCodeUsage"]] = relationship(back_populates="promocode", cascade="all, delete-orphan")
 
 
@@ -995,6 +1001,7 @@ class PromoCodeUsage(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id", ondelete="SET NULL"), nullable=True)
     discount_amount: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    reward_details: Mapped[str | None] = mapped_column(String(255), nullable=True)
     used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     promocode: Mapped["PromoCode"] = relationship(back_populates="usages")

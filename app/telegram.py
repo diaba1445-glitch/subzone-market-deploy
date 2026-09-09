@@ -72,6 +72,7 @@ PUBLIC_BOT_COMMANDS: list[dict[str, str]] = [
     {"command": "orders", "description": "My orders"},
     {"command": "payments", "description": "Payment methods"},
     {"command": "offers", "description": "Promotions"},
+    {"command": "redeem", "description": "Redeem promo code / tickets"},
     {"command": "referral", "description": "Invite friends & win prizes"},
     {"command": "account", "description": "My account"},
     {"command": "support", "description": "Contact support"},
@@ -379,6 +380,7 @@ class TelegramBot:
         self.client = client
         self.db_factory = db_factory or SessionLocal
         self._admin_states: dict[int, dict[str, Any]] = {}
+        self._user_states: dict[int, dict[str, Any]] = {}
 
     def handle_update(self, update: dict[str, Any]) -> None:
         if update.get("callback_query"):
@@ -451,6 +453,9 @@ class TelegramBot:
         if cmd not in {"/changeprice", "/setprice"}:
             self._admin_states.pop(uid, None)
 
+        # Clear any pending user conversational state upon command navigation
+        self._user_states.pop(uid, None)
+
         # Any command navigation abandons any active checkout session so the user starts fresh
         self._abandon_active_checkout_session(db, uid)
 
@@ -468,6 +473,11 @@ class TelegramBot:
             self._show_offers(chat_id, db=db)
         elif cmd in {"/giveaways", "/giveaway"}:
             self._show_giveaways(chat_id, db=db)
+        elif cmd in {"/redeem", "/promocode", "/code"}:
+            if len(parts) > 1:
+                self._handle_promocode_redemption(db, chat_id, user, parts[1])
+            else:
+                self._prompt_promocode_redemption(chat_id, user)
         elif cmd in {"/referral", "/referrals", "/invite", "/share"}:
             self._show_referral_hub(chat_id, db, user)
         elif cmd in {"/account", "/profile"}:
@@ -2259,6 +2269,20 @@ class TelegramBot:
                 return
 
         # -----------------------------------------------------------------------
+        # Priority 1.5: Customer pending promo code direct redemption
+        # -----------------------------------------------------------------------
+        if uid in self._user_states:
+            st = self._user_states[uid]
+            if time.time() - st.get("created_at", 0) <= 300:
+                action = st.get("action")
+                if action == "awaiting_promo_redeem":
+                    self._user_states.pop(uid, None)
+                    self._handle_promocode_redemption(db, chat_id, user, text)
+                    return
+            else:
+                self._user_states.pop(uid, None)
+
+        # -----------------------------------------------------------------------
         # Priority 2: Active input collection
         # A CheckoutSession is ACTIVE and has pending_input_field set, meaning the
         # customer is partway through sequential field collection for a team_invite
@@ -2500,6 +2524,86 @@ class TelegramBot:
                     [('◀️ Back to Checkout', f'promo_cancel:{session.id}')]
                 ]),
             )
+
+    def _prompt_promocode_redemption(self, chat_id: int, user: dict, message_id: int | None = None) -> None:
+        """Prompt user to enter their promo code for giveaway tickets or rewards."""
+        uid = user["id"]
+        self._user_states[uid] = {"action": "awaiting_promo_redeem", "created_at": time.time()}
+        text = (
+            "🎟 <b>Redeem Promo Code</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Please send your promo code below to claim your free giveaway tickets:\n\n"
+            "<i>Or send /cancel to return to Giveaways.</i>"
+        )
+        buttons = [[('◀️ Back to Giveaways', 'giveaways')]]
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    def _handle_promocode_redemption(self, db: Any, chat_id: int, user: dict, raw_code: str) -> None:
+        """Process direct promo code redemption without requiring a checkout order."""
+        uid = user["id"]
+        self._user_states.pop(uid, None)
+        code = raw_code.strip()
+        if not code:
+            self.client.send_message(
+                chat_id,
+                "⚠️ Promo code cannot be empty.\n\nPlease send a valid promo code:",
+                keyboard([[('◀️ Back to Giveaways', 'giveaways')]])
+            )
+            return
+
+        db_user = db.scalar(select(User).where(User.telegram_user_id == uid))
+        if db_user is None:
+            orders = OrderService(db, self.settings)
+            db_user = orders.upsert_user(
+                uid, user.get("username"), user.get("first_name"), user.get("last_name"), user.get("language_code")
+            )
+
+        promosvc = PromoCodeService(db, self.settings)
+        ok, msg, details = promosvc.redeem_promo_code(code, db_user.id)
+
+        if ok:
+            gw_id = details.get("giveaway_id")
+            gw_name = details.get("giveaway_name") or "Global Giveaway Package"
+            chances = details.get("giveaway_chance_count", 1)
+            gw_name_safe = html.escape(gw_name)
+            ticket_word = "Ticket" if chances == 1 else "Tickets"
+            text = (
+                "🎉 <b>Promo Code Redeemed!</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n\n"
+                f"🎟 <b>Reward:</b> {chances} Free Giveaway {ticket_word}\n"
+                f"🎁 <b>Campaign:</b> {gw_name_safe}\n\n"
+                "Your free chance is now available to use immediately without waiting for cooldown!"
+            )
+            buttons: list[list[Any]] = []
+            if gw_id:
+                buttons.append([(f"🎁 Play {gw_name_safe}", f"giveaway:{gw_id}")])
+            buttons.append([('🎁 All Giveaways', 'giveaways')])
+            buttons.append([('🛍️ Store', 'store')])
+            self.client.send_message(chat_id, text, keyboard(buttons))
+        else:
+            if details.get("is_discount_code"):
+                text = (
+                    "🏷️ <b>Order Discount Code</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n\n"
+                    f"{html.escape(msg)}\n\n"
+                    "💡 <i>Tip: You can apply discount codes during checkout when purchasing any product!</i>"
+                )
+                buttons = [
+                    [('🛍️ Browse Store', 'store')],
+                    [('🎁 Back to Giveaways', 'giveaways')]
+                ]
+            else:
+                text = (
+                    "⚠️ <b>Promo Code Error</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n\n"
+                    f"{html.escape(msg)}\n\n"
+                    "Please check the code and try again."
+                )
+                buttons = [
+                    [('🎟️ Try Another Code', 'promo_redeem_prompt')],
+                    [('🎁 Back to Giveaways', 'giveaways')]
+                ]
+            self.client.send_message(chat_id, text, keyboard(buttons))
 
     def _handle_correction_text(self, db, chat_id: int, order: Order, text: str) -> None:
         """Process customer free-text during active input correction flow.
@@ -2759,6 +2863,8 @@ class TelegramBot:
                     promosvc = PromoCodeService(db, self.settings)
                     promosvc.remove_from_checkout_session(session.id)
                 self._choose_wallet(chat_id, session_id, message.get("message_id"), db=db)
+            elif data == "promo_redeem_prompt":
+                self._prompt_promocode_redemption(chat_id, user, message.get("message_id"))
             elif data.startswith("correction_cancel:"):
                 order_id = int(data.split(":", 1)[1])
                 order = db.scalar(select(Order).where(Order.id == order_id, Order.user.has(telegram_user_id=user["id"])))
@@ -4274,7 +4380,10 @@ class TelegramBot:
                     chat_id,
                     message_id,
                     text,
-                    keyboard([[('◀️ Back to Store', 'store')]])
+                    keyboard([
+                        [('🎟️ Redeem Promo Code', 'promo_redeem_prompt')],
+                        [('◀️ Back to Store', 'store')]
+                    ])
                 )
                 return
 
@@ -4297,6 +4406,7 @@ class TelegramBot:
                 # Button labels are not HTML-parsed by Telegram — use raw name
                 rows.append([(f"🎁 Participate — {gw.name}", f"giveaway:{gw.id}")])
 
+            rows.append([('🎟️ Redeem Promo Code', 'promo_redeem_prompt')])
             rows.append([('◀️ Back to Store', 'store')])
             self._send_or_edit(chat_id, message_id, "\n".join(text_parts), keyboard(rows))
         finally:
@@ -4400,6 +4510,7 @@ class TelegramBot:
         if row:
             ticket_rows.append(row)
 
+        ticket_rows.append([('🎟️ Redeem Promo Code', 'promo_redeem_prompt')])
         ticket_rows.append([('◀️ Back to Giveaways', 'giveaways')])
         self._send_or_edit(chat_id, message_id, text, keyboard(ticket_rows))
 
@@ -4483,6 +4594,7 @@ class TelegramBot:
                 )
                 buttons = [
                     [('👥 Invite Friends for Chances', 'referral_hub')],
+                    [('🎟️ Redeem Promo Code', 'promo_redeem_prompt')],
                     [('🎁 Back to Giveaways', 'giveaways')]
                 ]
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
@@ -4507,6 +4619,7 @@ class TelegramBot:
             )
             buttons = [
                 [('👥 Invite Friends for Chances', 'referral_hub')],
+                [('🎟️ Redeem Promo Code', 'promo_redeem_prompt')],
                 [('🎁 Back to Giveaways', 'giveaways')]
             ]
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))

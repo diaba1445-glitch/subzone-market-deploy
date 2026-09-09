@@ -568,6 +568,7 @@ export interface AdminPromoCodeItem {
   id: number;
   code: string;
   description: string | null;
+  reward_type?: "DISCOUNT" | "GIVEAWAY_CHANCE";
   discount_type: "PERCENTAGE" | "FIXED";
   discount_value: number;
   max_discount_amount: number | null;
@@ -583,6 +584,9 @@ export interface AdminPromoCodeItem {
   applicable_product_name?: string | null;
   applicable_category_id: number | null;
   applicable_category_name?: string | null;
+  giveaway_id?: number | null;
+  giveaway_name?: string | null;
+  giveaway_chance_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -612,6 +616,7 @@ export interface PromoCodeUsageItem {
   order_id: number | null;
   internal_order_id: string | null;
   discount_amount: number;
+  reward_details?: string | null;
   used_at: string;
 }
 
@@ -625,22 +630,7 @@ export interface PromoCodeUsageResponse {
 export interface PromoCodeCreateRequest {
   code: string;
   description?: string | null;
-  discount_type: "PERCENTAGE" | "FIXED";
-  discount_value: number;
-  max_discount_amount?: number | null;
-  min_order_amount?: number;
-  max_uses?: number | null;
-  max_uses_per_user?: number;
-  is_active?: boolean;
-  allow_below_cost?: boolean;
-  valid_from?: string | null;
-  valid_until?: string | null;
-  applicable_product_id?: number | null;
-  applicable_category_id?: number | null;
-}
-
-export interface PromoCodeUpdateRequest {
-  description?: string | null;
+  reward_type?: "DISCOUNT" | "GIVEAWAY_CHANCE";
   discount_type?: "PERCENTAGE" | "FIXED";
   discount_value?: number;
   max_discount_amount?: number | null;
@@ -653,4 +643,25 @@ export interface PromoCodeUpdateRequest {
   valid_until?: string | null;
   applicable_product_id?: number | null;
   applicable_category_id?: number | null;
+  giveaway_id?: number | null;
+  giveaway_chance_count?: number;
+}
+
+export interface PromoCodeUpdateRequest {
+  description?: string | null;
+  reward_type?: "DISCOUNT" | "GIVEAWAY_CHANCE";
+  discount_type?: "PERCENTAGE" | "FIXED";
+  discount_value?: number;
+  max_discount_amount?: number | null;
+  min_order_amount?: number;
+  max_uses?: number | null;
+  max_uses_per_user?: number;
+  is_active?: boolean;
+  allow_below_cost?: boolean;
+  valid_from?: string | null;
+  valid_until?: string | null;
+  applicable_product_id?: number | null;
+  applicable_category_id?: number | null;
+  giveaway_id?: number | null;
+  giveaway_chance_count?: number;
 }

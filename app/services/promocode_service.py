@@ -20,7 +20,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..config import Settings
-from ..models import Category, CheckoutSession, Order, Product, PromoCode, PromoCodeUsage, User
+from ..models import Category, CheckoutSession, Giveaway, Order, Product, PromoCode, PromoCodeUsage, ReferralChance, User
 from ..pricing import money
 from .catalog import resolve_final_price
 
@@ -71,6 +71,14 @@ class PromoCodeService:
 
         if not promocode.is_active:
             return False, "This promo code is currently disabled.", Decimal("0.00"), promocode
+
+        if getattr(promocode, "reward_type", "DISCOUNT") == "GIVEAWAY_CHANCE":
+            return (
+                False,
+                f"Promo code {promocode.code} is a Giveaway ticket code! Redeem it directly via /redeem or in the Giveaways menu.",
+                Decimal("0.00"),
+                promocode,
+            )
 
         now = utc_now()
 
@@ -226,6 +234,106 @@ class PromoCodeService:
         self.db.flush()
         return usage
 
+    def redeem_promo_code(self, code: str, user_id: int) -> tuple[bool, str, dict[str, Any]]:
+        """Directly redeem a promo code for non-checkout rewards (e.g. Giveaway chances).
+
+        Concurrency-safe with row-level lock on the promo code.
+        """
+        clean_code = code.strip().upper()
+        if not clean_code:
+            return False, "Promo code cannot be empty.", {}
+
+        # Row-level lock on the promo code to guarantee atomic usage & limit enforcement
+        promocode = self.db.scalar(
+            select(PromoCode).where(PromoCode.code == clean_code).with_for_update()
+        )
+        if promocode is None:
+            return False, "Invalid promo code.", {}
+
+        if not promocode.is_active:
+            return False, "This promo code is currently inactive.", {}
+
+        now = utc_now()
+
+        # 1. Time window checks
+        valid_from = _ensure_utc(promocode.valid_from)
+        if valid_from and now < valid_from:
+            return False, "This promo code is not active yet.", {}
+
+        valid_until = _ensure_utc(promocode.valid_until)
+        if valid_until and now > valid_until:
+            return False, "This promo code has expired.", {}
+
+        # 2. Global usage limit
+        if promocode.max_uses is not None and promocode.used_count >= promocode.max_uses:
+            return False, "This promo code has reached its maximum global usage limit.", {}
+
+        # 3. Per-user usage limit
+        user_uses = (
+            self.db.scalar(
+                select(func.count(PromoCodeUsage.id)).where(
+                    PromoCodeUsage.promocode_id == promocode.id,
+                    PromoCodeUsage.user_id == user_id,
+                )
+            )
+            or 0
+        )
+        if user_uses >= promocode.max_uses_per_user:
+            return (
+                False,
+                f"You have already redeemed this code the maximum allowed number of times ({promocode.max_uses_per_user}).",
+                {},
+            )
+
+        reward_type = getattr(promocode, "reward_type", "DISCOUNT")
+
+        # 4. Handle Giveaway Ticket Reward
+        if reward_type == "GIVEAWAY_CHANCE":
+            gw = self.db.get(Giveaway, promocode.giveaway_id) if promocode.giveaway_id else None
+            gw_name = gw.name if gw else "Global Giveaway Package"
+            count = max(1, getattr(promocode, "giveaway_chance_count", 1))
+
+            for _ in range(count):
+                chance = ReferralChance(
+                    user_id=user_id,
+                    referral_id=None,
+                    promocode_id=promocode.id,
+                    tier="GIVEAWAY",
+                    giveaway_id=promocode.giveaway_id,
+                    status="AVAILABLE",
+                    created_at=now,
+                )
+                self.db.add(chance)
+
+            ticket_word = "ticket" if count == 1 else "tickets"
+            reward_desc = f"{count} free {ticket_word} for {gw_name}"
+            usage = PromoCodeUsage(
+                promocode_id=promocode.id,
+                user_id=user_id,
+                order_id=None,
+                discount_amount=Decimal("0.00"),
+                reward_details=reward_desc,
+                used_at=now,
+            )
+            self.db.add(usage)
+            promocode.used_count += 1
+            promocode.updated_at = now
+            self.db.commit()
+
+            return True, f"🎉 Promo code {clean_code} redeemed successfully!\nYou received {reward_desc}.", {
+                "reward_type": "GIVEAWAY_CHANCE",
+                "giveaway_id": promocode.giveaway_id,
+                "giveaway_name": gw_name,
+                "giveaway_chance_count": count,
+            }
+
+        # 5. Handle Discount Promo Codes
+        return (
+            False,
+            f"Promo code {clean_code} is an order discount code. Apply it in your shopping cart during checkout!",
+            {"reward_type": "DISCOUNT", "is_discount_code": True},
+        )
+
     # -----------------------------------------------------------------------
     # Admin Management Methods
     # -----------------------------------------------------------------------
@@ -259,9 +367,12 @@ class PromoCodeService:
     def create_promocode(
         self,
         code: str,
-        discount_type: str,
-        discount_value: Decimal,
+        discount_type: str = "FIXED",
+        discount_value: Decimal = Decimal("0.00"),
         description: str | None = None,
+        reward_type: str = "DISCOUNT",
+        giveaway_id: int | None = None,
+        giveaway_chance_count: int = 1,
         max_discount_amount: Decimal | None = None,
         min_order_amount: Decimal = Decimal("0.00"),
         max_uses: int | None = None,
@@ -282,24 +393,43 @@ class PromoCodeService:
         if existing is not None:
             raise ValueError(f"Promo code '{clean_code}' already exists.")
 
-        norm_type = discount_type.strip().upper()
-        if norm_type in {"FIXED", "FIXED_AMOUNT"}:
+        norm_reward = str(reward_type).strip().upper()
+        if norm_reward not in {"DISCOUNT", "GIVEAWAY_CHANCE"}:
+            raise ValueError("reward_type must be either 'DISCOUNT' or 'GIVEAWAY_CHANCE'.")
+
+        if norm_reward == "GIVEAWAY_CHANCE":
             norm_type = "FIXED"
-        elif norm_type != "PERCENTAGE":
-            raise ValueError("discount_type must be either 'PERCENTAGE' or 'FIXED'.")
+            discount_val = Decimal("0.00")
+            chance_count = max(1, giveaway_chance_count)
+            if giveaway_id is not None:
+                gw = self.db.get(Giveaway, giveaway_id)
+                if gw is None:
+                    raise ValueError(f"Giveaway package #{giveaway_id} does not exist.")
+        else:
+            norm_type = discount_type.strip().upper()
+            if norm_type in {"FIXED", "FIXED_AMOUNT"}:
+                norm_type = "FIXED"
+            elif norm_type != "PERCENTAGE":
+                raise ValueError("discount_type must be either 'PERCENTAGE' or 'FIXED'.")
 
-        if discount_value <= Decimal("0.00"):
-            raise ValueError("discount_value must be greater than 0.")
+            if discount_value <= Decimal("0.00"):
+                raise ValueError("discount_value must be greater than 0.")
 
-        if norm_type == "PERCENTAGE" and discount_value > Decimal("100.00"):
-            raise ValueError("Percentage discount cannot exceed 100%.")
+            if norm_type == "PERCENTAGE" and discount_value > Decimal("100.00"):
+                raise ValueError("Percentage discount cannot exceed 100%.")
+            discount_val = discount_value
+            giveaway_id = None
+            chance_count = 1
 
         now = utc_now()
         promo = PromoCode(
             code=clean_code,
             description=description,
+            reward_type=norm_reward,
+            giveaway_id=giveaway_id,
+            giveaway_chance_count=chance_count,
             discount_type=norm_type,
-            discount_value=discount_value,
+            discount_value=discount_val,
             max_discount_amount=max_discount_amount,
             min_order_amount=min_order_amount,
             max_uses=max_uses,
@@ -333,6 +463,17 @@ class PromoCodeService:
                     raise ValueError(f"Promo code '{clean_code}' already exists.")
                 promo.code = clean_code
 
+        if "reward_type" in kwargs and kwargs["reward_type"] is not None:
+            norm_reward = str(kwargs["reward_type"]).strip().upper()
+            if norm_reward not in {"DISCOUNT", "GIVEAWAY_CHANCE"}:
+                raise ValueError("reward_type must be either 'DISCOUNT' or 'GIVEAWAY_CHANCE'.")
+            kwargs["reward_type"] = norm_reward
+
+        if "giveaway_id" in kwargs and kwargs["giveaway_id"] is not None:
+            gw = self.db.get(Giveaway, kwargs["giveaway_id"])
+            if gw is None:
+                raise ValueError(f"Giveaway package #{kwargs['giveaway_id']} does not exist.")
+
         if "discount_type" in kwargs and kwargs["discount_type"] is not None:
             norm_type = str(kwargs["discount_type"]).strip().upper()
             if norm_type in {"FIXED", "FIXED_AMOUNT"}:
@@ -343,6 +484,9 @@ class PromoCodeService:
 
         for field in [
             "description",
+            "reward_type",
+            "giveaway_id",
+            "giveaway_chance_count",
             "discount_type",
             "discount_value",
             "max_discount_amount",

@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { getPromotions, updatePromotions, resetPromotions } from "@/lib/api/promotions";
+import { getGiveaways } from "@/lib/api/giveaways";
 import {
   listPromoCodes,
   createPromoCode,
@@ -51,6 +52,7 @@ import {
   ShieldAlert,
   Users,
   Layers,
+  Gift,
 } from "lucide-react";
 
 export default function PromotionsPage() {
@@ -92,6 +94,7 @@ export default function PromotionsPage() {
   const [formData, setFormData] = useState({
     code: "",
     description: "",
+    reward_type: "DISCOUNT" as "DISCOUNT" | "GIVEAWAY_CHANCE",
     discount_type: "PERCENTAGE" as "PERCENTAGE" | "FIXED",
     discount_value: 10,
     max_discount_amount: "" as string | number,
@@ -104,7 +107,17 @@ export default function PromotionsPage() {
     valid_until: "",
     applicable_product_id: "" as string | number,
     applicable_category_id: "" as string | number,
+    giveaway_id: "" as string | number,
+    giveaway_chance_count: 1,
   });
+
+  // Query Active Giveaways for Target Selector
+  const { data: giveawaysLookup } = useQuery({
+    queryKey: ["admin_giveaways_lookup"],
+    queryFn: () => getGiveaways({ page: 1, page_size: 100 }),
+    enabled: activeTab === "promocodes",
+  });
+  const availableGiveaways = giveawaysLookup?.items || [];
 
   // Query Promo Codes
   const {
@@ -191,6 +204,7 @@ export default function PromotionsPage() {
     setFormData({
       code: "",
       description: "",
+      reward_type: "DISCOUNT",
       discount_type: "PERCENTAGE",
       discount_value: 10,
       max_discount_amount: "",
@@ -203,6 +217,8 @@ export default function PromotionsPage() {
       valid_until: "",
       applicable_product_id: "",
       applicable_category_id: "",
+      giveaway_id: "",
+      giveaway_chance_count: 1,
     });
     setFormError(null);
     setIsCreateOpen(true);
@@ -213,6 +229,7 @@ export default function PromotionsPage() {
     setFormData({
       code: item.code,
       description: item.description || "",
+      reward_type: item.reward_type || "DISCOUNT",
       discount_type: item.discount_type,
       discount_value: item.discount_value,
       max_discount_amount: item.max_discount_amount !== null ? item.max_discount_amount : "",
@@ -225,6 +242,8 @@ export default function PromotionsPage() {
       valid_until: item.valid_until ? item.valid_until.slice(0, 16) : "",
       applicable_product_id: item.applicable_product_id || "",
       applicable_category_id: item.applicable_category_id || "",
+      giveaway_id: item.giveaway_id !== null && item.giveaway_id !== undefined ? item.giveaway_id : "",
+      giveaway_chance_count: item.giveaway_chance_count || 1,
     });
     setFormError(null);
     setIsEditCodeOpen(true);
@@ -238,26 +257,32 @@ export default function PromotionsPage() {
       return;
     }
 
+    const isGiveaway = formData.reward_type === "GIVEAWAY_CHANCE";
     const payload: PromoCodeCreateRequest = {
       code: formData.code.trim().toUpperCase(),
       description: formData.description.trim() || null,
-      discount_type: formData.discount_type,
-      discount_value: Number(formData.discount_value),
+      reward_type: formData.reward_type,
+      discount_type: isGiveaway ? "PERCENTAGE" : formData.discount_type,
+      discount_value: isGiveaway ? 0 : Number(formData.discount_value),
       max_discount_amount:
-        formData.discount_type === "PERCENTAGE" && formData.max_discount_amount !== ""
+        !isGiveaway && formData.discount_type === "PERCENTAGE" && formData.max_discount_amount !== ""
           ? Number(formData.max_discount_amount)
           : null,
-      min_order_amount: Number(formData.min_order_amount) || 0,
+      min_order_amount: isGiveaway ? 0 : (Number(formData.min_order_amount) || 0),
       max_uses: formData.max_uses !== "" ? Number(formData.max_uses) : null,
       max_uses_per_user: Number(formData.max_uses_per_user) || 1,
       is_active: formData.is_active,
-      allow_below_cost: formData.allow_below_cost,
+      allow_below_cost: isGiveaway ? false : formData.allow_below_cost,
       valid_from: formData.valid_from ? new Date(formData.valid_from).toISOString() : null,
       valid_until: formData.valid_until ? new Date(formData.valid_until).toISOString() : null,
       applicable_product_id:
-        formData.applicable_product_id !== "" ? Number(formData.applicable_product_id) : null,
+        !isGiveaway && formData.applicable_product_id !== "" ? Number(formData.applicable_product_id) : null,
       applicable_category_id:
-        formData.applicable_category_id !== "" ? Number(formData.applicable_category_id) : null,
+        !isGiveaway && formData.applicable_category_id !== "" ? Number(formData.applicable_category_id) : null,
+      giveaway_id:
+        isGiveaway && formData.giveaway_id !== "" ? Number(formData.giveaway_id) : null,
+      giveaway_chance_count:
+        isGiveaway ? (Number(formData.giveaway_chance_count) || 1) : 1,
     };
 
     createCodeMutation.mutate(payload);
@@ -268,25 +293,31 @@ export default function PromotionsPage() {
     if (!editingCode) return;
     setFormError(null);
 
+    const isGiveaway = formData.reward_type === "GIVEAWAY_CHANCE";
     const payload: PromoCodeUpdateRequest = {
       description: formData.description.trim() || null,
-      discount_type: formData.discount_type,
-      discount_value: Number(formData.discount_value),
+      reward_type: formData.reward_type,
+      discount_type: isGiveaway ? "PERCENTAGE" : formData.discount_type,
+      discount_value: isGiveaway ? 0 : Number(formData.discount_value),
       max_discount_amount:
-        formData.discount_type === "PERCENTAGE" && formData.max_discount_amount !== ""
+        !isGiveaway && formData.discount_type === "PERCENTAGE" && formData.max_discount_amount !== ""
           ? Number(formData.max_discount_amount)
           : null,
-      min_order_amount: Number(formData.min_order_amount) || 0,
+      min_order_amount: isGiveaway ? 0 : (Number(formData.min_order_amount) || 0),
       max_uses: formData.max_uses !== "" ? Number(formData.max_uses) : null,
       max_uses_per_user: Number(formData.max_uses_per_user) || 1,
       is_active: formData.is_active,
-      allow_below_cost: formData.allow_below_cost,
+      allow_below_cost: isGiveaway ? false : formData.allow_below_cost,
       valid_from: formData.valid_from ? new Date(formData.valid_from).toISOString() : null,
       valid_until: formData.valid_until ? new Date(formData.valid_until).toISOString() : null,
       applicable_product_id:
-        formData.applicable_product_id !== "" ? Number(formData.applicable_product_id) : null,
+        !isGiveaway && formData.applicable_product_id !== "" ? Number(formData.applicable_product_id) : null,
       applicable_category_id:
-        formData.applicable_category_id !== "" ? Number(formData.applicable_category_id) : null,
+        !isGiveaway && formData.applicable_category_id !== "" ? Number(formData.applicable_category_id) : null,
+      giveaway_id:
+        isGiveaway ? (formData.giveaway_id !== "" ? Number(formData.giveaway_id) : null) : null,
+      giveaway_chance_count:
+        isGiveaway ? (Number(formData.giveaway_chance_count) || 1) : 1,
     };
 
     updateCodeMutation.mutate({ id: editingCode.id, data: payload });
@@ -626,9 +657,19 @@ export default function PromotionsPage() {
                             )}
                           </td>
 
-                          {/* Discount */}
+                          {/* Discount / Reward */}
                           <td className="py-3 px-4">
-                            {item.discount_type === "PERCENTAGE" ? (
+                            {item.reward_type === "GIVEAWAY_CHANCE" ? (
+                              <div>
+                                <span className="font-semibold text-amber-400 flex items-center gap-1">
+                                  <Ticket className="w-3.5 h-3.5" />
+                                  {item.giveaway_chance_count || 1} Ticket{(item.giveaway_chance_count || 1) > 1 ? "s" : ""}
+                                </span>
+                                <span className="text-[10px] text-slate-400 block truncate max-w-[150px]" title={item.giveaway_name || "Global Package"}>
+                                  {item.giveaway_name || (item.giveaway_id ? `Giveaway #${item.giveaway_id}` : "Global Package")}
+                                </span>
+                              </div>
+                            ) : item.discount_type === "PERCENTAGE" ? (
                               <div>
                                 <span className="font-semibold text-purple-400">
                                   {item.discount_value}% OFF
@@ -653,7 +694,9 @@ export default function PromotionsPage() {
 
                           {/* Min. Spend */}
                           <td className="py-3 px-4 font-mono">
-                            {item.min_order_amount > 0 ? (
+                            {item.reward_type === "GIVEAWAY_CHANCE" ? (
+                              <span className="text-slate-500 font-sans text-xs">— (Direct Claim)</span>
+                            ) : item.min_order_amount > 0 ? (
                               <span>{item.min_order_amount.toFixed(2)} EGP</span>
                             ) : (
                               <span className="text-slate-500 font-sans">None</span>
@@ -699,7 +742,9 @@ export default function PromotionsPage() {
 
                           {/* Profit Guard */}
                           <td className="py-3 px-4">
-                            {item.allow_below_cost ? (
+                            {item.reward_type === "GIVEAWAY_CHANCE" ? (
+                              <span className="text-slate-500 font-sans text-xs">—</span>
+                            ) : item.allow_below_cost ? (
                               <Badge variant="warning" className="gap-1 text-[10px]">
                                 <ShieldAlert className="w-3 h-3" /> Below Cost
                               </Badge>
@@ -940,6 +985,45 @@ export default function PromotionsPage() {
             </Alert>
           )}
 
+          {/* Reward Action Selector */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-300">
+              Reward Action <span className="text-rose-400">*</span>
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setFormData({ ...formData, reward_type: "DISCOUNT" })}
+                className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 ${
+                  formData.reward_type === "DISCOUNT"
+                    ? "bg-emerald-500/10 border-emerald-500/40 text-emerald-300 ring-1 ring-emerald-500/30"
+                    : "bg-slate-900/60 border-slate-800 text-slate-400 hover:bg-slate-900 hover:text-slate-200"
+                }`}
+              >
+                <Tag className="w-4 h-4 mt-0.5 text-emerald-400 shrink-0" />
+                <div>
+                  <div className="text-xs font-bold">Order Discount</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">Deduct percentage or fixed amount during store checkout</div>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setFormData({ ...formData, reward_type: "GIVEAWAY_CHANCE" })}
+                className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 ${
+                  formData.reward_type === "GIVEAWAY_CHANCE"
+                    ? "bg-amber-500/10 border-amber-500/40 text-amber-300 ring-1 ring-amber-500/30"
+                    : "bg-slate-900/60 border-slate-800 text-slate-400 hover:bg-slate-900 hover:text-slate-200"
+                }`}
+              >
+                <Ticket className="w-4 h-4 mt-0.5 text-amber-400 shrink-0" />
+                <div>
+                  <div className="text-xs font-bold">Free Giveaway Ticket</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">Instant ticket redemption for specific or global giveaway package</div>
+                </div>
+              </button>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Code */}
             <div className="space-y-1">
@@ -949,7 +1033,7 @@ export default function PromotionsPage() {
               <input
                 type="text"
                 required
-                placeholder="e.g. SAVE20, WELCOME50"
+                placeholder="e.g. SAVE20, WELCOME50, FREECHANCE"
                 value={formData.code}
                 onChange={(e) =>
                   setFormData({ ...formData, code: e.target.value.toUpperCase().trim() })
@@ -958,82 +1042,125 @@ export default function PromotionsPage() {
               />
             </div>
 
-            {/* Discount Type */}
-            <div className="space-y-1">
-              <label className="block text-xs font-medium text-slate-300">
-                Discount Type <span className="text-rose-400">*</span>
-              </label>
-              <select
-                value={formData.discount_type}
-                onChange={(e) =>
-                  setFormData({
-                    ...formData,
-                    discount_type: e.target.value as "PERCENTAGE" | "FIXED",
-                  })
-                }
-                className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-              >
-                <option value="PERCENTAGE">Percentage (%) Discount</option>
-                <option value="FIXED">Fixed Amount (EGP) Discount</option>
-              </select>
-            </div>
+            {formData.reward_type === "GIVEAWAY_CHANCE" ? (
+              <>
+                {/* Target Giveaway Package */}
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-300">
+                    Target Giveaway Package <span className="text-rose-400">*</span>
+                  </label>
+                  <select
+                    value={formData.giveaway_id}
+                    onChange={(e) => setFormData({ ...formData, giveaway_id: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-amber-500"
+                  >
+                    <option value="">🌐 Global Giveaway Package (Any Active Campaign)</option>
+                    {availableGiveaways.map((gw) => (
+                      <option key={gw.id} value={gw.id}>
+                        🎁 #{gw.id} - {gw.name} ({gw.status})
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            {/* Discount Value */}
-            <div className="space-y-1">
-              <label className="block text-xs font-medium text-slate-300">
-                {formData.discount_type === "PERCENTAGE" ? "Discount Percentage (%)" : "Discount Amount (EGP)"}{" "}
-                <span className="text-rose-400">*</span>
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                min="0.01"
-                max={formData.discount_type === "PERCENTAGE" ? "100" : "999999"}
-                required
-                value={formData.discount_value}
-                onChange={(e) =>
-                  setFormData({ ...formData, discount_value: parseFloat(e.target.value) || 0 })
-                }
-                className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm font-mono text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
-            </div>
+                {/* Free Chance Count */}
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-300">
+                    Free Tickets Granted <span className="text-rose-400">*</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="100"
+                    required
+                    value={formData.giveaway_chance_count}
+                    onChange={(e) =>
+                      setFormData({ ...formData, giveaway_chance_count: parseInt(e.target.value, 10) || 1 })
+                    }
+                    className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm font-mono text-slate-200 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                {/* Discount Type */}
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-300">
+                    Discount Type <span className="text-rose-400">*</span>
+                  </label>
+                  <select
+                    value={formData.discount_type}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        discount_type: e.target.value as "PERCENTAGE" | "FIXED",
+                      })
+                    }
+                    className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="PERCENTAGE">Percentage (%) Discount</option>
+                    <option value="FIXED">Fixed Amount (EGP) Discount</option>
+                  </select>
+                </div>
 
-            {/* Max Discount Cap (for Percentage) */}
-            {formData.discount_type === "PERCENTAGE" && (
-              <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-300">
-                  Max Cap Amount (EGP) <span className="text-slate-500">(Optional)</span>
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  placeholder="e.g. 50.00 (No limit if empty)"
-                  value={formData.max_discount_amount}
-                  onChange={(e) =>
-                    setFormData({ ...formData, max_discount_amount: e.target.value })
-                  }
-                  className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm font-mono text-slate-200 focus:outline-none focus:border-emerald-500"
-                />
-              </div>
+                {/* Discount Value */}
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-300">
+                    {formData.discount_type === "PERCENTAGE" ? "Discount Percentage (%)" : "Discount Amount (EGP)"}{" "}
+                    <span className="text-rose-400">*</span>
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    max={formData.discount_type === "PERCENTAGE" ? "100" : "999999"}
+                    required
+                    value={formData.discount_value}
+                    onChange={(e) =>
+                      setFormData({ ...formData, discount_value: parseFloat(e.target.value) || 0 })
+                    }
+                    className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm font-mono text-slate-200 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                {/* Max Discount Cap (for Percentage) */}
+                {formData.discount_type === "PERCENTAGE" && (
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-300">
+                      Max Cap Amount (EGP) <span className="text-slate-500">(Optional)</span>
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      placeholder="e.g. 50.00 (No limit if empty)"
+                      value={formData.max_discount_amount}
+                      onChange={(e) =>
+                        setFormData({ ...formData, max_discount_amount: e.target.value })
+                      }
+                      className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm font-mono text-slate-200 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                )}
+
+                {/* Min Order Spend */}
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-300">
+                    Minimum Order Spend (EGP)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={formData.min_order_amount}
+                    onChange={(e) =>
+                      setFormData({ ...formData, min_order_amount: parseFloat(e.target.value) || 0 })
+                    }
+                    className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm font-mono text-slate-200 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </>
             )}
-
-            {/* Min Order Spend */}
-            <div className="space-y-1">
-              <label className="block text-xs font-medium text-slate-300">
-                Minimum Order Spend (EGP)
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={formData.min_order_amount}
-                onChange={(e) =>
-                  setFormData({ ...formData, min_order_amount: parseFloat(e.target.value) || 0 })
-                }
-                className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm font-mono text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
-            </div>
 
             {/* Max Global Uses */}
             <div className="space-y-1">
@@ -1111,27 +1238,29 @@ export default function PromotionsPage() {
             />
           </div>
 
-          {/* Profit Margin Guard Checkbox */}
-          <div className="p-3 bg-slate-950/80 rounded-xl border border-slate-800 space-y-2">
-            <div className="flex items-center gap-2.5">
-              <input
-                type="checkbox"
-                id="allow_below_cost"
-                checked={formData.allow_below_cost}
-                onChange={(e) =>
-                  setFormData({ ...formData, allow_below_cost: e.target.checked })
-                }
-                className="w-4 h-4 rounded text-emerald-600 bg-slate-900 border-slate-700 focus:ring-0 focus:ring-offset-0"
-              />
-              <label htmlFor="allow_below_cost" className="text-xs font-semibold text-slate-200 cursor-pointer">
-                Allow Discount Below Supplier Cost (Loss-Leader Campaign)
-              </label>
+          {/* Profit Margin Guard Checkbox (Order Discount only) */}
+          {formData.reward_type === "DISCOUNT" && (
+            <div className="p-3 bg-slate-950/80 rounded-xl border border-slate-800 space-y-2">
+              <div className="flex items-center gap-2.5">
+                <input
+                  type="checkbox"
+                  id="allow_below_cost"
+                  checked={formData.allow_below_cost}
+                  onChange={(e) =>
+                    setFormData({ ...formData, allow_below_cost: e.target.checked })
+                  }
+                  className="w-4 h-4 rounded text-emerald-600 bg-slate-900 border-slate-700 focus:ring-0 focus:ring-offset-0"
+                />
+                <label htmlFor="allow_below_cost" className="text-xs font-semibold text-slate-200 cursor-pointer">
+                  Allow Discount Below Supplier Cost (Loss-Leader Campaign)
+                </label>
+              </div>
+              <p className="text-[11px] text-slate-400 pl-6 leading-relaxed">
+                When unchecked (default), SubZone Market automatically caps the discount so customer price
+                never drops below wholesale cost, preventing accidental negative gross profit.
+              </p>
             </div>
-            <p className="text-[11px] text-slate-400 pl-6 leading-relaxed">
-              When unchecked (default), SubZone Market automatically caps the discount so customer price
-              never drops below wholesale cost, preventing accidental negative gross profit.
-            </p>
-          </div>
+          )}
 
           {/* Active Status */}
           <div className="flex items-center gap-2.5">
@@ -1187,79 +1316,156 @@ export default function PromotionsPage() {
             </Alert>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Discount Type */}
-            <div className="space-y-1">
-              <label className="block text-xs font-medium text-slate-300">Discount Type</label>
-              <select
-                value={formData.discount_type}
-                onChange={(e) =>
-                  setFormData({
-                    ...formData,
-                    discount_type: e.target.value as "PERCENTAGE" | "FIXED",
-                  })
-                }
-                className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+          {/* Reward Action Selector in Edit */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-300">
+              Reward Action
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setFormData({ ...formData, reward_type: "DISCOUNT" })}
+                className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 ${
+                  formData.reward_type === "DISCOUNT"
+                    ? "bg-emerald-500/10 border-emerald-500/40 text-emerald-300 ring-1 ring-emerald-500/30"
+                    : "bg-slate-900/60 border-slate-800 text-slate-400 hover:bg-slate-900 hover:text-slate-200"
+                }`}
               >
-                <option value="PERCENTAGE">Percentage (%) Discount</option>
-                <option value="FIXED">Fixed Amount (EGP) Discount</option>
-              </select>
+                <Tag className="w-4 h-4 mt-0.5 text-emerald-400 shrink-0" />
+                <div>
+                  <div className="text-xs font-bold">Order Discount</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">Deduct percentage or fixed amount on orders</div>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setFormData({ ...formData, reward_type: "GIVEAWAY_CHANCE" })}
+                className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 ${
+                  formData.reward_type === "GIVEAWAY_CHANCE"
+                    ? "bg-amber-500/10 border-amber-500/40 text-amber-300 ring-1 ring-amber-500/30"
+                    : "bg-slate-900/60 border-slate-800 text-slate-400 hover:bg-slate-900 hover:text-slate-200"
+                }`}
+              >
+                <Ticket className="w-4 h-4 mt-0.5 text-amber-400 shrink-0" />
+                <div>
+                  <div className="text-xs font-bold">Free Giveaway Ticket</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">Free attempts on specific or global giveaways</div>
+                </div>
+              </button>
             </div>
+          </div>
 
-            {/* Discount Value */}
-            <div className="space-y-1">
-              <label className="block text-xs font-medium text-slate-300">
-                {formData.discount_type === "PERCENTAGE" ? "Discount Percentage (%)" : "Discount Amount (EGP)"}
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                min="0.01"
-                required
-                value={formData.discount_value}
-                onChange={(e) =>
-                  setFormData({ ...formData, discount_value: parseFloat(e.target.value) || 0 })
-                }
-                className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm font-mono text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
-            </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {formData.reward_type === "GIVEAWAY_CHANCE" ? (
+              <>
+                {/* Target Giveaway Package */}
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-300">Target Giveaway Package</label>
+                  <select
+                    value={formData.giveaway_id}
+                    onChange={(e) => setFormData({ ...formData, giveaway_id: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-amber-500"
+                  >
+                    <option value="">🌐 Global Giveaway Package (Any Active Campaign)</option>
+                    {availableGiveaways.map((gw) => (
+                      <option key={gw.id} value={gw.id}>
+                        🎁 #{gw.id} - {gw.name} ({gw.status})
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            {/* Max Cap (Percentage) */}
-            {formData.discount_type === "PERCENTAGE" && (
-              <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-300">
-                  Max Cap Amount (EGP)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  placeholder="Unlimited if empty"
-                  value={formData.max_discount_amount}
-                  onChange={(e) =>
-                    setFormData({ ...formData, max_discount_amount: e.target.value })
-                  }
-                  className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm font-mono text-slate-200 focus:outline-none focus:border-emerald-500"
-                />
-              </div>
+                {/* Free Chance Count */}
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-300">Free Tickets Granted</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="100"
+                    value={formData.giveaway_chance_count}
+                    onChange={(e) =>
+                      setFormData({ ...formData, giveaway_chance_count: parseInt(e.target.value, 10) || 1 })
+                    }
+                    className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm font-mono text-slate-200 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                {/* Discount Type */}
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-300">Discount Type</label>
+                  <select
+                    value={formData.discount_type}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        discount_type: e.target.value as "PERCENTAGE" | "FIXED",
+                      })
+                    }
+                    className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="PERCENTAGE">Percentage (%) Discount</option>
+                    <option value="FIXED">Fixed Amount (EGP) Discount</option>
+                  </select>
+                </div>
+
+                {/* Discount Value */}
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-300">
+                    {formData.discount_type === "PERCENTAGE" ? "Discount Percentage (%)" : "Discount Amount (EGP)"}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    value={formData.discount_value}
+                    onChange={(e) =>
+                      setFormData({ ...formData, discount_value: parseFloat(e.target.value) || 0 })
+                    }
+                    className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm font-mono text-slate-200 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                {/* Max Cap (Percentage) */}
+                {formData.discount_type === "PERCENTAGE" && (
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-300">
+                      Max Cap Amount (EGP)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      placeholder="Unlimited if empty"
+                      value={formData.max_discount_amount}
+                      onChange={(e) =>
+                        setFormData({ ...formData, max_discount_amount: e.target.value })
+                      }
+                      className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm font-mono text-slate-200 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                )}
+
+                {/* Min Order Spend */}
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-300">
+                    Minimum Order Spend (EGP)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={formData.min_order_amount}
+                    onChange={(e) =>
+                      setFormData({ ...formData, min_order_amount: parseFloat(e.target.value) || 0 })
+                    }
+                    className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm font-mono text-slate-200 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </>
             )}
-
-            {/* Min Order Spend */}
-            <div className="space-y-1">
-              <label className="block text-xs font-medium text-slate-300">
-                Minimum Order Spend (EGP)
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={formData.min_order_amount}
-                onChange={(e) =>
-                  setFormData({ ...formData, min_order_amount: parseFloat(e.target.value) || 0 })
-                }
-                className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm font-mono text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
-            </div>
 
             {/* Max Global Uses */}
             <div className="space-y-1">
@@ -1332,26 +1538,28 @@ export default function PromotionsPage() {
             />
           </div>
 
-          {/* Profit Margin Guard Checkbox */}
-          <div className="p-3 bg-slate-950/80 rounded-xl border border-slate-800 space-y-2">
-            <div className="flex items-center gap-2.5">
-              <input
-                type="checkbox"
-                id="edit_allow_below_cost"
-                checked={formData.allow_below_cost}
-                onChange={(e) =>
-                  setFormData({ ...formData, allow_below_cost: e.target.checked })
-                }
-                className="w-4 h-4 rounded text-emerald-600 bg-slate-900 border-slate-700 focus:ring-0 focus:ring-offset-0"
-              />
-              <label
-                htmlFor="edit_allow_below_cost"
-                className="text-xs font-semibold text-slate-200 cursor-pointer"
-              >
-                Allow Discount Below Supplier Cost
-              </label>
+          {/* Profit Margin Guard Checkbox (Order Discount only) */}
+          {formData.reward_type === "DISCOUNT" && (
+            <div className="p-3 bg-slate-950/80 rounded-xl border border-slate-800 space-y-2">
+              <div className="flex items-center gap-2.5">
+                <input
+                  type="checkbox"
+                  id="edit_allow_below_cost"
+                  checked={formData.allow_below_cost}
+                  onChange={(e) =>
+                    setFormData({ ...formData, allow_below_cost: e.target.checked })
+                  }
+                  className="w-4 h-4 rounded text-emerald-600 bg-slate-900 border-slate-700 focus:ring-0 focus:ring-offset-0"
+                />
+                <label
+                  htmlFor="edit_allow_below_cost"
+                  className="text-xs font-semibold text-slate-200 cursor-pointer"
+                >
+                  Allow Discount Below Supplier Cost
+                </label>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Active Status */}
           <div className="flex items-center gap-2.5">
@@ -1445,10 +1653,10 @@ export default function PromotionsPage() {
                         )}
                       </td>
                       <td className="py-2.5 px-3 font-mono text-slate-200">
-                        {u.internal_order_id || (u.order_id ? `#${u.order_id}` : "N/A")}
+                        {u.internal_order_id || (u.order_id ? `#${u.order_id}` : (u.reward_details ? "🎟 Direct Ticket Claim" : "Direct Claim"))}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono font-semibold text-emerald-400">
-                        -{u.discount_amount.toFixed(2)} EGP
+                        {u.discount_amount > 0 ? `-${u.discount_amount.toFixed(2)} EGP` : (u.reward_details ? `🎟 ${u.reward_details}` : "Free Reward")}
                       </td>
                     </tr>
                   ))
