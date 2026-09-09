@@ -20,11 +20,15 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.admin_dependencies import get_current_admin
+from app.config import Settings
 from app.db import get_db
 from app.main import app
 from app.models import (
     AdminUser,
     Category,
+    Giveaway,
+    GiveawayParticipant,
+    GiveawayTicket,
     Order,
     Payment,
     Product,
@@ -34,9 +38,10 @@ from app.models import (
     ReferralSettings,
     User,
 )
+from app.services.giveaway_service import AttemptResultType, GiveawayService
 from app.services.orders import OrderService
 from app.services.referral_service import ReferralService
-from app.state_machine import OrderStatus
+from app.state_machine import GiveawayStatus, OrderStatus
 
 
 @pytest.fixture()
@@ -557,4 +562,136 @@ def test_telegram_referral_deep_link_and_hub(db):
     db.refresh(chance)
     assert chance.status == "CLAIMED"
     assert chance.claimed_box == 2
+
+
+def test_referral_giveaway_dual_reward(db, sample_product):
+    """When tier1_reward_mode is GIVEAWAY and tier1_reward_friend is True,
+    both referrer and referee receive 1 free ticket chance in the linked giveaway."""
+    gw_svc = GiveawayService(db, Settings())
+    gw = gw_svc.create_giveaway(
+        name="Community Mega Giveaway",
+        product_id=sample_product.id,
+        ticket_count=20,
+        winner_count=2,
+        description="Referral test giveaway",
+    )
+    gw_svc.activate_giveaway(gw.id)
+
+    ref_svc = ReferralService(db)
+    ref_svc.update_settings(
+        tier1_reward_mode="GIVEAWAY",
+        tier1_giveaway_id=gw.id,
+        tier1_reward_friend=True,
+    )
+
+    user_a = User(telegram_user_id=8801, first_name="Sharer")
+    user_b = User(telegram_user_id=8802, first_name="Joiner")
+    db.add_all([user_a, user_b])
+    db.commit()
+
+    ref, status = ref_svc.register_referral(
+        referrer_telegram_id=user_a.telegram_user_id,
+        referee_telegram_id=user_b.telegram_user_id,
+    )
+    assert status == "SUCCESS"
+    assert ref is not None
+
+    # Both users should have 1 available giveaway chance
+    count_a = ref_svc.get_available_giveaway_chances_count(user_a.id, gw.id)
+    count_b = ref_svc.get_available_giveaway_chances_count(user_b.id, gw.id)
+    assert count_a == 1
+    assert count_b == 1
+
+    # Check dashboard representation
+    dash_a = ref_svc.get_user_dashboard(user_a.telegram_user_id)
+    assert len(dash_a["available_giveaways"]) == 1
+    assert dash_a["available_giveaways"][0]["giveaway_id"] == gw.id
+    assert dash_a["available_giveaways"][0]["available_chances"] == 1
+
+
+def test_referral_giveaway_bypass_cooldown(db, sample_product):
+    """A user holding an earned referral giveaway chance can immediately pick a ticket,
+    bypassing the public cooldown."""
+    gw_svc = GiveawayService(db, Settings())
+    gw = gw_svc.create_giveaway(
+        name="Fast Ticket Giveaway",
+        product_id=sample_product.id,
+        ticket_count=10,
+        winner_count=1,
+    )
+    gw_svc.activate_giveaway(gw.id)
+
+    user = User(telegram_user_id=8803, first_name="Eager")
+    friend = User(telegram_user_id=8804, first_name="Friend")
+    db.add_all([user, friend])
+    db.commit()
+
+    ref = Referral(
+        referrer_id=user.id,
+        referee_id=friend.id,
+        status="PENDING",
+    )
+    db.add(ref)
+    db.commit()
+
+    # Place user on cooldown by creating participant with last_attempted_at = now
+    part = GiveawayParticipant(
+        giveaway_id=gw.id,
+        user_id=user.id,
+        last_attempted_at=datetime.now(UTC),
+    )
+    db.add(part)
+
+    # Grant 1 referral chance for this giveaway
+    chance = ReferralChance(
+        referral_id=ref.id,
+        user_id=user.id,
+        tier="GIVEAWAY",
+        giveaway_id=gw.id,
+        status="AVAILABLE",
+    )
+    db.add(chance)
+    db.commit()
+
+    # Attempt ticket 1 - without chance this would fail with COOLDOWN_ACTIVE.
+    # With chance, it should succeed!
+    res = gw_svc.process_ticket_attempt(giveaway_id=gw.id, user_id=user.id, ticket_number=1)
+    assert res.type in [AttemptResultType.WIN, AttemptResultType.LOSS]
+
+    # Verify chance was consumed
+    db.refresh(chance)
+    assert chance.status == "CLAIMED"
+
+
+def test_admin_referral_giveaway_settings_endpoint(auth_client, db, sample_product):
+    """Admin endpoint PUT /api/v1/admin/referrals/settings saves and returns giveaway config."""
+    gw_svc = GiveawayService(db, Settings())
+    gw = gw_svc.create_giveaway(
+        name="Dashboard Linked Giveaway",
+        product_id=sample_product.id,
+        ticket_count=15,
+        winner_count=1,
+    )
+
+    resp = auth_client.put(
+        "/api/v1/admin/referrals/settings",
+        json={
+            "tier1_reward_mode": "GIVEAWAY",
+            "tier1_giveaway_id": gw.id,
+            "tier1_reward_friend": True,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["tier1_reward_mode"] == "GIVEAWAY"
+    assert data["tier1_giveaway_id"] == gw.id
+    assert data["tier1_giveaway_name"] == "Dashboard Linked Giveaway"
+    assert data["tier1_reward_friend"] is True
+
+    # Check GET reflects it
+    get_resp = auth_client.get("/api/v1/admin/referrals/settings")
+    assert get_resp.status_code == 200
+    assert get_resp.json()["tier1_giveaway_id"] == gw.id
+    assert get_resp.json()["tier1_reward_friend"] is True
+
 

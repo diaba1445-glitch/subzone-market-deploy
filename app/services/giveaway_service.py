@@ -539,6 +539,11 @@ class GiveawayService:
         # Acquire and lock participant row
         participant, is_first = self._acquire_and_lock_participant(giveaway_id, user_id, now)
 
+        # Check if user has an available earned referral chance for this giveaway
+        from .referral_service import ReferralService
+        ref_svc = ReferralService(self.db, self.settings)
+        used_chance = ref_svc.consume_giveaway_chance(user_id, giveaway_id)
+
         # Evaluate cooldown & prior win
         if not is_first:
             if participant.is_winner:
@@ -552,7 +557,8 @@ class GiveawayService:
 
             last_attempt = _ensure_utc(participant.last_attempted_at)
             elapsed = (now - last_attempt).total_seconds() if last_attempt else COOLDOWN_SECONDS
-            if elapsed < COOLDOWN_SECONDS:
+            # If user has an earned referral chance, cooldown is bypassed!
+            if elapsed < COOLDOWN_SECONDS and not used_chance:
                 remaining_secs = int(COOLDOWN_SECONDS - elapsed)
                 return AttemptResult(
                     type=AttemptResultType.COOLDOWN_ACTIVE,
@@ -560,7 +566,7 @@ class GiveawayService:
                     user_id=user_id,
                     ticket_number=ticket_number,
                     remaining_cooldown_seconds=remaining_secs,
-                    message=f"Cooldown active. Please wait {math.ceil(remaining_secs / 60)} minutes.",
+                    message=f"Cooldown active. Please wait {math.ceil(remaining_secs / 60)} minutes or invite a friend to earn an instant ticket!",
                 )
 
         # Update participant timestamp on accepted attempt

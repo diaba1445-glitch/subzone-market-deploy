@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..admin_dependencies import get_current_admin
 from ..db import get_db
-from ..models import AdminUser, Product, Referral, ReferralChance, ReferralSettings, User
+from ..models import AdminUser, Giveaway, Product, Referral, ReferralChance, ReferralSettings, User
 from ..services.admin_audit import log_admin_audit
 from ..services.referral_service import ReferralService
 
@@ -36,6 +36,10 @@ def _get_client_ip(request: Request) -> str:
 class ReferralSettingsResponse(BaseModel):
     is_enabled: bool
     tier1_enabled: bool
+    tier1_reward_mode: str = "GIVEAWAY"
+    tier1_giveaway_id: int | None = None
+    tier1_giveaway_name: str | None = None
+    tier1_reward_friend: bool = True
     tier1_win_rate_percent: float
     tier1_daily_cap: int
     tier1_prize_text: str
@@ -53,6 +57,9 @@ class ReferralSettingsResponse(BaseModel):
 class ReferralSettingsUpdateRequest(BaseModel):
     is_enabled: bool | None = None
     tier1_enabled: bool | None = None
+    tier1_reward_mode: str | None = None
+    tier1_giveaway_id: int | None = None
+    tier1_reward_friend: bool | None = None
     tier1_win_rate_percent: float | None = Field(None, ge=0.0, le=100.0)
     tier1_daily_cap: int | None = Field(None, ge=1, le=100)
     tier1_prize_text: str | None = Field(None, min_length=1, max_length=500)
@@ -114,9 +121,19 @@ def get_referral_settings(
         if p:
             prod_name = p.name
 
+    gw_name = None
+    if cfg.tier1_giveaway_id:
+        gw = db.get(Giveaway, cfg.tier1_giveaway_id)
+        if gw:
+            gw_name = gw.name
+
     return ReferralSettingsResponse(
         is_enabled=cfg.is_enabled,
         tier1_enabled=cfg.tier1_enabled,
+        tier1_reward_mode=getattr(cfg, "tier1_reward_mode", "GIVEAWAY"),
+        tier1_giveaway_id=cfg.tier1_giveaway_id,
+        tier1_giveaway_name=gw_name,
+        tier1_reward_friend=getattr(cfg, "tier1_reward_friend", True),
         tier1_win_rate_percent=float(cfg.tier1_win_rate_percent),
         tier1_daily_cap=cfg.tier1_daily_cap,
         tier1_prize_text=cfg.tier1_prize_text,
@@ -147,6 +164,18 @@ def update_referral_settings(
         updates["is_enabled"] = body.is_enabled
     if body.tier1_enabled is not None:
         updates["tier1_enabled"] = body.tier1_enabled
+    if body.tier1_reward_mode is not None:
+        updates["tier1_reward_mode"] = body.tier1_reward_mode
+    if body.tier1_giveaway_id is not None:
+        if body.tier1_giveaway_id > 0:
+            gw = db.get(Giveaway, body.tier1_giveaway_id)
+            if not gw:
+                raise HTTPException(status_code=400, detail="Specified giveaway_id not found")
+            updates["tier1_giveaway_id"] = body.tier1_giveaway_id
+        else:
+            updates["tier1_giveaway_id"] = None
+    if body.tier1_reward_friend is not None:
+        updates["tier1_reward_friend"] = body.tier1_reward_friend
     if body.tier1_win_rate_percent is not None:
         updates["tier1_win_rate_percent"] = Decimal(str(body.tier1_win_rate_percent))
     if body.tier1_daily_cap is not None:

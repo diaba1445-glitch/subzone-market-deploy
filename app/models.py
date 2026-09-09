@@ -845,8 +845,11 @@ class ReferralSettings(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
-    # Tier 1 (Silver / On Join)
+    # Tier 1 (On Friend Join)
     tier1_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    tier1_reward_mode: Mapped[str] = mapped_column(String(20), default="GIVEAWAY", server_default="GIVEAWAY", nullable=False)  # "GIVEAWAY" or "LUCKY_BOX"
+    tier1_giveaway_id: Mapped[int | None] = mapped_column(ForeignKey("giveaways.id", ondelete="SET NULL"), nullable=True)
+    tier1_reward_friend: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
     tier1_win_rate_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal("15.00"), nullable=False)
     tier1_daily_cap: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
     tier1_prize_text: Mapped[str] = mapped_column(Text, default="5% Discount Code: WELCOME5", nullable=False)
@@ -865,6 +868,7 @@ class ReferralSettings(Base):
     updated_by: Mapped[str] = mapped_column(String(255), nullable=False, default="system")
 
     product: Mapped["Product | None"] = relationship()
+    giveaway: Mapped["Giveaway | None"] = relationship(foreign_keys=[tier1_giveaway_id])
 
 
 class Referral(Base):
@@ -893,19 +897,21 @@ class Referral(Base):
 
 
 class ReferralChance(Base):
-    """A spin / box pick chance (Silver or Gold) granted to a user."""
+    """A spin / box pick chance or giveaway ticket granted to a user."""
 
     __tablename__ = "referral_chances"
     __table_args__ = (
         Index("ix_ref_chances_user_status", "user_id", "status"),
         Index("ix_ref_chances_tier", "tier"),
+        Index("ix_ref_chances_giveaway_id", "giveaway_id"),
         Index("ix_ref_chances_created_at", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     referral_id: Mapped[int] = mapped_column(ForeignKey("referrals.id", ondelete="CASCADE"), nullable=False)
-    tier: Mapped[str] = mapped_column(String(20), nullable=False)  # SILVER, GOLD
+    tier: Mapped[str] = mapped_column(String(20), nullable=False)  # SILVER, GOLD, GIVEAWAY
+    giveaway_id: Mapped[int | None] = mapped_column(ForeignKey("giveaways.id", ondelete="SET NULL"), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="AVAILABLE", nullable=False)  # AVAILABLE, CLAIMED, EXPIRED
     result: Mapped[str | None] = mapped_column(String(20), nullable=True)  # WIN, LOSS
     reward_order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id", ondelete="SET NULL"), nullable=True)
@@ -916,6 +922,7 @@ class ReferralChance(Base):
 
     user: Mapped["User"] = relationship()
     referral: Mapped["Referral"] = relationship(back_populates="chances")
+    giveaway: Mapped["Giveaway | None"] = relationship(foreign_keys=[giveaway_id])
     reward_order: Mapped["Order | None"] = relationship()
 
 

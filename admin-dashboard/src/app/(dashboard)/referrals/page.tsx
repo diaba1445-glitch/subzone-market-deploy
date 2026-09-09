@@ -9,11 +9,13 @@ import {
   listReferrals,
 } from "@/lib/api/referrals";
 import { getProducts } from "@/lib/api/products";
+import { getGiveaways } from "@/lib/api/giveaways";
 import {
   ReferralSettingsResponse,
   ReferralStatsResponse,
   ReferralListResponse,
   AdminProductListItem,
+  AdminGiveawayListItem,
 } from "@/types/models";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
@@ -74,6 +76,12 @@ export default function ReferralsPage() {
     queryFn: () => getProducts({ page: 1, page_size: 100 }),
   });
 
+  const { data: giveawaysData } = useQuery<{ items: AdminGiveawayListItem[] }>({
+    queryKey: ["adminGiveawaysForReferral"],
+    queryFn: () => getGiveaways({ page: 1, page_size: 100 }),
+  });
+  const giveawaysList = giveawaysData?.items ?? [];
+
   // Sync loaded settings to form state
   useEffect(() => {
     if (settings) {
@@ -103,6 +111,9 @@ export default function ReferralsPage() {
       is_enabled: formData.is_enabled,
       anti_fraud_same_phone: formData.anti_fraud_same_phone,
       tier1_enabled: formData.tier1_enabled,
+      tier1_reward_mode: formData.tier1_reward_mode ?? "GIVEAWAY",
+      tier1_giveaway_id: formData.tier1_giveaway_id ? Number(formData.tier1_giveaway_id) : null,
+      tier1_reward_friend: formData.tier1_reward_friend ?? true,
       tier1_win_rate_percent: Number(formData.tier1_win_rate_percent),
       tier1_daily_cap: Number(formData.tier1_daily_cap),
       tier1_prize_text: formData.tier1_prize_text,
@@ -334,13 +345,13 @@ export default function ReferralsPage() {
 
           {/* Tier 1 & Tier 2 Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {/* Tier 1: Silver (On Join) */}
+            {/* Tier 1: Friend Join Reward */}
             <Card className="bg-slate-900/60 border-slate-800/80 flex flex-col">
               <CardHeader className="pb-4 border-b border-slate-800/80">
                 <div className="flex items-center justify-between">
                   <CardTitle className="text-base text-slate-200 flex items-center gap-2">
-                    <span className="text-xl">🥈</span>
-                    Tier 1: Silver Lucky Box (On Join)
+                    <span className="text-xl">🎁</span>
+                    Tier 1: Friend Registration Reward
                   </CardTitle>
                   <input
                     type="checkbox"
@@ -350,31 +361,146 @@ export default function ReferralsPage() {
                   />
                 </div>
                 <CardDescription>
-                  Granted instantly when a friend starts the bot via referral deep-link.
+                  Reward granted when a friend joins the bot via a personal referral link.
                 </CardDescription>
               </CardHeader>
 
               <CardContent className="p-5 space-y-4 flex-1">
+                {/* Reward Mode Selector */}
                 <div>
-                  <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-1.5">
-                    Win Probability (%)
+                  <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-2">
+                    Reward Mechanism
                   </label>
-                  <div className="flex items-center gap-3">
-                    <input
-                      type="range"
-                      min="0"
-                      max="100"
-                      step="1"
-                      value={formData.tier1_win_rate_percent ?? 15}
-                      onChange={(e) => setFormData({ ...formData, tier1_win_rate_percent: Number(e.target.value) })}
-                      className="flex-1 accent-indigo-500"
-                    />
-                    <span className="text-sm font-bold text-indigo-300 w-12 text-right">
-                      {formData.tier1_win_rate_percent ?? 15}%
-                    </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFormData({ ...formData, tier1_reward_mode: "GIVEAWAY" })}
+                      className={`p-2.5 rounded-xl border text-left transition-all ${
+                        (formData.tier1_reward_mode ?? "GIVEAWAY") === "GIVEAWAY"
+                          ? "bg-indigo-600/20 border-indigo-500/80 text-white shadow-sm"
+                          : "bg-slate-950/60 border-slate-800 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 font-semibold text-xs text-indigo-300">
+                        <Gift className="w-3.5 h-3.5" />
+                        <span>Giveaway System</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-1 leading-tight">
+                        Link an active giveaway campaign
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setFormData({ ...formData, tier1_reward_mode: "LUCKY_BOX" })}
+                      className={`p-2.5 rounded-xl border text-left transition-all ${
+                        formData.tier1_reward_mode === "LUCKY_BOX"
+                          ? "bg-indigo-600/20 border-indigo-500/80 text-white shadow-sm"
+                          : "bg-slate-950/60 border-slate-800 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 font-semibold text-xs text-indigo-300">
+                        <span className="text-xs">🥈</span>
+                        <span>Lucky Box</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-1 leading-tight">
+                        Custom win % & promo code
+                      </p>
+                    </button>
                   </div>
                 </div>
 
+                {/* Mode: GIVEAWAY */}
+                {(formData.tier1_reward_mode ?? "GIVEAWAY") === "GIVEAWAY" ? (
+                  <div className="space-y-4 pt-1">
+                    {/* Select Giveaway Dropdown */}
+                    <div>
+                      <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-1.5">
+                        Select Giveaway Campaign (from Giveaway System) *
+                      </label>
+                      <select
+                        value={formData.tier1_giveaway_id ?? ""}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            tier1_giveaway_id: e.target.value ? Number(e.target.value) : null,
+                          })
+                        }
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white focus:outline-none focus:border-indigo-500"
+                      >
+                        <option value="">-- Choose a Giveaway from System --</option>
+                        {giveawaysList.map((gw) => (
+                          <option key={gw.id} value={gw.id}>
+                            🎁 {gw.name} ({gw.ticket_count} tickets, {gw.winner_count} {gw.winner_count === 1 ? "winner" : "winners"}) — {gw.status}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="text-[11px] text-slate-500 mt-1 block">
+                        Choose any campaign created in the Giveaways section.
+                      </span>
+                    </div>
+
+                    {/* Both Get A Chance Toggle */}
+                    <div className="p-3 rounded-xl bg-indigo-950/30 border border-indigo-500/40 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-semibold text-indigo-200 flex items-center gap-1.5 cursor-pointer">
+                          <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                          Reward Friend Too (Both Get A Chance)
+                        </label>
+                        <input
+                          type="checkbox"
+                          checked={formData.tier1_reward_friend ?? true}
+                          onChange={(e) => setFormData({ ...formData, tier1_reward_friend: e.target.checked })}
+                          className="w-4 h-4 accent-indigo-600 rounded cursor-pointer"
+                        />
+                      </div>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        When enabled, the one who sends his link gets a chance, and the one who registers through the link gets a chance, too!
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  /* Mode: LUCKY_BOX */
+                  <div className="space-y-4 pt-1">
+                    <div>
+                      <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-1.5">
+                        Win Probability (%)
+                      </label>
+                      <div className="flex items-center gap-3">
+                        <input
+                          type="range"
+                          min="0"
+                          max="100"
+                          step="1"
+                          value={formData.tier1_win_rate_percent ?? 15}
+                          onChange={(e) => setFormData({ ...formData, tier1_win_rate_percent: Number(e.target.value) })}
+                          className="flex-1 accent-indigo-500"
+                        />
+                        <span className="text-sm font-bold text-indigo-300 w-12 text-right">
+                          {formData.tier1_win_rate_percent ?? 15}%
+                        </span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-1.5">
+                        Winning Prize Description / Promo Code
+                      </label>
+                      <input
+                        type="text"
+                        value={formData.tier1_prize_text ?? ""}
+                        onChange={(e) => setFormData({ ...formData, tier1_prize_text: e.target.value })}
+                        placeholder="e.g. 5% Discount Code: WELCOME5"
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white focus:outline-none focus:border-indigo-500"
+                      />
+                      <span className="text-[11px] text-slate-500 mt-1 block">
+                        Message revealed to customer when they pick a winning Silver box.
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Daily Cap */}
                 <div>
                   <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-1.5">
                     Daily Cap per Referrer (Max chances/day)
@@ -389,22 +515,6 @@ export default function ReferralsPage() {
                   />
                   <span className="text-[11px] text-slate-500 mt-1 block">
                     Prevents spam attacks & bot farming. Invites past this cap are recorded without granting chances.
-                  </span>
-                </div>
-
-                <div>
-                  <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-1.5">
-                    Winning Prize Description / Promo Code
-                  </label>
-                  <input
-                    type="text"
-                    value={formData.tier1_prize_text ?? ""}
-                    onChange={(e) => setFormData({ ...formData, tier1_prize_text: e.target.value })}
-                    placeholder="e.g. 5% Discount Code: WELCOME5"
-                    className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white focus:outline-none focus:border-indigo-500"
-                  />
-                  <span className="text-[11px] text-slate-500 mt-1 block">
-                    Message revealed to customer when they pick a winning Silver box.
                   </span>
                 </div>
               </CardContent>

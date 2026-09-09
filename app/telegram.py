@@ -4167,13 +4167,32 @@ class TelegramBot:
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
         elif result.type == AttemptResultType.LOSS:
-            text = (
-                "😔 <b>Hard Luck!</b>\n\n"
-                f"You picked <b>#{ticket_number:02d}</b>.\n\n"
-                f"#{ticket_number:02d} wasn't a winning number.\n\n"
-                "⏱ Next attempt: in 1 hour"
-            )
-            buttons = [[('🎁 Back to Giveaways', 'giveaways')]]
+            from .services.referral_service import ReferralService
+            ref_svc = ReferralService(db, self.settings)
+            rem_chances = ref_svc.get_available_giveaway_chances_count(db_user.id, giveaway_id)
+            if rem_chances > 0:
+                text = (
+                    "😔 <b>Hard Luck!</b>\n\n"
+                    f"You picked <b>#{ticket_number:02d}</b>.\n\n"
+                    f"#{ticket_number:02d} wasn't a winning number.\n\n"
+                    f"🎟 You have <b>{rem_chances} free chance{'s' if rem_chances > 1 else ''}</b> remaining!\n"
+                    "Tap below to pick another number immediately:"
+                )
+                buttons = [
+                    [(f"🎟 Pick Again ({rem_chances} left)", f"giveaway:{giveaway_id}")],
+                    [('🎁 Back to Giveaways', 'giveaways')]
+                ]
+            else:
+                text = (
+                    "😔 <b>Hard Luck!</b>\n\n"
+                    f"You picked <b>#{ticket_number:02d}</b>.\n\n"
+                    f"#{ticket_number:02d} wasn't a winning number.\n\n"
+                    "💡 <i>Tip: Invite friends to earn more instant tickets without waiting!</i>"
+                )
+                buttons = [
+                    [('👥 Invite Friends for Chances', 'referral_hub')],
+                    [('🎁 Back to Giveaways', 'giveaways')]
+                ]
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
         elif result.type == AttemptResultType.ALREADY_CLAIMED:
@@ -4191,9 +4210,13 @@ class TelegramBot:
             time_str = f"{rem_mins} minute{'s' if rem_mins != 1 else ''}"
             text = (
                 "⏱ <b>You're on cooldown.</b>\n\n"
-                f"You can try again in:\n<b>{time_str}</b>"
+                f"You can try again in:\n<b>{time_str}</b>\n\n"
+                "💡 <i>Want to play right now? Invite friends with your referral link to earn instant tickets!</i>"
             )
-            buttons = [[('🎁 Back to Giveaways', 'giveaways')]]
+            buttons = [
+                [('👥 Invite Friends for Chances', 'referral_hub')],
+                [('🎁 Back to Giveaways', 'giveaways')]
+            ]
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
         elif result.type == AttemptResultType.ALREADY_WON:
@@ -4955,26 +4978,69 @@ class TelegramBot:
                 referee_telegram_id=uid,
             )
             if status in {"SUCCESS", "SUCCESS_CAPPED"}:
-                welcome_text = (
-                    "🎉 <b>Welcome to SubZone Market!</b>\n"
-                    "━━━━━━━━━━━━━━━━━━━━\n"
-                    "You were invited by a friend! 🎁\n\n"
-                    "Complete your first purchase to unlock exclusive Gold Lucky Boxes for both you and your friend!\n\n"
-                    "Browse our catalog below to get started."
+                cfg = ref_svc.get_settings()
+                is_giveaway_mode = (
+                    getattr(cfg, "tier1_reward_mode", "GIVEAWAY") == "GIVEAWAY"
+                    and cfg.tier1_giveaway_id is not None
                 )
-                self.client.send_message(chat_id, welcome_text)
-                try:
-                    friend_tag = f"@{user.get('username')}" if user.get("username") else (user.get("first_name") or "A friend")
-                    earned_msg = "You earned <b>1 Silver Lucky Box 🥈</b>!\n\n" if status == "SUCCESS" else ""
-                    self.client.send_message(
-                        referrer_tg_id,
-                        f"🎉 <b>New Referral!</b>\n\n"
-                        f"Your friend {friend_tag} just joined SubZone via your invite link!\n"
-                        f"{earned_msg}"
-                        f"Open /referral to check your rewards!",
+                from .models import Giveaway
+                linked_gw = db.get(Giveaway, cfg.tier1_giveaway_id) if (is_giveaway_mode and cfg.tier1_giveaway_id) else None
+
+                if linked_gw and linked_gw.status == "ACTIVE":
+                    gw_name_safe = html.escape(linked_gw.name)
+                    # Referee welcome message with direct ticket picker
+                    welcome_text = (
+                        "🎉 <b>Welcome to SubZone Market!</b>\n"
+                        "━━━━━━━━━━━━━━━━━━━━\n"
+                        "You joined via an invite link! 🎁\n\n"
+                        f"You and your friend both earned a free chance in our giveaway:\n"
+                        f"🎁 <b>{gw_name_safe}</b>\n\n"
+                        "Tap below to choose your lucky number and win!"
                     )
-                except Exception:
-                    pass
+                    referee_btns = [
+                        [(f"🎟 Pick Lucky Number — {linked_gw.name}", f"giveaway:{linked_gw.id}")],
+                        [("🛍️ Browse Store", "store")],
+                    ]
+                    self.client.send_message(chat_id, welcome_text, reply_markup=keyboard(referee_btns))
+
+                    # Referrer notification with direct ticket picker
+                    try:
+                        friend_tag = f"@{user.get('username')}" if user.get("username") else (user.get("first_name") or "A friend")
+                        referrer_btns = [
+                            [(f"🎟 Pick Lucky Number — {linked_gw.name}", f"giveaway:{linked_gw.id}")],
+                            [("👥 Referrals Hub", "referral_hub")],
+                        ]
+                        self.client.send_message(
+                            referrer_tg_id,
+                            f"🎉 <b>New Referral!</b>\n\n"
+                            f"Your friend {friend_tag} just joined SubZone via your invite link!\n\n"
+                            f"You both earned <b>1 free ticket chance</b> in: 🎁 <b>{gw_name_safe}</b>!\n\n"
+                            f"Tap below to choose your lucky number:",
+                            reply_markup=keyboard(referrer_btns),
+                        )
+                    except Exception:
+                        pass
+                else:
+                    welcome_text = (
+                        "🎉 <b>Welcome to SubZone Market!</b>\n"
+                        "━━━━━━━━━━━━━━━━━━━━\n"
+                        "You were invited by a friend! 🎁\n\n"
+                        "Complete your first purchase to unlock exclusive Gold Lucky Boxes for both you and your friend!\n\n"
+                        "Browse our catalog below to get started."
+                    )
+                    self.client.send_message(chat_id, welcome_text)
+                    try:
+                        friend_tag = f"@{user.get('username')}" if user.get("username") else (user.get("first_name") or "A friend")
+                        earned_msg = "You earned <b>1 Silver Lucky Box 🥈</b>!\n\n" if status == "SUCCESS" else ""
+                        self.client.send_message(
+                            referrer_tg_id,
+                            f"🎉 <b>New Referral!</b>\n\n"
+                            f"Your friend {friend_tag} just joined SubZone via your invite link!\n"
+                            f"{earned_msg}"
+                            f"Open /referral to check your rewards!",
+                        )
+                    except Exception:
+                        pass
         self._show_store(chat_id, db)
 
     def _show_referral_hub(self, chat_id: int, db, user: dict, message_id: int | None = None) -> None:
@@ -5011,6 +5077,9 @@ class TelegramBot:
             box_row.append((f"🏆 Open Gold Box ({dash['available_gold']})", "ref_open:GOLD"))
         if box_row:
             buttons.append(box_row)
+
+        for gw_item in dash.get("available_giveaways", []):
+            buttons.append([(f"🎟 Play {gw_item['giveaway_name']} ({gw_item['available_chances']} tickets)", f"giveaway:{gw_item['giveaway_id']}")])
 
         share_msg = f"🎁 Get premium digital subscriptions, software, and gift cards at SubZone Market! Join via my link: {ref_link}"
         share_url = f"https://t.me/share/url?url={urllib.parse.quote(ref_link)}&text={urllib.parse.quote(share_msg)}"

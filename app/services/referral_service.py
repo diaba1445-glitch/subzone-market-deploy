@@ -157,20 +157,41 @@ class ReferralService:
             today_count = self.db.scalar(
                 select(func.count(ReferralChance.id)).where(
                     ReferralChance.user_id == referrer.id,
-                    ReferralChance.tier == "SILVER",
                     ReferralChance.created_at >= today_start,
                 )
             ) or 0
 
+            is_giveaway_mode = (
+                getattr(cfg, "tier1_reward_mode", "GIVEAWAY") == "GIVEAWAY"
+                and cfg.tier1_giveaway_id is not None
+            )
+
             if today_count < cfg.tier1_daily_cap:
-                chance = ReferralChance(
+                tier_label = "GIVEAWAY" if is_giveaway_mode else "SILVER"
+                gw_id = cfg.tier1_giveaway_id if is_giveaway_mode else None
+
+                # 1. Award chance to inviter (the one who sends the link)
+                referrer_chance = ReferralChance(
                     user_id=referrer.id,
                     referral_id=referral.id,
-                    tier="SILVER",
+                    tier=tier_label,
+                    giveaway_id=gw_id,
                     status="AVAILABLE",
                     created_at=now,
                 )
-                self.db.add(chance)
+                self.db.add(referrer_chance)
+
+                # 2. Award chance to referee (the one who registers through the link) if enabled
+                if getattr(cfg, "tier1_reward_friend", True):
+                    referee_chance = ReferralChance(
+                        user_id=referee.id,
+                        referral_id=referral.id,
+                        tier=tier_label,
+                        giveaway_id=gw_id,
+                        status="AVAILABLE",
+                        created_at=now,
+                    )
+                    self.db.add(referee_chance)
             else:
                 status_code = "SUCCESS_CAPPED"
 
@@ -344,7 +365,9 @@ class ReferralService:
                 "friends_purchased": 0,
                 "available_silver": 0,
                 "available_gold": 0,
-                "next_available_chance": None,
+                "available_giveaways": [],
+                "next_available_chance_id": None,
+                "next_available_tier": None,
             }
 
         joined_count = (
@@ -395,14 +418,71 @@ class ReferralService:
             )
         )
 
+        # Available giveaway chances grouped by giveaway
+        gw_rows = self.db.execute(
+            select(
+                ReferralChance.giveaway_id,
+                func.count(ReferralChance.id).label("count"),
+            )
+            .where(
+                ReferralChance.user_id == user.id,
+                ReferralChance.status == "AVAILABLE",
+                ReferralChance.giveaway_id.isnot(None),
+            )
+            .group_by(ReferralChance.giveaway_id)
+        ).all()
+
+        from ..models import Giveaway
+        giveaways_summary = []
+        for gw_id, count in gw_rows:
+            gw = self.db.get(Giveaway, gw_id)
+            if gw and gw.status == "ACTIVE":
+                giveaways_summary.append({
+                    "giveaway_id": gw.id,
+                    "giveaway_name": gw.name,
+                    "available_chances": count,
+                })
+
         return {
             "friends_joined": joined_count,
             "friends_purchased": purchased_count,
             "available_silver": silver_count,
             "available_gold": gold_count,
+            "available_giveaways": giveaways_summary,
             "next_available_chance_id": next_chance.id if next_chance else None,
             "next_available_tier": next_chance.tier if next_chance else None,
         }
+
+    def get_available_giveaway_chances_count(self, user_id: int, giveaway_id: int) -> int:
+        """Count how many unused chances a user has earned for a specific giveaway."""
+        return (
+            self.db.scalar(
+                select(func.count(ReferralChance.id)).where(
+                    ReferralChance.user_id == user_id,
+                    ReferralChance.giveaway_id == giveaway_id,
+                    ReferralChance.status == "AVAILABLE",
+                )
+            )
+            or 0
+        )
+
+    def consume_giveaway_chance(self, user_id: int, giveaway_id: int) -> ReferralChance | None:
+        """Atomically consume 1 referral giveaway chance for a ticket attempt."""
+        chance = self.db.scalar(
+            select(ReferralChance)
+            .where(
+                ReferralChance.user_id == user_id,
+                ReferralChance.giveaway_id == giveaway_id,
+                ReferralChance.status == "AVAILABLE",
+            )
+            .order_by(ReferralChance.id.asc())
+            .with_for_update()
+        )
+        if chance is not None:
+            chance.status = "CLAIMED"
+            chance.claimed_at = utc_now()
+            self.db.flush()
+        return chance
 
     def get_admin_stats(self) -> dict[str, Any]:
         """Aggregate referral program statistics for the admin dashboard."""
