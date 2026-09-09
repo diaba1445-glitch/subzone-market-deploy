@@ -18,6 +18,8 @@ import {
   Megaphone,
   Gift,
   BarChart3,
+  Share2,
+  Radio,
 } from "lucide-react";
 
 export const NAV_ITEMS = [
@@ -28,6 +30,8 @@ export const NAV_ITEMS = [
   { label: "Pricing", href: "/pricing", icon: DollarSign },
   { label: "Orders", href: "/orders", icon: ShoppingCart },
   { label: "Customers", href: "/customers", icon: Users },
+  { label: "Referrals", href: "/referrals", icon: Share2 },
+  { label: "Broadcast", href: "/broadcast", icon: Radio },
   { label: "Promotions", href: "/promotions", icon: Megaphone },
   { label: "Giveaways", href: "/giveaways", icon: Gift },
   { label: "Analytics", href: "/analytics", icon: BarChart3 },

@@ -447,3 +447,102 @@ export interface CatalogChange {
 export interface CatalogApprovalsCountResponse {
   pending_count: number;
 }
+
+// ----------------------------------------------------------------------------
+// Referral System
+// ----------------------------------------------------------------------------
+
+export interface ReferralSettingsResponse {
+  is_enabled: boolean;
+  tier1_enabled: boolean;
+  tier1_win_rate_percent: number;
+  tier1_daily_cap: number;
+  tier1_prize_text: string;
+  tier2_enabled: boolean;
+  tier2_min_order_amount: number;
+  tier2_win_rate_percent: number;
+  tier2_product_id: number | null;
+  tier2_product_name: string | null;
+  tier2_reward_friend: boolean;
+  anti_fraud_same_phone: boolean;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface ReferralSettingsUpdateRequest {
+  is_enabled?: boolean;
+  tier1_enabled?: boolean;
+  tier1_win_rate_percent?: number;
+  tier1_daily_cap?: number;
+  tier1_prize_text?: string;
+  tier2_enabled?: boolean;
+  tier2_min_order_amount?: number;
+  tier2_win_rate_percent?: number;
+  tier2_product_id?: number | null;
+  tier2_reward_friend?: boolean;
+  anti_fraud_same_phone?: boolean;
+}
+
+export interface ReferralStatsResponse {
+  total_referrals: number;
+  converted_referrals: number;
+  rejected_referrals: number;
+  conversion_rate_percent: number;
+  total_chances_issued: number;
+  total_chances_claimed: number;
+  total_wins: number;
+}
+
+export interface ReferralListItem {
+  id: number;
+  referrer_id: number;
+  referrer_telegram_id: number | null;
+  referrer_name: string | null;
+  referee_id: number;
+  referee_telegram_id: number | null;
+  referee_name: string | null;
+  status: "PENDING" | "CONVERTED" | "REJECTED";
+  qualifying_order_id: number | null;
+  created_at: string;
+  converted_at: string | null;
+}
+
+export interface ReferralListResponse {
+  items: ReferralListItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+// ----------------------------------------------------------------------------
+// Broadcast Messages
+// ----------------------------------------------------------------------------
+
+export interface BroadcastStatsResponse {
+  total_registered_users: number;
+  recent_broadcasts: {
+    id: number;
+    admin_id: number | null;
+    created_at: string;
+    total: number;
+    sent: number;
+    failed: number;
+    has_image: boolean;
+    message_preview: string;
+  }[];
+}
+
+export interface BroadcastResponse {
+  success: boolean;
+  total_users: number;
+  sent: number;
+  failed: number;
+  has_image: boolean;
+}
+
+export interface BroadcastPreviewResponse {
+  success: boolean;
+  preview_sent_to: number;
+  has_image: boolean;
+}

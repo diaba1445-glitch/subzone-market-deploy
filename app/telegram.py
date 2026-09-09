@@ -140,6 +140,39 @@ class TelegramClient:
             data["reply_markup"] = reply_markup
         return self._call("sendMessage", data)
 
+    def send_photo(
+        self,
+        telegram_user_id: int,
+        photo: str | bytes,
+        caption: str | None = None,
+        reply_markup: dict | None = None,
+    ) -> Any:
+        data: dict[str, Any] = {"chat_id": telegram_user_id, "parse_mode": "HTML"}
+        if caption:
+            data["caption"] = caption
+        if reply_markup:
+            data["reply_markup"] = json.dumps(reply_markup) if isinstance(reply_markup, dict) else reply_markup
+
+        if isinstance(photo, str):
+            data["photo"] = photo
+            return self._call("sendPhoto", data)
+        else:
+            files = {"photo": ("image.jpg", photo, "image/jpeg")}
+            try:
+                response = self.client.post(f"{self.base_url}/sendPhoto", data=data, files=files)
+                payload = response.json()
+            except (httpx.HTTPError, ValueError) as exc:
+                raise TelegramApiError("Telegram API request failed: sendPhoto") from exc
+            if not payload.get("ok"):
+                http_status = response.status_code
+                tg_error_code = payload.get("error_code", "?")
+                description = payload.get("description", "(no description)")
+                raise TelegramApiError(
+                    f"Telegram API rejected sendPhoto: "
+                    f"http={http_status} code={tg_error_code} desc={description!r}"
+                )
+            return payload.get("result")
+
     def send_document(
         self,
         telegram_user_id: int,
