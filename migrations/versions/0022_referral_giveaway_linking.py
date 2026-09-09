@@ -27,30 +27,28 @@ def upgrade() -> None:
 
     if "referral_settings" in existing_tables:
         cols = {c["name"] for c in inspector.get_columns("referral_settings")}
-        if "tier1_reward_mode" not in cols:
-            op.add_column(
-                "referral_settings",
-                sa.Column("tier1_reward_mode", sa.String(20), server_default="LUCKY_BOX", nullable=False),
-            )
-        if "tier1_giveaway_id" not in cols:
-            op.add_column(
-                "referral_settings",
-                sa.Column("tier1_giveaway_id", sa.Integer(), sa.ForeignKey("giveaways.id", ondelete="SET NULL"), nullable=True),
-            )
-        if "tier1_reward_friend" not in cols:
-            op.add_column(
-                "referral_settings",
-                sa.Column("tier1_reward_friend", sa.Boolean(), server_default="1", nullable=False),
-            )
+        with op.batch_alter_table("referral_settings") as batch_op:
+            if "tier1_reward_mode" not in cols:
+                batch_op.add_column(
+                    sa.Column("tier1_reward_mode", sa.String(20), server_default="LUCKY_BOX", nullable=False),
+                )
+            if "tier1_giveaway_id" not in cols:
+                batch_op.add_column(
+                    sa.Column("tier1_giveaway_id", sa.Integer(), sa.ForeignKey("giveaways.id", ondelete="SET NULL", name="fk_referral_settings_giveaway_id"), nullable=True),
+                )
+            if "tier1_reward_friend" not in cols:
+                batch_op.add_column(
+                    sa.Column("tier1_reward_friend", sa.Boolean(), server_default="1", nullable=False),
+                )
 
     if "referral_chances" in existing_tables:
         chances_cols = {c["name"] for c in inspector.get_columns("referral_chances")}
-        if "giveaway_id" not in chances_cols:
-            op.add_column(
-                "referral_chances",
-                sa.Column("giveaway_id", sa.Integer(), sa.ForeignKey("giveaways.id", ondelete="SET NULL"), nullable=True),
-            )
-            op.create_index("ix_ref_chances_giveaway_id", "referral_chances", ["giveaway_id"])
+        with op.batch_alter_table("referral_chances") as batch_op:
+            if "giveaway_id" not in chances_cols:
+                batch_op.add_column(
+                    sa.Column("giveaway_id", sa.Integer(), sa.ForeignKey("giveaways.id", ondelete="SET NULL", name="fk_referral_chances_giveaway_id"), nullable=True),
+                )
+                batch_op.create_index("ix_ref_chances_giveaway_id", ["giveaway_id"])
 
 
 def downgrade() -> None:
@@ -60,15 +58,17 @@ def downgrade() -> None:
 
     if "referral_chances" in existing_tables:
         chances_cols = {c["name"] for c in inspector.get_columns("referral_chances")}
-        if "giveaway_id" in chances_cols:
-            op.drop_index("ix_ref_chances_giveaway_id", table_name="referral_chances")
-            op.drop_column("referral_chances", "giveaway_id")
+        with op.batch_alter_table("referral_chances") as batch_op:
+            if "giveaway_id" in chances_cols:
+                batch_op.drop_index("ix_ref_chances_giveaway_id")
+                batch_op.drop_column("giveaway_id")
 
     if "referral_settings" in existing_tables:
         cols = {c["name"] for c in inspector.get_columns("referral_settings")}
-        if "tier1_reward_friend" in cols:
-            op.drop_column("referral_settings", "tier1_reward_friend")
-        if "tier1_giveaway_id" in cols:
-            op.drop_column("referral_settings", "tier1_giveaway_id")
-        if "tier1_reward_mode" in cols:
-            op.drop_column("referral_settings", "tier1_reward_mode")
+        with op.batch_alter_table("referral_settings") as batch_op:
+            if "tier1_reward_friend" in cols:
+                batch_op.drop_column("tier1_reward_friend")
+            if "tier1_giveaway_id" in cols:
+                batch_op.drop_column("tier1_giveaway_id")
+            if "tier1_reward_mode" in cols:
+                batch_op.drop_column("tier1_reward_mode")

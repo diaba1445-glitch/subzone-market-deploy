@@ -157,6 +157,7 @@ class GiveawayService:
         created_by: int | None = None,
         prize_type: str = "PRODUCT",
         winner_message: str | None = None,
+        auto_broadcast_winners: bool = True,
     ) -> Giveaway:
         """Create a new Giveaway campaign and atomically pre-generate all tickets."""
         clean_name = name.strip()
@@ -204,6 +205,7 @@ class GiveawayService:
             winner_count=winner_count,
             ticket_count=ticket_count,
             status=GiveawayStatus.DRAFT.value,
+            auto_broadcast_winners=auto_broadcast_winners,
             starts_at=starts_at,
             ends_at=ends_at,
             created_by=created_by,
@@ -241,6 +243,7 @@ class GiveawayService:
                     "name": clean_name,
                     "prize_type": prize_type,
                     "product_id": product_id,
+                    "auto_broadcast_winners": auto_broadcast_winners,
                     "ticket_count": ticket_count,
                     "winner_count": winner_count,
                 },

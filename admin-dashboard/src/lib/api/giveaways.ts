@@ -26,6 +26,7 @@ export interface CreateGiveawayPayload {
   prize_type?: string;
   product_id?: number | null;
   winner_message?: string | null;
+  auto_broadcast_winners?: boolean;
   ticket_count: number;
   winner_count: number;
   description?: string;

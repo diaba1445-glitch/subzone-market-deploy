@@ -40,6 +40,7 @@ class AdminGiveawayListItem(BaseModel):
     product_id: int | None = None
     product_name: str | None = None
     winner_message: str | None = None
+    auto_broadcast_winners: bool = True
     ticket_count: int
     winner_count: int
     winners_claimed: int
@@ -79,6 +80,7 @@ class AdminGiveawayDetailResponse(BaseModel):
     product_id: int | None = None
     product_name: str | None = None
     winner_message: str | None = None
+    auto_broadcast_winners: bool = True
     ticket_count: int
     winner_count: int
     starts_at: datetime | None
@@ -96,6 +98,7 @@ class AdminGiveawayCreateRequest(BaseModel):
     prize_type: str = Field(default="PRODUCT", description="PRODUCT or CUSTOM_MESSAGE")
     product_id: int | None = Field(default=None)
     winner_message: str | None = Field(default=None, max_length=2000)
+    auto_broadcast_winners: bool = Field(default=True, description="Mass DM all bot users when a ticket wins")
     ticket_count: int = Field(..., ge=MIN_TICKETS, le=MAX_TICKETS)
     winner_count: int = Field(..., ge=MIN_WINNERS, le=MAX_WINNERS)
     description: str | None = Field(default=None, max_length=2000)
@@ -150,6 +153,7 @@ def _build_list_item(gw: Giveaway, winners_claimed: int) -> AdminGiveawayListIte
         product_id=gw.product_id,
         product_name=gw.product.display_name if gw.product else "",
         winner_message=gw.winner_message,
+        auto_broadcast_winners=getattr(gw, "auto_broadcast_winners", True),
         ticket_count=gw.ticket_count,
         winner_count=gw.winner_count,
         winners_claimed=winners_claimed,
@@ -170,6 +174,7 @@ def _build_detail_response(gw: Giveaway, stats: Any) -> AdminGiveawayDetailRespo
         product_id=gw.product_id,
         product_name=gw.product.display_name if gw.product else "",
         winner_message=gw.winner_message,
+        auto_broadcast_winners=getattr(gw, "auto_broadcast_winners", True),
         ticket_count=gw.ticket_count,
         winner_count=gw.winner_count,
         starts_at=gw.starts_at,
@@ -282,6 +287,7 @@ def create_giveaway(
             created_by=admin.id,
             prize_type=body.prize_type,
             winner_message=body.winner_message,
+            auto_broadcast_winners=body.auto_broadcast_winners,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
@@ -292,7 +298,7 @@ def create_giveaway(
         admin_user_id=admin.id if admin.id != 0 else None,
         resource_type="giveaway",
         resource_id=str(gw.id),
-        details={"name": gw.name, "prize_type": gw.prize_type, "product_id": gw.product_id, "ticket_count": gw.ticket_count, "winner_count": gw.winner_count},
+        details={"name": gw.name, "prize_type": gw.prize_type, "product_id": gw.product_id, "ticket_count": gw.ticket_count, "winner_count": gw.winner_count, "auto_broadcast_winners": gw.auto_broadcast_winners},
         ip_address=_get_client_ip(request),
     )
 

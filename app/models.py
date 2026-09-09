@@ -650,6 +650,7 @@ class Giveaway(Base):
     winner_count: Mapped[int] = mapped_column(Integer, nullable=False)
     ticket_count: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default=GiveawayStatus.DRAFT.value, server_default="DRAFT", nullable=False)
+    auto_broadcast_winners: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
     starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)

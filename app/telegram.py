@@ -4,6 +4,7 @@ import asyncio
 import html
 import logging
 import math
+import threading
 import time
 import json
 from datetime import UTC, datetime, timedelta
@@ -1675,6 +1676,143 @@ class TelegramBot:
             report_text,
             reply_markup=keyboard([[("◀️ Admin Menu", "admin_menu")]])
         )
+
+    def _dispatch_giveaway_winner_broadcast(
+        self, giveaway_id: int, winner_user_id: int, ticket_number: int
+    ) -> None:
+        """Asynchronously dispatch a mass DM broadcast announcing the giveaway winner."""
+        thread = threading.Thread(
+            target=self._run_giveaway_winner_broadcast,
+            args=(giveaway_id, winner_user_id, ticket_number),
+            daemon=True,
+            name=f"gw-winner-broadcast-{giveaway_id}-{ticket_number}",
+        )
+        thread.start()
+
+    def _run_giveaway_winner_broadcast(
+        self, giveaway_id: int, winner_user_id: int, ticket_number: int
+    ) -> None:
+        """Worker thread executing the mass direct message broadcast to all users."""
+        db = self.db_factory()
+        try:
+            gw = db.get(Giveaway, giveaway_id)
+            winner_user = db.get(User, winner_user_id)
+            if not gw or not winner_user:
+                return
+
+            if not getattr(gw, "auto_broadcast_winners", True):
+                logger.info(
+                    "giveaway_winner_broadcast_skipped gw=%s (auto_broadcast_winners disabled)",
+                    giveaway_id,
+                )
+                return
+
+            # Compute latest progress stats
+            claimed_count = (
+                db.scalar(
+                    select(func.count(GiveawayWinner.id)).where(
+                        GiveawayWinner.giveaway_id == giveaway_id
+                    )
+                )
+                or 0
+            )
+            remaining_prizes = max(0, gw.winner_count - claimed_count)
+            is_ended = (remaining_prizes == 0) or (gw.status == "ENDED")
+
+            # Determine winner display name
+            first = (winner_user.first_name or "").strip()
+            last = (winner_user.last_name or "").strip()
+            full = f"{first} {last}".strip()
+            username = winner_user.username
+            if username:
+                winner_name_safe = html.escape(f"{full} (@{username})" if full else f"@{username}")
+            elif full:
+                winner_name_safe = html.escape(full)
+            else:
+                winner_name_safe = "Lucky Participant"
+
+            # Determine prize display name
+            if gw.product:
+                prize_display = gw.product.custom_name or gw.product.name
+            elif gw.winner_message:
+                prize_display = gw.name
+            else:
+                prize_display = "Exclusive Prize"
+            prize_name_safe = html.escape(prize_display)
+            gw_name_safe = html.escape(gw.name)
+
+            if is_ended:
+                status_text = "🏁 <b>COMPLETED</b>"
+                remaining_text = "0 prizes left (All claimed!)"
+                cta_text = "👏 <i>Congratulations to all winners! Stay tuned for the next giveaway!</i>"
+                buttons = [[("🛍️ Visit Store", "store")]]
+            else:
+                status_text = "🟢 <b>ACTIVE</b>"
+                remaining_text = f"<b>{remaining_prizes}</b> prize{'s' if remaining_prizes != 1 else ''} still up for grabs! 🎟"
+                cta_text = "💡 <i>Choose your lucky number now before all tickets are claimed!</i>"
+                buttons = [[("🎁 Enter Giveaway", f"giveaway:{gw.id}")]]
+
+            broadcast_text = (
+                "🎉 🏆 <b>GIVEAWAY WINNER ANNOUNCEMENT!</b> 🏆 🎉\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                f"👤 <b>Winner:</b> {winner_name_safe}\n"
+                f"🎟 <b>Winning Ticket:</b> #{ticket_number:02d}\n"
+                f"🎁 <b>Prize:</b> {prize_name_safe}\n\n"
+                "📊 <b>Campaign Progress & Status:</b>\n"
+                f"• <b>Campaign:</b> {gw_name_safe}\n"
+                f"• <b>Prizes Claimed:</b> {claimed_count} / {gw.winner_count}\n"
+                f"• <b>Remaining:</b> {remaining_text}\n"
+                f"• <b>Status:</b> {status_text}\n\n"
+                f"{cta_text}"
+            )
+            markup = keyboard(buttons)
+
+            # Query all registered telegram user IDs
+            user_ids = list(
+                db.scalars(
+                    select(User.telegram_user_id)
+                    .where(User.telegram_user_id.is_not(None))
+                    .distinct()
+                )
+            )
+            total = len(user_ids)
+            sent_count = 0
+            fail_count = 0
+
+            for target_id in user_ids:
+                try:
+                    self.client.send_message(target_id, broadcast_text, reply_markup=markup)
+                    sent_count += 1
+                except TelegramApiError as exc:
+                    logger.debug("gw_broadcast_delivery_failed target_id=%s exc=%s", target_id, exc)
+                    fail_count += 1
+                except Exception as exc:
+                    logger.debug("gw_broadcast_unexpected_error target_id=%s exc=%s", target_id, exc)
+                    fail_count += 1
+                time.sleep(0.04)  # ~25 msgs/sec pacing
+
+            try:
+                log_entry = AuditLog(
+                    actor_type="system",
+                    actor_id=str(winner_user_id),
+                    event_type="GIVEAWAY_WINNER_BROADCAST",
+                    details={
+                        "giveaway_id": giveaway_id,
+                        "ticket_number": ticket_number,
+                        "total": total,
+                        "sent": sent_count,
+                        "failed": fail_count,
+                    },
+                )
+                db.add(log_entry)
+                db.commit()
+            except Exception as exc:
+                logger.error("gw_broadcast_audit_log_failed exc=%s", exc, exc_info=True)
+                db.rollback()
+        except Exception as exc:
+            logger.error("run_giveaway_winner_broadcast_failed gw_id=%s exc=%s", giveaway_id, exc, exc_info=True)
+        finally:
+            db.close()
 
     def _render_pricing_settings(self, chat_id: int, db, message_id: int | None = None) -> None:
         ps = PricingSettingsService(db)
@@ -4315,6 +4453,9 @@ class TelegramBot:
                     [('🎁 Back to Giveaways', 'giveaways')],
                 ]
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+            # Dispatch background mass broadcast to all bot users
+            self._dispatch_giveaway_winner_broadcast(giveaway_id, db_user.id, ticket_number)
 
         elif result.type == AttemptResultType.LOSS:
             from .services.referral_service import ReferralService

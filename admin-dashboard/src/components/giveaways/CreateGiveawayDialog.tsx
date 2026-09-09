@@ -28,6 +28,7 @@ export function CreateGiveawayDialog({
   const [prizeType, setPrizeType] = useState<"PRODUCT" | "CUSTOM_MESSAGE">("PRODUCT");
   const [productId, setProductId] = useState<number | undefined>(undefined);
   const [winnerMessage, setWinnerMessage] = useState("");
+  const [autoBroadcastWinners, setAutoBroadcastWinners] = useState<boolean>(true);
   const [ticketCount, setTicketCount] = useState<number>(100);
   const [winnerCount, setWinnerCount] = useState<number>(1);
   const [description, setDescription] = useState("");
@@ -61,6 +62,7 @@ export function CreateGiveawayDialog({
     setPrizeType("PRODUCT");
     setProductId(undefined);
     setWinnerMessage("");
+    setAutoBroadcastWinners(true);
     setTicketCount(100);
     setWinnerCount(1);
     setDescription("");
@@ -111,6 +113,7 @@ export function CreateGiveawayDialog({
       prize_type: prizeType,
       product_id: prizeType === "PRODUCT" ? productId : null,
       winner_message: prizeType === "CUSTOM_MESSAGE" ? winnerMessage.trim() : null,
+      auto_broadcast_winners: autoBroadcastWinners,
       ticket_count: ticketCount,
       winner_count: winnerCount,
       description: description.trim() ? description.trim() : undefined,
@@ -295,6 +298,26 @@ export function CreateGiveawayDialog({
               className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-emerald-500 transition-colors"
             />
           </div>
+        </div>
+
+        {/* Mass Broadcast Toggle */}
+        <div className="flex items-center justify-between p-3.5 bg-slate-900/60 border border-slate-800/80 rounded-xl">
+          <div className="space-y-0.5">
+            <label htmlFor="gw-auto-broadcast" className="text-xs font-semibold text-slate-200 cursor-pointer flex items-center gap-1.5">
+              <span>📢 Mass Broadcast Winner Announcements</span>
+            </label>
+            <p className="text-[11px] text-slate-400">
+              Automatically send a direct message (DM) to all bot users when any ticket wins.
+            </p>
+          </div>
+          <input
+            id="gw-auto-broadcast"
+            type="checkbox"
+            checked={autoBroadcastWinners}
+            onChange={(e) => setAutoBroadcastWinners(e.target.checked)}
+            disabled={createMutation.isPending}
+            className="w-4 h-4 rounded border-slate-700 bg-slate-950 text-emerald-500 focus:ring-emerald-500/20 cursor-pointer"
+          />
         </div>
 
         {/* Description Textarea */}

@@ -224,13 +224,20 @@ export default function GiveawaysPage() {
                     >
                       {/* Campaign Name */}
                       <td className="px-5 py-4 font-semibold text-slate-200">
-                        <Link
-                          href={`/giveaways/${gw.id}`}
-                          className="hover:text-emerald-400 hover:underline inline-flex items-center gap-1.5"
-                        >
-                          <Gift className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                          <span>{gw.name}</span>
-                        </Link>
+                        <div className="flex flex-col gap-0.5">
+                          <Link
+                            href={`/giveaways/${gw.id}`}
+                            className="hover:text-emerald-400 hover:underline inline-flex items-center gap-1.5"
+                          >
+                            <Gift className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                            <span>{gw.name}</span>
+                          </Link>
+                          {gw.auto_broadcast_winners !== false && (
+                            <span className="text-[10px] text-emerald-400/90 font-normal flex items-center gap-1">
+                              <span>📢</span> Mass DM Enabled
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {/* Prize Product / Custom Message */}

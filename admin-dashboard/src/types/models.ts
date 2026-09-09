@@ -280,6 +280,7 @@ export interface AdminGiveawayListItem {
   product_id: number | null;
   product_name: string | null;
   winner_message?: string | null;
+  auto_broadcast_winners?: boolean;
   ticket_count: number;
   winner_count: number;
   winners_claimed: number;
@@ -311,6 +312,7 @@ export interface AdminGiveawayDetail {
   product_id: number | null;
   product_name: string | null;
   winner_message?: string | null;
+  auto_broadcast_winners?: boolean;
   ticket_count: number;
   winner_count: number;
   starts_at: string | null;

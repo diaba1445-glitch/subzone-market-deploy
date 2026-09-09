@@ -191,6 +191,10 @@ export default function GiveawayDetailPage() {
                     <span className="text-rose-400/90">Ended: {formatDate(giveaway.ended_at)}</span>
                   </>
                 )}
+                <span>•</span>
+                <span className={giveaway.auto_broadcast_winners !== false ? "text-emerald-400 font-medium" : "text-slate-400"}>
+                  📢 Mass DM: {giveaway.auto_broadcast_winners !== false ? "Active" : "Disabled"}
+                </span>
               </div>
             </div>
           </div>
@@ -437,7 +441,7 @@ export default function GiveawayDetailPage() {
           </div>
         </CardHeader>
         <CardContent className="p-5 text-xs">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
               <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">
                 {giveaway.product_id ? "Prize Product" : "Prize Type"}
@@ -464,6 +468,14 @@ export default function GiveawayDetailPage() {
             <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
               <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Scheduled End</span>
               <span className="text-slate-300">{giveaway.ends_at ? formatDate(giveaway.ends_at) : "Open-ended"}</span>
+            </div>
+
+            <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
+              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Mass DM Broadcast</span>
+              <span className={`font-semibold flex items-center gap-1 ${giveaway.auto_broadcast_winners !== false ? "text-emerald-400" : "text-slate-400"}`}>
+                <span>📢</span>
+                <span>{giveaway.auto_broadcast_winners !== false ? "Enabled" : "Disabled"}</span>
+              </span>
             </div>
           </div>
 

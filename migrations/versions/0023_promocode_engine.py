@@ -72,35 +72,32 @@ def upgrade() -> None:
     # 3. Add columns to checkout_sessions
     if "checkout_sessions" in existing_tables:
         cols = {c["name"] for c in inspector.get_columns("checkout_sessions")}
-        if "promocode_id" not in cols:
-            op.add_column(
-                "checkout_sessions",
-                sa.Column("promocode_id", sa.Integer(), sa.ForeignKey("promocodes.id", ondelete="SET NULL"), nullable=True),
-            )
-        if "discount_amount" not in cols:
-            op.add_column(
-                "checkout_sessions",
-                sa.Column("discount_amount", sa.Numeric(10, 2), server_default="0.00", nullable=False),
-            )
+        with op.batch_alter_table("checkout_sessions") as batch_op:
+            if "promocode_id" not in cols:
+                batch_op.add_column(
+                    sa.Column("promocode_id", sa.Integer(), sa.ForeignKey("promocodes.id", ondelete="SET NULL", name="fk_checkout_sessions_promocode_id"), nullable=True),
+                )
+            if "discount_amount" not in cols:
+                batch_op.add_column(
+                    sa.Column("discount_amount", sa.Numeric(10, 2), server_default="0.00", nullable=False),
+                )
 
     # 4. Add columns to orders
     if "orders" in existing_tables:
         cols = {c["name"] for c in inspector.get_columns("orders")}
-        if "promocode_id" not in cols:
-            op.add_column(
-                "orders",
-                sa.Column("promocode_id", sa.Integer(), sa.ForeignKey("promocodes.id", ondelete="SET NULL"), nullable=True),
-            )
-        if "discount_amount" not in cols:
-            op.add_column(
-                "orders",
-                sa.Column("discount_amount", sa.Numeric(10, 2), server_default="0.00", nullable=False),
-            )
-        if "original_amount" not in cols:
-            op.add_column(
-                "orders",
-                sa.Column("original_amount", sa.Numeric(10, 2), nullable=True),
-            )
+        with op.batch_alter_table("orders") as batch_op:
+            if "promocode_id" not in cols:
+                batch_op.add_column(
+                    sa.Column("promocode_id", sa.Integer(), sa.ForeignKey("promocodes.id", ondelete="SET NULL", name="fk_orders_promocode_id"), nullable=True),
+                )
+            if "discount_amount" not in cols:
+                batch_op.add_column(
+                    sa.Column("discount_amount", sa.Numeric(10, 2), server_default="0.00", nullable=False),
+                )
+            if "original_amount" not in cols:
+                batch_op.add_column(
+                    sa.Column("original_amount", sa.Numeric(10, 2), nullable=True),
+                )
 
 
 def downgrade() -> None:
@@ -110,19 +107,21 @@ def downgrade() -> None:
 
     if "orders" in existing_tables:
         cols = {c["name"] for c in inspector.get_columns("orders")}
-        if "original_amount" in cols:
-            op.drop_column("orders", "original_amount")
-        if "discount_amount" in cols:
-            op.drop_column("orders", "discount_amount")
-        if "promocode_id" in cols:
-            op.drop_column("orders", "promocode_id")
+        with op.batch_alter_table("orders") as batch_op:
+            if "original_amount" in cols:
+                batch_op.drop_column("original_amount")
+            if "discount_amount" in cols:
+                batch_op.drop_column("discount_amount")
+            if "promocode_id" in cols:
+                batch_op.drop_column("promocode_id")
 
     if "checkout_sessions" in existing_tables:
         cols = {c["name"] for c in inspector.get_columns("checkout_sessions")}
-        if "discount_amount" in cols:
-            op.drop_column("checkout_sessions", "discount_amount")
-        if "promocode_id" in cols:
-            op.drop_column("checkout_sessions", "promocode_id")
+        with op.batch_alter_table("checkout_sessions") as batch_op:
+            if "discount_amount" in cols:
+                batch_op.drop_column("discount_amount")
+            if "promocode_id" in cols:
+                batch_op.drop_column("promocode_id")
 
     if "promocode_usages" in existing_tables:
         op.drop_table("promocode_usages")
