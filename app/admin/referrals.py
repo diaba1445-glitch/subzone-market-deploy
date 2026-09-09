@@ -1,0 +1,246 @@
+"""app/admin/referrals.py
+
+Admin API endpoints for managing the Referral Program and Lucky Box chances.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..admin_dependencies import get_current_admin
+from ..db import get_db
+from ..models import AdminUser, Product, Referral, ReferralChance, ReferralSettings, User
+from ..services.admin_audit import log_admin_audit
+from ..services.referral_service import ReferralService
+
+router = APIRouter(prefix="/api/v1/admin/referrals", tags=["Admin Referrals"])
+
+
+def _get_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+# ---------------------------------------------------------------------------
+# Schemas
+# ---------------------------------------------------------------------------
+
+
+class ReferralSettingsResponse(BaseModel):
+    is_enabled: bool
+    tier1_enabled: bool
+    tier1_win_rate_percent: float
+    tier1_daily_cap: int
+    tier1_prize_text: str
+    tier2_enabled: bool
+    tier2_min_order_amount: float
+    tier2_win_rate_percent: float
+    tier2_product_id: int | None
+    tier2_product_name: str | None = None
+    tier2_reward_friend: bool
+    anti_fraud_same_phone: bool
+    updated_at: datetime
+    updated_by: str
+
+
+class ReferralSettingsUpdateRequest(BaseModel):
+    is_enabled: bool | None = None
+    tier1_enabled: bool | None = None
+    tier1_win_rate_percent: float | None = Field(None, ge=0.0, le=100.0)
+    tier1_daily_cap: int | None = Field(None, ge=1, le=100)
+    tier1_prize_text: str | None = Field(None, min_length=1, max_length=500)
+    tier2_enabled: bool | None = None
+    tier2_min_order_amount: float | None = Field(None, ge=0.0)
+    tier2_win_rate_percent: float | None = Field(None, ge=0.0, le=100.0)
+    tier2_product_id: int | None = None
+    tier2_reward_friend: bool | None = None
+    anti_fraud_same_phone: bool | None = None
+
+
+class ReferralStatsResponse(BaseModel):
+    total_referrals: int
+    converted_referrals: int
+    rejected_referrals: int
+    conversion_rate_percent: float
+    total_chances_issued: int
+    total_chances_claimed: int
+    total_wins: int
+
+
+class ReferralListItem(BaseModel):
+    id: int
+    referrer_id: int
+    referrer_telegram_id: int | None
+    referrer_name: str | None
+    referee_id: int
+    referee_telegram_id: int | None
+    referee_name: str | None
+    status: str
+    qualifying_order_id: int | None
+    created_at: datetime
+    converted_at: datetime | None
+
+
+class ReferralListResponse(BaseModel):
+    items: list[ReferralListItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+# ---------------------------------------------------------------------------
+# Endpoints
+# ---------------------------------------------------------------------------
+
+
+@router.get("/settings", response_model=ReferralSettingsResponse, summary="Get referral settings")
+def get_referral_settings(
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> ReferralSettingsResponse:
+    svc = ReferralService(db)
+    cfg = svc.get_settings()
+    prod_name = None
+    if cfg.tier2_product_id:
+        p = db.get(Product, cfg.tier2_product_id)
+        if p:
+            prod_name = p.name
+
+    return ReferralSettingsResponse(
+        is_enabled=cfg.is_enabled,
+        tier1_enabled=cfg.tier1_enabled,
+        tier1_win_rate_percent=float(cfg.tier1_win_rate_percent),
+        tier1_daily_cap=cfg.tier1_daily_cap,
+        tier1_prize_text=cfg.tier1_prize_text,
+        tier2_enabled=cfg.tier2_enabled,
+        tier2_min_order_amount=float(cfg.tier2_min_order_amount),
+        tier2_win_rate_percent=float(cfg.tier2_win_rate_percent),
+        tier2_product_id=cfg.tier2_product_id,
+        tier2_product_name=prod_name,
+        tier2_reward_friend=cfg.tier2_reward_friend,
+        anti_fraud_same_phone=cfg.anti_fraud_same_phone,
+        updated_at=cfg.updated_at,
+        updated_by=cfg.updated_by,
+    )
+
+
+@router.put("/settings", response_model=ReferralSettingsResponse, summary="Update referral settings")
+def update_referral_settings(
+    body: ReferralSettingsUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> ReferralSettingsResponse:
+    svc = ReferralService(db)
+    cfg = svc.get_settings()
+
+    updates = {}
+    if body.is_enabled is not None:
+        updates["is_enabled"] = body.is_enabled
+    if body.tier1_enabled is not None:
+        updates["tier1_enabled"] = body.tier1_enabled
+    if body.tier1_win_rate_percent is not None:
+        updates["tier1_win_rate_percent"] = Decimal(str(body.tier1_win_rate_percent))
+    if body.tier1_daily_cap is not None:
+        updates["tier1_daily_cap"] = body.tier1_daily_cap
+    if body.tier1_prize_text is not None:
+        updates["tier1_prize_text"] = body.tier1_prize_text
+    if body.tier2_enabled is not None:
+        updates["tier2_enabled"] = body.tier2_enabled
+    if body.tier2_min_order_amount is not None:
+        updates["tier2_min_order_amount"] = Decimal(str(body.tier2_min_order_amount))
+    if body.tier2_win_rate_percent is not None:
+        updates["tier2_win_rate_percent"] = Decimal(str(body.tier2_win_rate_percent))
+    if body.tier2_product_id is not None:
+        if body.tier2_product_id > 0:
+            p = db.get(Product, body.tier2_product_id)
+            if not p:
+                raise HTTPException(status_code=400, detail="Specified product_id not found")
+            updates["tier2_product_id"] = body.tier2_product_id
+        else:
+            updates["tier2_product_id"] = None
+    if body.tier2_reward_friend is not None:
+        updates["tier2_reward_friend"] = body.tier2_reward_friend
+    if body.anti_fraud_same_phone is not None:
+        updates["anti_fraud_same_phone"] = body.anti_fraud_same_phone
+
+    updates["updated_by"] = admin.username
+
+    svc.update_settings(**updates)
+
+    log_admin_audit(
+        db,
+        admin_user_id=admin.id,
+        action="REFERRAL_SETTINGS_UPDATED",
+        resource_type="referral_settings",
+        resource_id=str(cfg.id),
+        details={"updated_fields": list(updates.keys())},
+        ip_address=_get_client_ip(request),
+    )
+
+    return get_referral_settings(db=db, admin=admin)
+
+
+@router.get("/stats", response_model=ReferralStatsResponse, summary="Get referral program stats")
+def get_referral_stats(
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> ReferralStatsResponse:
+    svc = ReferralService(db)
+    stats = svc.get_admin_stats()
+    return ReferralStatsResponse(**stats)
+
+
+@router.get("/list", response_model=ReferralListResponse, summary="List referrals")
+def list_referrals(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    status: str | None = Query(None),
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> ReferralListResponse:
+    query = select(Referral)
+    if status:
+        query = query.where(Referral.status == status.upper())
+
+    total = db.scalar(select(func.count(Referral.id))) or 0
+    query = query.order_by(Referral.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
+
+    rows = db.scalars(query).all()
+    items = []
+    for r in rows:
+        referrer = db.get(User, r.referrer_id)
+        referee = db.get(User, r.referee_id)
+        items.append(
+            ReferralListItem(
+                id=r.id,
+                referrer_id=r.referrer_id,
+                referrer_telegram_id=referrer.telegram_user_id if referrer else None,
+                referrer_name=referrer.first_name if referrer else None,
+                referee_id=r.referee_id,
+                referee_telegram_id=referee.telegram_user_id if referee else None,
+                referee_name=referee.first_name if referee else None,
+                status=r.status,
+                qualifying_order_id=r.qualifying_order_id,
+                created_at=r.created_at,
+                converted_at=r.converted_at,
+            )
+        )
+
+    total_pages = (total + page_size - 1) // page_size if total > 0 else 1
+
+    return ReferralListResponse(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+    )

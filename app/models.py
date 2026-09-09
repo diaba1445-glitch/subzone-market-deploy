@@ -830,3 +830,92 @@ class AdminTelegramLoginTicket(Base):
 
     admin_user: Mapped["AdminUser"] = relationship(back_populates="telegram_login_tickets")
 
+
+# ---------------------------------------------------------------------------
+# Referral & Instant Giveaway Chance Models
+# ---------------------------------------------------------------------------
+
+
+class ReferralSettings(Base):
+    """Singleton table (always id=1) storing admin-configurable referral and lucky box parameters."""
+
+    __tablename__ = "referral_settings"
+    SINGLETON_ID: int = 1
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    # Tier 1 (Silver / On Join)
+    tier1_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    tier1_win_rate_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal("15.00"), nullable=False)
+    tier1_daily_cap: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    tier1_prize_text: Mapped[str] = mapped_column(Text, default="5% Discount Code: WELCOME5", nullable=False)
+
+    # Tier 2 (Gold / On First Order)
+    tier2_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    tier2_min_order_amount: Mapped[Decimal] = mapped_column(money, default=Decimal("50.00"), nullable=False)
+    tier2_win_rate_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal("100.00"), nullable=False)
+    tier2_product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"), nullable=True)
+    tier2_reward_friend: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    # Anti-Fraud
+    anti_fraud_same_phone: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(255), nullable=False, default="system")
+
+    product: Mapped["Product | None"] = relationship()
+
+
+class Referral(Base):
+    """Represents a referral relationship between an inviter (referrer) and a new user (referee)."""
+
+    __tablename__ = "referrals"
+    __table_args__ = (
+        Index("ix_referrals_referrer_id", "referrer_id"),
+        Index("ix_referrals_referee_id", "referee_id", unique=True),
+        Index("ix_referrals_status", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    referrer_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    referee_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="PENDING", nullable=False)  # PENDING, CONVERTED, REJECTED
+    qualifying_order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id", ondelete="SET NULL"), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    converted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    referrer: Mapped["User"] = relationship(foreign_keys=[referrer_id])
+    referee: Mapped["User"] = relationship(foreign_keys=[referee_id])
+    qualifying_order: Mapped["Order | None"] = relationship(foreign_keys=[qualifying_order_id])
+    chances: Mapped[list["ReferralChance"]] = relationship(back_populates="referral", cascade="all, delete-orphan")
+
+
+class ReferralChance(Base):
+    """A spin / box pick chance (Silver or Gold) granted to a user."""
+
+    __tablename__ = "referral_chances"
+    __table_args__ = (
+        Index("ix_ref_chances_user_status", "user_id", "status"),
+        Index("ix_ref_chances_tier", "tier"),
+        Index("ix_ref_chances_created_at", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    referral_id: Mapped[int] = mapped_column(ForeignKey("referrals.id", ondelete="CASCADE"), nullable=False)
+    tier: Mapped[str] = mapped_column(String(20), nullable=False)  # SILVER, GOLD
+    status: Mapped[str] = mapped_column(String(20), default="AVAILABLE", nullable=False)  # AVAILABLE, CLAIMED, EXPIRED
+    result: Mapped[str | None] = mapped_column(String(20), nullable=True)  # WIN, LOSS
+    reward_order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id", ondelete="SET NULL"), nullable=True)
+    reward_details: Mapped[str | None] = mapped_column(Text, nullable=True)
+    claimed_box: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    user: Mapped["User"] = relationship()
+    referral: Mapped["Referral"] = relationship(back_populates="chances")
+    reward_order: Mapped["Order | None"] = relationship()
+
+

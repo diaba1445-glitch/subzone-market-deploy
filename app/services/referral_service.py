@@ -1,0 +1,439 @@
+"""app/services/referral_service.py
+
+Core Referral & Instant Giveaway Chance domain service engine.
+Manages:
+  - Deep-link referral registration with self-referral and duplicate guards.
+  - Tier 1 (Silver) instant chances granted on friend registration (with daily caps).
+  - Tier 2 (Gold) chances granted on qualifying first purchase (with anti-fraud guards).
+  - Concurrency-safe lucky box claiming and zero-cost grant order creation.
+  - Admin singleton configuration, statistics, and audit trail.
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+import logging
+import secrets
+from typing import Any
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from ..config import Settings
+from ..models import (
+    AuditLog,
+    Order,
+    Payment,
+    Product,
+    Referral,
+    ReferralChance,
+    ReferralSettings,
+    User,
+)
+from ..state_machine import OrderStatus
+
+logger = logging.getLogger(__name__)
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+class ReferralService:
+    def __init__(self, db: Session, settings: Settings | None = None) -> None:
+        self.db = db
+        self.settings = settings
+
+    def get_settings(self) -> ReferralSettings:
+        """Return the singleton ReferralSettings, creating it with defaults if missing."""
+        cfg = self.db.get(ReferralSettings, ReferralSettings.SINGLETON_ID)
+        if cfg is None:
+            now = utc_now()
+            cfg = ReferralSettings(
+                id=ReferralSettings.SINGLETON_ID,
+                is_enabled=True,
+                tier1_enabled=True,
+                tier1_win_rate_percent=Decimal("15.00"),
+                tier1_daily_cap=3,
+                tier1_prize_text="5% Discount Code: WELCOME5",
+                tier2_enabled=True,
+                tier2_min_order_amount=Decimal("50.00"),
+                tier2_win_rate_percent=Decimal("100.00"),
+                tier2_product_id=None,
+                tier2_reward_friend=True,
+                anti_fraud_same_phone=True,
+                updated_at=now,
+                updated_by="system",
+            )
+            self.db.add(cfg)
+            self.db.commit()
+            self.db.refresh(cfg)
+        return cfg
+
+    def update_settings(self, **kwargs: Any) -> ReferralSettings:
+        """Update referral settings."""
+        cfg = self.get_settings()
+        for k, v in kwargs.items():
+            if hasattr(cfg, k):
+                setattr(cfg, k, v)
+        cfg.updated_at = utc_now()
+        self.db.commit()
+        self.db.refresh(cfg)
+        return cfg
+
+    def register_referral(
+        self, referrer_telegram_id: int, referee_telegram_id: int
+    ) -> tuple[Referral | None, str]:
+        """Register a new referral link click.
+
+        Returns (Referral, status_code).
+        Status codes:
+          - "SUCCESS": Referral recorded and Tier 1 chance granted (if within daily cap).
+          - "SUCCESS_CAPPED": Referral recorded, but Tier 1 daily cap reached so no chance granted.
+          - "SELF_REFERRAL": Referrer and referee are the same person.
+          - "REFERRER_NOT_FOUND": Referrer does not exist in the database.
+          - "ALREADY_REFERRED": Referee was already referred by someone.
+          - "ALREADY_CUSTOMER": Referee already has completed orders in the system.
+          - "DISABLED": Referral system is currently disabled by admin.
+        """
+        cfg = self.get_settings()
+        if not cfg.is_enabled:
+            return None, "DISABLED"
+
+        if referrer_telegram_id == referee_telegram_id:
+            return None, "SELF_REFERRAL"
+
+        referrer = self.db.scalar(select(User).where(User.telegram_user_id == referrer_telegram_id))
+        if referrer is None:
+            return None, "REFERRER_NOT_FOUND"
+
+        referee = self.db.scalar(select(User).where(User.telegram_user_id == referee_telegram_id))
+        if referee is None:
+            # If referee User record doesn't exist yet, create minimal record
+            now = utc_now()
+            referee = User(
+                telegram_user_id=referee_telegram_id,
+                registered_at=now,
+                last_activity_at=now,
+            )
+            self.db.add(referee)
+            self.db.flush()
+
+        # Check if referee already has an existing referral
+        existing_ref = self.db.scalar(select(Referral).where(Referral.referee_id == referee.id))
+        if existing_ref is not None:
+            return existing_ref, "ALREADY_REFERRED"
+
+        # Check if referee already has existing orders (not a new customer)
+        existing_order = self.db.scalar(
+            select(Order).where(
+                Order.user_id == referee.id,
+                Order.status.in_([
+                    OrderStatus.PAYMENT_CONFIRMED.value,
+                    OrderStatus.FULFILLMENT_PENDING.value,
+                    OrderStatus.FULFILLMENT_PROCESSING.value,
+                    OrderStatus.FULFILLED.value,
+                ]),
+            )
+        )
+        if existing_order is not None:
+            return None, "ALREADY_CUSTOMER"
+
+        # Create referral
+        now = utc_now()
+        referral = Referral(
+            referrer_id=referrer.id,
+            referee_id=referee.id,
+            status="PENDING",
+            created_at=now,
+        )
+        self.db.add(referral)
+        self.db.flush()
+
+        # Check Tier 1 daily cap for the referrer
+        status_code = "SUCCESS"
+        if cfg.tier1_enabled:
+            today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            today_count = self.db.scalar(
+                select(func.count(ReferralChance.id)).where(
+                    ReferralChance.user_id == referrer.id,
+                    ReferralChance.tier == "SILVER",
+                    ReferralChance.created_at >= today_start,
+                )
+            ) or 0
+
+            if today_count < cfg.tier1_daily_cap:
+                chance = ReferralChance(
+                    user_id=referrer.id,
+                    referral_id=referral.id,
+                    tier="SILVER",
+                    status="AVAILABLE",
+                    created_at=now,
+                )
+                self.db.add(chance)
+            else:
+                status_code = "SUCCESS_CAPPED"
+
+        self.db.commit()
+        return referral, status_code
+
+    def handle_order_completed(self, order: Order) -> list[ReferralChance]:
+        """Triggered when an order is completed/paid.
+
+        Checks if the order author is an unconverted referee, evaluates minimum
+        order threshold and anti-fraud checks, and unlocks Tier 2 (Gold) chances.
+        """
+        cfg = self.get_settings()
+        if not cfg.is_enabled or not cfg.tier2_enabled:
+            return []
+
+        referral = self.db.scalar(
+            select(Referral).where(
+                Referral.referee_id == order.user_id,
+                Referral.status == "PENDING",
+            )
+        )
+        if referral is None:
+            return []
+
+        # Check minimum order amount
+        order_total = Decimal(str(order.customer_amount or order.customer_price or 0))
+        if order_total < cfg.tier2_min_order_amount:
+            logger.info(
+                "Order %s total %s is below referral qualification threshold %s",
+                order.id,
+                order_total,
+                cfg.tier2_min_order_amount,
+            )
+            return []
+
+        # Anti-fraud: same payment wallet/phone number check
+        if cfg.anti_fraud_same_phone and order.payment and order.payment.wallet_number_last4:
+            ref_last4 = order.payment.wallet_number_last4
+            if ref_last4 not in {"", "FREE", "STAR"}:
+                # Check if the referrer ever used this exact wallet number
+                referrer_matching_order = self.db.scalar(
+                    select(Order)
+                    .join(Payment)
+                    .where(
+                        Order.user_id == referral.referrer_id,
+                        Payment.wallet_number_last4 == ref_last4,
+                    )
+                )
+                if referrer_matching_order is not None:
+                    logger.warning(
+                        "ANTI_FRAUD_TRIGGERED: Referee order %s used wallet last4 %s matching referrer %s",
+                        order.id,
+                        ref_last4,
+                        referral.referrer_id,
+                    )
+                    referral.status = "REJECTED"
+                    self.db.commit()
+                    return []
+
+        now = utc_now()
+        referral.status = "CONVERTED"
+        referral.qualifying_order_id = order.id
+        referral.converted_at = now
+
+        created_chances: list[ReferralChance] = []
+
+        # Grant Gold Chance to Referrer
+        referrer_chance = ReferralChance(
+            user_id=referral.referrer_id,
+            referral_id=referral.id,
+            tier="GOLD",
+            status="AVAILABLE",
+            created_at=now,
+        )
+        self.db.add(referrer_chance)
+        created_chances.append(referrer_chance)
+
+        # Optionally grant Gold Chance to Friend (Referee)
+        if cfg.tier2_reward_friend:
+            friend_chance = ReferralChance(
+                user_id=referral.referee_id,
+                referral_id=referral.id,
+                tier="GOLD",
+                status="AVAILABLE",
+                created_at=now,
+            )
+            self.db.add(friend_chance)
+            created_chances.append(friend_chance)
+
+        self.db.commit()
+        return created_chances
+
+    def claim_chance(self, user_id: int, chance_id: int, chosen_box: int = 1) -> dict[str, Any]:
+        """Claim a Lucky Box chance atomically.
+
+        Uses FOR UPDATE lock to prevent race conditions or duplicate claims.
+        """
+        chance = self.db.scalar(
+            select(ReferralChance)
+            .where(
+                ReferralChance.id == chance_id,
+                ReferralChance.user_id == user_id,
+            )
+            .with_for_update()
+        )
+        if chance is None:
+            raise ValueError("Chance not found or unauthorized")
+
+        if chance.status != "AVAILABLE":
+            raise ValueError(f"Chance is not available (current status: {chance.status})")
+
+        cfg = self.get_settings()
+        now = utc_now()
+
+        # Determine win rate based on tier
+        if chance.tier == "SILVER":
+            win_rate = float(cfg.tier1_win_rate_percent)
+        else:
+            win_rate = float(cfg.tier2_win_rate_percent)
+
+        # Cryptographically secure random roll [0.00, 99.99]
+        roll = secrets.randbelow(10000) / 100.0
+        is_win = roll < win_rate
+
+        chance.claimed_box = chosen_box
+        chance.claimed_at = now
+        chance.status = "CLAIMED"
+
+        reward_order = None
+        if is_win:
+            chance.result = "WIN"
+            if chance.tier == "GOLD" and cfg.tier2_product_id:
+                # Create zero-cost grant order via OrderService
+                from .orders import OrderService
+                order_svc = OrderService(self.db, self.settings)
+                reward_order = order_svc.create_referral_reward_order(
+                    chance_id=chance.id,
+                    user_id=user_id,
+                    product_id=cfg.tier2_product_id,
+                )
+                chance.reward_order_id = reward_order.id
+                product = self.db.get(Product, cfg.tier2_product_id)
+                prod_name = product.name if product else "Digital Product"
+                chance.reward_details = f"🏆 Product: {prod_name}"
+            else:
+                chance.reward_details = (
+                    cfg.tier1_prize_text if chance.tier == "SILVER" else "🏆 High-Value Prize"
+                )
+        else:
+            chance.result = "LOSS"
+            chance.reward_details = "Hard luck! Invite more friends for more chances! 🍀"
+
+        self.db.commit()
+
+        return {
+            "chance_id": chance.id,
+            "tier": chance.tier,
+            "result": chance.result,
+            "reward_details": chance.reward_details,
+            "reward_order_id": chance.reward_order_id,
+            "claimed_box": chosen_box,
+        }
+
+    def get_user_dashboard(self, telegram_user_id: int) -> dict[str, Any]:
+        """Return customer referral dashboard metrics and available chances."""
+        user = self.db.scalar(select(User).where(User.telegram_user_id == telegram_user_id))
+        if user is None:
+            return {
+                "friends_joined": 0,
+                "friends_purchased": 0,
+                "available_silver": 0,
+                "available_gold": 0,
+                "next_available_chance": None,
+            }
+
+        joined_count = (
+            self.db.scalar(select(func.count(Referral.id)).where(Referral.referrer_id == user.id)) or 0
+        )
+        purchased_count = (
+            self.db.scalar(
+                select(func.count(Referral.id)).where(
+                    Referral.referrer_id == user.id,
+                    Referral.status == "CONVERTED",
+                )
+            )
+            or 0
+        )
+
+        silver_count = (
+            self.db.scalar(
+                select(func.count(ReferralChance.id)).where(
+                    ReferralChance.user_id == user.id,
+                    ReferralChance.tier == "SILVER",
+                    ReferralChance.status == "AVAILABLE",
+                )
+            )
+            or 0
+        )
+        gold_count = (
+            self.db.scalar(
+                select(func.count(ReferralChance.id)).where(
+                    ReferralChance.user_id == user.id,
+                    ReferralChance.tier == "GOLD",
+                    ReferralChance.status == "AVAILABLE",
+                )
+            )
+            or 0
+        )
+
+        # Next available chance to pick
+        next_chance = self.db.scalar(
+            select(ReferralChance)
+            .where(
+                ReferralChance.user_id == user.id,
+                ReferralChance.status == "AVAILABLE",
+            )
+            .order_by(
+                # Prioritize Gold first, then Silver
+                ReferralChance.tier.desc(),
+                ReferralChance.id.asc(),
+            )
+        )
+
+        return {
+            "friends_joined": joined_count,
+            "friends_purchased": purchased_count,
+            "available_silver": silver_count,
+            "available_gold": gold_count,
+            "next_available_chance_id": next_chance.id if next_chance else None,
+            "next_available_tier": next_chance.tier if next_chance else None,
+        }
+
+    def get_admin_stats(self) -> dict[str, Any]:
+        """Aggregate referral program statistics for the admin dashboard."""
+        total_referrals = self.db.scalar(select(func.count(Referral.id))) or 0
+        converted_referrals = (
+            self.db.scalar(select(func.count(Referral.id)).where(Referral.status == "CONVERTED")) or 0
+        )
+        rejected_referrals = (
+            self.db.scalar(select(func.count(Referral.id)).where(Referral.status == "REJECTED")) or 0
+        )
+
+        total_chances = self.db.scalar(select(func.count(ReferralChance.id))) or 0
+        claimed_chances = (
+            self.db.scalar(select(func.count(ReferralChance.id)).where(ReferralChance.status == "CLAIMED"))
+            or 0
+        )
+        total_wins = (
+            self.db.scalar(select(func.count(ReferralChance.id)).where(ReferralChance.result == "WIN"))
+            or 0
+        )
+
+        conversion_rate = (
+            (converted_referrals / total_referrals * 100) if total_referrals > 0 else 0.0
+        )
+
+        return {
+            "total_referrals": total_referrals,
+            "converted_referrals": converted_referrals,
+            "rejected_referrals": rejected_referrals,
+            "conversion_rate_percent": round(conversion_rate, 2),
+            "total_chances_issued": total_chances,
+            "total_chances_claimed": claimed_chances,
+            "total_wins": total_wins,
+        }

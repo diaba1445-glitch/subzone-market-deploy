@@ -18,6 +18,7 @@ from .admin.pricing import router as admin_pricing_router
 from .admin.products import router as admin_products_router
 from .admin.promotions import router as admin_promotions_router
 from .admin.providers import router as admin_providers_router
+from .admin.referrals import router as admin_referrals_router
 from .admin_auth_api import admin_v1_router
 from .api import router
 from .config import get_settings
@@ -100,6 +101,7 @@ app.include_router(admin_giveaways_router)
 app.include_router(admin_analytics_router)
 app.include_router(admin_catalog_approvals_router)
 app.include_router(admin_providers_router)
+app.include_router(admin_referrals_router)
 
 # Tiered rate limiters: login brute-force, admin API, public
 public_rate_limiter = RateLimiter(settings.rate_limit_requests, settings.rate_limit_window_seconds)

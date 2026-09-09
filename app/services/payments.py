@@ -131,6 +131,11 @@ class PaymentService:
                 # Enqueue purchase notification into the same financial transaction.
                 # Uses a SAVEPOINT internally; never calls Telegram; does not commit.
                 enqueue_purchase_notification(self.db, order.id, self.settings)
+                try:
+                    from .referral_service import ReferralService
+                    ReferralService(self.db, self.settings).handle_order_completed(order)
+                except Exception:
+                    logger.warning("Failed to evaluate referral conversion for order %s", order.id, exc_info=True)
             elif claimed_status in {"rejected", "failed", "cancelled"}:
                 payment.status = "FAILED"
                 payment.provider_status = claimed_status

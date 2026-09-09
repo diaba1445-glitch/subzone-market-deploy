@@ -70,6 +70,7 @@ PUBLIC_BOT_COMMANDS: list[dict[str, str]] = [
     {"command": "orders", "description": "My orders"},
     {"command": "payments", "description": "Payment methods"},
     {"command": "offers", "description": "Promotions"},
+    {"command": "referral", "description": "Invite friends & win prizes"},
     {"command": "account", "description": "My account"},
     {"command": "support", "description": "Contact support"},
     {"command": "help", "description": "Help"},
@@ -129,6 +130,9 @@ class TelegramClient:
                 f"http={http_status} code={tg_error_code} desc={description!r}"
             )
         return payload.get("result")
+
+    def get_me(self) -> dict[str, Any]:
+        return self._call("getMe", {}) or {}
 
     def send_message(self, telegram_user_id: int, text: str, reply_markup: dict | None = None) -> Any:
         data: dict[str, Any] = {"chat_id": telegram_user_id, "text": text, "parse_mode": "HTML"}
@@ -417,7 +421,10 @@ class TelegramBot:
 
         # --- Customer navigation commands ---
         if cmd in {"/start", "/store", "/menu", "/home", "/cancel"}:
-            self._show_store(chat_id, db)
+            if cmd == "/start" and len(parts) > 1 and parts[1].startswith("ref_"):
+                self._handle_referral_start(db, chat_id, user, parts[1])
+            else:
+                self._show_store(chat_id, db)
         elif cmd in {"/orders", "/myorders"}:
             self._show_orders(chat_id, db, uid)
         elif cmd in {"/payments", "/wallet"}:
@@ -426,6 +433,8 @@ class TelegramBot:
             self._show_offers(chat_id, db=db)
         elif cmd in {"/giveaways", "/giveaway"}:
             self._show_giveaways(chat_id, db=db)
+        elif cmd in {"/referral", "/referrals", "/invite", "/share"}:
+            self._show_referral_hub(chat_id, db, user)
         elif cmd in {"/account", "/profile"}:
             self._show_account(chat_id, db, user)
         elif cmd in {"/support", "/help"}:
@@ -2421,7 +2430,7 @@ class TelegramBot:
             if not data.startswith("admin") and data not in ("admin_menu", "admin_pricing"):
                 self._admin_states.pop(user["id"], None)
             # Navigation and admin callbacks abandon any active checkout session
-            if data in ("store", "orders", "payments", "offers", "giveaways", "account", "support", "admin_menu") or data.startswith("admin"):
+            if data in ("store", "orders", "payments", "offers", "giveaways", "account", "support", "admin_menu", "referral_hub") or data.startswith("admin"):
                 self._abandon_active_checkout_session(db, user["id"])
             if data == "store":
                 self._show_store(chat_id, db, message.get("message_id"))
@@ -2573,6 +2582,13 @@ class TelegramBot:
                     self._show_giveaways(chat_id, db=db, message_id=message.get("message_id"))
             elif data == "account":
                 self._show_account(chat_id, db, user, message.get("message_id"))
+            elif data == "referral_hub":
+                self._show_referral_hub(chat_id, db, user, message.get("message_id"))
+            elif data.startswith("ref_open:"):
+                self._show_lucky_box_picker(chat_id, db, user, data.split(":")[1], message.get("message_id"))
+            elif data.startswith("ref_pick:"):
+                parts = data.split(":")
+                self._handle_lucky_box_pick(chat_id, db, user, int(parts[1]), int(parts[2]), message.get("message_id"))
             elif data == "support":
                 self._show_support(chat_id, message.get("message_id"))
             elif data == "noop":
@@ -4851,7 +4867,10 @@ class TelegramBot:
             f"Role:        {role}\n"
             f"━━━━━━━━━━━━━━━━━━━━"
         )
-        buttons = [[('📦 My Orders', 'orders'), ('🛍️ Store', 'store')]]
+        buttons = [
+            [('📦 My Orders', 'orders'), ('🛍️ Store', 'store')],
+            [('👥 Invite & Earn', 'referral_hub')],
+        ]
         if is_admin_user:
             buttons.append([('📊 Pricing Settings', 'admin_pricing')])
         buttons.append([self._support_button('📞 Support')])
@@ -4880,6 +4899,181 @@ class TelegramBot:
         btn_rows.append([("📦 My Orders", "orders"), ("🛍️ Store", "store")])
 
         self._send_or_edit(chat_id, message_id, text, keyboard(btn_rows))
+
+    def _get_bot_username(self) -> str:
+        if not getattr(self, "_cached_bot_username", None):
+            try:
+                me = self.client.get_me()
+                self._cached_bot_username = me.get("username", "SubZoneStoreBot")
+            except Exception:
+                self._cached_bot_username = "SubZoneStoreBot"
+        return self._cached_bot_username
+
+    def _handle_referral_start(self, db, chat_id: int, user: dict, ref_param: str) -> None:
+        """Handle incoming /start ref_<referrer_tg_id> deep link."""
+        from .services.referral_service import ReferralService
+        uid = user["id"]
+        raw_ref_id = ref_param[4:]  # strip 'ref_'
+        if raw_ref_id.isdigit():
+            referrer_tg_id = int(raw_ref_id)
+            ref_svc = ReferralService(db, self.settings)
+            ref, status = ref_svc.register_referral(
+                referrer_telegram_id=referrer_tg_id,
+                referee_telegram_id=uid,
+            )
+            if status in {"SUCCESS", "SUCCESS_CAPPED"}:
+                welcome_text = (
+                    "🎉 <b>Welcome to SubZone Market!</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    "You were invited by a friend! 🎁\n\n"
+                    "Complete your first purchase to unlock exclusive Gold Lucky Boxes for both you and your friend!\n\n"
+                    "Browse our catalog below to get started."
+                )
+                self.client.send_message(chat_id, welcome_text)
+                try:
+                    friend_tag = f"@{user.get('username')}" if user.get("username") else (user.get("first_name") or "A friend")
+                    earned_msg = "You earned <b>1 Silver Lucky Box 🥈</b>!\n\n" if status == "SUCCESS" else ""
+                    self.client.send_message(
+                        referrer_tg_id,
+                        f"🎉 <b>New Referral!</b>\n\n"
+                        f"Your friend {friend_tag} just joined SubZone via your invite link!\n"
+                        f"{earned_msg}"
+                        f"Open /referral to check your rewards!",
+                    )
+                except Exception:
+                    pass
+        self._show_store(chat_id, db)
+
+    def _show_referral_hub(self, chat_id: int, db, user: dict, message_id: int | None = None) -> None:
+        """Display the customer referral dashboard and available lucky boxes."""
+        from .services.referral_service import ReferralService
+        import urllib.parse
+        uid = user["id"]
+        ref_svc = ReferralService(db, self.settings)
+        dash = ref_svc.get_user_dashboard(uid)
+        bot_username = self._get_bot_username()
+        ref_link = f"https://t.me/{bot_username}?start=ref_{uid}"
+
+        text = (
+            "👥 <b>Invite Friends & Win Prizes!</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Share your personal link with friends. When they join, you unlock Instant Lucky Boxes!\n\n"
+            "🔗 <b>Your Personal Invite Link:</b>\n"
+            f"<code>{ref_link}</code>\n\n"
+            "📊 <b>Your Referral Stats:</b>\n"
+            f"• 👥 Friends Joined: <b>{dash['friends_joined']}</b>\n"
+            f"• 📦 Friends Purchased: <b>{dash['friends_purchased']}</b>\n\n"
+            "🎟️ <b>Available Lucky Boxes:</b>\n"
+            f"• 🥈 Silver Boxes (on friend join): <b>{dash['available_silver']}</b>\n"
+            f"• 🥇 Gold Boxes (on first purchase): <b>{dash['available_gold']}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>Tap below to open your lucky boxes or share your link!</i>"
+        )
+
+        buttons: list[list[Any]] = []
+        box_row: list[Any] = []
+        if dash["available_silver"] > 0:
+            box_row.append((f"🎁 Open Silver Box ({dash['available_silver']})", "ref_open:SILVER"))
+        if dash["available_gold"] > 0:
+            box_row.append((f"🏆 Open Gold Box ({dash['available_gold']})", "ref_open:GOLD"))
+        if box_row:
+            buttons.append(box_row)
+
+        share_msg = f"🎁 Get premium digital subscriptions, software, and gift cards at SubZone Market! Join via my link: {ref_link}"
+        share_url = f"https://t.me/share/url?url={urllib.parse.quote(ref_link)}&text={urllib.parse.quote(share_msg)}"
+        buttons.append([{"text": "📤 Share Link with Friends", "url": share_url}])
+        buttons.append([("🛍️ Store", "store"), ("👤 Account", "account")])
+
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    def _show_lucky_box_picker(self, chat_id: int, db, user: dict, tier: str, message_id: int | None = None) -> None:
+        """Display the 3 mystery lucky boxes to pick from."""
+        from .models import ReferralChance, User
+        uid = user["id"]
+        db_user = db.scalar(select(User).where(User.telegram_user_id == uid))
+        if not db_user:
+            return
+        chance = db.scalar(
+            select(ReferralChance)
+            .where(
+                ReferralChance.user_id == db_user.id,
+                ReferralChance.tier == tier,
+                ReferralChance.status == "AVAILABLE",
+            )
+            .order_by(ReferralChance.id.asc())
+        )
+        if not chance:
+            self._send_or_edit(
+                chat_id,
+                message_id,
+                f"⚠️ You don't have any available {tier.capitalize()} boxes right now.\n\nInvite more friends to earn more!",
+                keyboard([[("👥 Referrals", "referral_hub"), ("🛍️ Store", "store")]])
+            )
+            return
+
+        tier_title = "🥈 Silver Lucky Box" if tier == "SILVER" else "🥇 Gold Lucky Box"
+        text = (
+            f"🎁 <b>{tier_title}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Pick one of the 3 mystery boxes below to reveal your prize!\n\n"
+            "🍀 Good luck!"
+        )
+        buttons = [
+            [
+                ("📦 Box 1", f"ref_pick:{chance.id}:1"),
+                ("📦 Box 2", f"ref_pick:{chance.id}:2"),
+                ("📦 Box 3", f"ref_pick:{chance.id}:3"),
+            ],
+            [("◀️ Back to Referrals", "referral_hub")]
+        ]
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    def _handle_lucky_box_pick(self, chat_id: int, db, user: dict, chance_id: int, box_num: int, message_id: int | None = None) -> None:
+        """Process picking a lucky box, determine win/loss, and reveal result."""
+        from .models import User
+        from .services.referral_service import ReferralService
+        uid = user["id"]
+        db_user = db.scalar(select(User).where(User.telegram_user_id == uid))
+        if not db_user:
+            return
+
+        ref_svc = ReferralService(db, self.settings)
+        try:
+            res = ref_svc.claim_chance(user_id=db_user.id, chance_id=chance_id, chosen_box=box_num)
+        except Exception as exc:
+            self._send_or_edit(
+                chat_id,
+                message_id,
+                f"⚠️ Unable to open box: {exc}",
+                keyboard([[("👥 Referrals", "referral_hub")]])
+            )
+            return
+
+        is_win = (res["result"] == "WIN")
+        tier_icon = "🥈" if res["tier"] == "SILVER" else "🥇"
+
+        if is_win:
+            text = (
+                f"🎉 <b>WINNER! {tier_icon} Box #{box_num} Revealed!</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                f"Congratulations! You won:\n\n"
+                f"<b>{res['reward_details']}</b>\n\n"
+                "Thank you for inviting friends to SubZone Market!"
+            )
+        else:
+            text = (
+                f"😢 <b>Box #{box_num} Revealed... Empty!</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                "Hard luck this time! 🍀\n\n"
+                f"{res['reward_details']}\n\n"
+                "Keep inviting friends to unlock more boxes!"
+            )
+
+        buttons = [
+            [("👥 Open Another / Stats", "referral_hub")],
+            [("🛍️ Browse Store", "store")]
+        ]
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
 
 

@@ -505,3 +505,102 @@ class OrderService:
             self.db.commit()
             log_event(__import__("logging").getLogger(__name__), "GIVEAWAY_ORDER_CREATED", order_id=order.internal_order_id, telegram_user_id=user.telegram_user_id)
             return order
+
+    def create_referral_reward_order(self, chance_id: int, user_id: int, product_id: int) -> Order:
+        """Create a zero-cost Order and completed Payment for a ReferralChance win grant.
+
+        Idempotent & concurrency-safe: locked on chance_id.
+        """
+        with self._lock_for(f"referral_chance:{chance_id}"):
+            product = self.db.get(Product, product_id)
+            if product is None:
+                raise ValueError(f"Product {product_id} not found")
+            user = self.db.get(User, user_id)
+            if user is None:
+                raise ValueError(f"User {user_id} not found")
+
+            now = datetime.now(UTC)
+            supplier_cost = money(product.supplier_cost * 1)
+
+            meta = product.product_metadata or {}
+            supplier_cost_usdt: Decimal | None = None
+            exchange_rate_snapshot: Decimal | None = None
+
+            if meta.get("supplier_source_cost_usdt"):
+                try:
+                    supplier_cost_usdt = money(Decimal(str(meta["supplier_source_cost_usdt"])))
+                except (ValueError, TypeError):
+                    pass
+            elif meta.get("supplier_source_cost"):
+                try:
+                    supplier_cost_usdt = money(Decimal(str(meta["supplier_source_cost"])))
+                except (ValueError, TypeError):
+                    pass
+
+            if product.provider and product.provider.slug == "reseller" and self.settings and self.settings.reseller_api_unit_price_egp_rate > 0:
+                exchange_rate_snapshot = money(self.settings.reseller_api_unit_price_egp_rate)
+            elif self.settings and self.settings.insightx_usdt_to_customer_rate > 0:
+                exchange_rate_snapshot = money(self.settings.insightx_usdt_to_customer_rate)
+            elif meta.get("exchange_rate_at_sync"):
+                try:
+                    exchange_rate_snapshot = money(Decimal(str(meta["exchange_rate_at_sync"])))
+                except (ValueError, TypeError):
+                    pass
+
+            if supplier_cost_usdt is None and exchange_rate_snapshot is not None and exchange_rate_snapshot > Decimal("0") and product.supplier_cost > Decimal("0"):
+                supplier_cost_usdt = money(product.supplier_cost / exchange_rate_snapshot)
+
+            order = Order(
+                internal_order_id=f"SUBZ-REF-{chance_id}-{uuid.uuid4().hex[:6].upper()}",
+                user_id=user.id,
+                product_id=product.id,
+                checkout_session_id=None,
+                quantity=1,
+                status=OrderStatus.FULFILLMENT_PENDING.value,
+                customer_price=Decimal("0.00"),
+                customer_amount=Decimal("0.00"),
+                supplier_cost=supplier_cost,
+                payment_fee=Decimal("0.00"),
+                risk_reserve=Decimal("0.00"),
+                gross_profit=money(-supplier_cost),
+                net_profit=money(-supplier_cost),
+                currency=product.currency,
+                supplier_cost_usdt=supplier_cost_usdt,
+                exchange_rate_snapshot=exchange_rate_snapshot,
+                supplier_cost_egp=supplier_cost,
+                gateway_fee_egp=Decimal("0.00"),
+                risk_reserve_egp=Decimal("0.00"),
+                customer_price_egp=Decimal("0.00"),
+                profit_egp=money(-supplier_cost),
+                collected_inputs={},
+                payment_confirmed_at=now,
+            )
+            self.db.add(order)
+            self.db.flush()
+
+            payment = Payment(
+                order_id=order.id,
+                idempotency_key=order.internal_order_id,
+                amount=Decimal("0.00"),
+                currency=product.currency,
+                wallet_method="referral",
+                wallet_number_last4="FREE",
+                status="COMPLETED",
+            )
+            self.db.add(payment)
+
+            self.db.add(
+                AuditLog(
+                    order_id=order.id,
+                    actor_type="referral",
+                    actor_id=str(user.telegram_user_id),
+                    event_type="REFERRAL_REWARD_ORDER_CREATED",
+                    from_state=None,
+                    to_state=order.status,
+                    details={"chance_id": chance_id, "product_id": product_id},
+                )
+            )
+            self.db.commit()
+            log_event(__import__("logging").getLogger(__name__), "REFERRAL_REWARD_ORDER_CREATED", order_id=order.internal_order_id, telegram_user_id=user.telegram_user_id)
+            return order
+
