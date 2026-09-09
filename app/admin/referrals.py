@@ -126,6 +126,8 @@ def get_referral_settings(
         gw = db.get(Giveaway, cfg.tier1_giveaway_id)
         if gw:
             gw_name = gw.name
+    elif getattr(cfg, "tier1_reward_mode", "GIVEAWAY") == "GIVEAWAY":
+        gw_name = "Global (Any Active Giveaway)"
 
     return ReferralSettingsResponse(
         is_enabled=cfg.is_enabled,
@@ -166,8 +168,8 @@ def update_referral_settings(
         updates["tier1_enabled"] = body.tier1_enabled
     if body.tier1_reward_mode is not None:
         updates["tier1_reward_mode"] = body.tier1_reward_mode
-    if body.tier1_giveaway_id is not None:
-        if body.tier1_giveaway_id > 0:
+    if "tier1_giveaway_id" in body.model_fields_set:
+        if body.tier1_giveaway_id is not None and body.tier1_giveaway_id > 0:
             gw = db.get(Giveaway, body.tier1_giveaway_id)
             if not gw:
                 raise HTTPException(status_code=400, detail="Specified giveaway_id not found")

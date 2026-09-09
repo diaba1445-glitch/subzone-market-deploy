@@ -695,3 +695,105 @@ def test_admin_referral_giveaway_settings_endpoint(auth_client, db, sample_produ
     assert get_resp.json()["tier1_reward_friend"] is True
 
 
+def test_referral_global_giveaway_dual_reward(db):
+    """When tier1_reward_mode is GIVEAWAY and tier1_giveaway_id is None,
+    both referrer and referee receive a Global Giveaway chance (giveaway_id=None)."""
+    ref_svc = ReferralService(db)
+    ref_svc.update_settings(
+        tier1_reward_mode="GIVEAWAY",
+        tier1_giveaway_id=None,
+        tier1_reward_friend=True,
+    )
+
+    user_a = User(telegram_user_id=9901, first_name="GlobalSharer")
+    user_b = User(telegram_user_id=9902, first_name="GlobalJoiner")
+    db.add_all([user_a, user_b])
+    db.commit()
+
+    ref, status = ref_svc.register_referral(
+        referrer_telegram_id=user_a.telegram_user_id,
+        referee_telegram_id=user_b.telegram_user_id,
+    )
+    assert status == "SUCCESS"
+    assert ref is not None
+
+    # Both users should have 1 available global giveaway chance
+    count_a = ref_svc.get_available_giveaway_chances_count(user_a.id)
+    count_b = ref_svc.get_available_giveaway_chances_count(user_b.id)
+    assert count_a == 1
+    assert count_b == 1
+
+    # Check dashboard reports global giveaway
+    dash_a = ref_svc.get_user_dashboard(user_a.telegram_user_id)
+    assert len(dash_a["available_giveaways"]) == 1
+    assert dash_a["available_giveaways"][0]["giveaway_id"] is None
+    assert dash_a["available_giveaways"][0]["giveaway_name"] == "🌐 Global (Any Active Giveaway)"
+    assert dash_a["available_giveaways"][0]["available_chances"] == 1
+
+
+def test_referral_global_giveaway_consumes_on_any_active_giveaway(db, sample_product):
+    """A global giveaway chance can be used on any active campaign to bypass cooldown."""
+    gw_svc = GiveawayService(db, Settings())
+    gw1 = gw_svc.create_giveaway(name="Campaign Alpha", product_id=sample_product.id, ticket_count=10, winner_count=1)
+    gw2 = gw_svc.create_giveaway(name="Campaign Beta", product_id=sample_product.id, ticket_count=10, winner_count=1)
+    gw_svc.activate_giveaway(gw1.id)
+    gw_svc.activate_giveaway(gw2.id)
+
+    user = User(telegram_user_id=9903, first_name="MultiCampaignUser")
+    friend = User(telegram_user_id=9904, first_name="Friend")
+    db.add_all([user, friend])
+    db.commit()
+
+    ref = Referral(referrer_id=user.id, referee_id=friend.id, status="PENDING")
+    db.add(ref)
+    db.commit()
+
+    # User has a global giveaway chance (giveaway_id is None)
+    chance = ReferralChance(
+        referral_id=ref.id,
+        user_id=user.id,
+        tier="GIVEAWAY",
+        giveaway_id=None,
+        status="AVAILABLE",
+    )
+    # User is on cooldown for Campaign Beta
+    part = GiveawayParticipant(
+        giveaway_id=gw2.id,
+        user_id=user.id,
+        last_attempted_at=datetime.now(UTC),
+    )
+    db.add_all([chance, part])
+    db.commit()
+
+    # Check count for Campaign Beta correctly reports 1 chance (via global fallback)
+    ref_svc = ReferralService(db)
+    assert ref_svc.get_available_giveaway_chances_count(user.id, gw2.id) == 1
+
+    # Attempt ticket 1 on Campaign Beta -> should succeed bypassing cooldown and consume the global chance!
+    res = gw_svc.process_ticket_attempt(giveaway_id=gw2.id, user_id=user.id, ticket_number=1)
+    assert res.type in [AttemptResultType.WIN, AttemptResultType.LOSS]
+
+    db.refresh(chance)
+    assert chance.status == "CLAIMED"
+    assert ref_svc.get_available_giveaway_chances_count(user.id, gw2.id) == 0
+
+
+def test_admin_referral_global_giveaway_settings_endpoint(auth_client, db):
+    """Setting tier1_giveaway_id to None in GIVEAWAY mode configures Global mode."""
+    resp = auth_client.put(
+        "/api/v1/admin/referrals/settings",
+        json={
+            "tier1_reward_mode": "GIVEAWAY",
+            "tier1_giveaway_id": None,
+            "tier1_reward_friend": True,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["tier1_reward_mode"] == "GIVEAWAY"
+    assert data["tier1_giveaway_id"] is None
+    assert data["tier1_giveaway_name"] == "Global (Any Active Giveaway)"
+    assert data["tier1_reward_friend"] is True
+
+
+

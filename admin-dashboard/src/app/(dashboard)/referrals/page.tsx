@@ -38,6 +38,7 @@ import {
   ShoppingBag,
   Percent,
   Sliders,
+  Globe,
 } from "lucide-react";
 
 export default function ReferralsPage() {
@@ -428,16 +429,28 @@ export default function ReferralsPage() {
                         }
                         className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white focus:outline-none focus:border-indigo-500"
                       >
-                        <option value="">-- Choose a Giveaway from System --</option>
+                        <option value="">🌐 Global (Any Active Giveaway) — Recommended</option>
                         {giveawaysList.map((gw) => (
                           <option key={gw.id} value={gw.id}>
                             🎁 {gw.name} ({gw.ticket_count} tickets, {gw.winner_count} {gw.winner_count === 1 ? "winner" : "winners"}) — {gw.status}
                           </option>
                         ))}
                       </select>
-                      <span className="text-[11px] text-slate-500 mt-1 block">
-                        Choose any campaign created in the Giveaways section.
-                      </span>
+                      {!formData.tier1_giveaway_id ? (
+                        <div className="mt-2.5 p-2.5 rounded-lg bg-indigo-500/10 border border-indigo-500/25 text-xs text-indigo-300 flex items-start gap-2">
+                          <Globe className="w-4 h-4 shrink-0 text-indigo-400 mt-0.5" />
+                          <div>
+                            <span className="font-semibold text-indigo-200">Global Giveaway System Active:</span>
+                            <span className="text-slate-300 block mt-0.5 leading-relaxed">
+                              Tickets awarded are universal. Customers can spend their free chance on <b>any active giveaway</b> (current or future), without you having to reconfigure this setting when a campaign ends.
+                            </span>
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-slate-500 mt-1 block">
+                          Tickets will be locked strictly to the selected campaign.
+                        </span>
+                      )}
                     </div>
 
                     {/* Both Get A Chance Toggle */}
@@ -576,6 +589,9 @@ export default function ReferralsPage() {
                       {formData.tier2_win_rate_percent ?? 100}%
                     </span>
                   </div>
+                  <span className="text-[11px] text-slate-500 mt-1 block">
+                    The chance a customer wins when picking their Gold Lucky Box. At <b>100%</b>, every referral purchase reward is a guaranteed win! At 50%, there is a 50/50 chance of winning the product vs an empty box.
+                  </span>
                 </div>
 
                 <div>

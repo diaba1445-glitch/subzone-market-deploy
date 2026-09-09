@@ -16,7 +16,7 @@ import logging
 import secrets
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..config import Settings
@@ -53,6 +53,9 @@ class ReferralService:
                 id=ReferralSettings.SINGLETON_ID,
                 is_enabled=True,
                 tier1_enabled=True,
+                tier1_reward_mode="LUCKY_BOX",
+                tier1_giveaway_id=None,
+                tier1_reward_friend=True,
                 tier1_win_rate_percent=Decimal("15.00"),
                 tier1_daily_cap=3,
                 tier1_prize_text="5% Discount Code: WELCOME5",
@@ -161,10 +164,7 @@ class ReferralService:
                 )
             ) or 0
 
-            is_giveaway_mode = (
-                getattr(cfg, "tier1_reward_mode", "GIVEAWAY") == "GIVEAWAY"
-                and cfg.tier1_giveaway_id is not None
-            )
+            is_giveaway_mode = getattr(cfg, "tier1_reward_mode", "GIVEAWAY") == "GIVEAWAY"
 
             if today_count < cfg.tier1_daily_cap:
                 tier_label = "GIVEAWAY" if is_giveaway_mode else "SILVER"
@@ -432,6 +432,18 @@ class ReferralService:
             .group_by(ReferralChance.giveaway_id)
         ).all()
 
+        global_gw_count = (
+            self.db.scalar(
+                select(func.count(ReferralChance.id)).where(
+                    ReferralChance.user_id == user.id,
+                    ReferralChance.status == "AVAILABLE",
+                    ReferralChance.giveaway_id.is_(None),
+                    ReferralChance.tier == "GIVEAWAY",
+                )
+            )
+            or 0
+        )
+
         from ..models import Giveaway
         giveaways_summary = []
         for gw_id, count in gw_rows:
@@ -443,6 +455,13 @@ class ReferralService:
                     "available_chances": count,
                 })
 
+        if global_gw_count > 0:
+            giveaways_summary.insert(0, {
+                "giveaway_id": None,
+                "giveaway_name": "🌐 Global (Any Active Giveaway)",
+                "available_chances": global_gw_count,
+            })
+
         return {
             "friends_joined": joined_count,
             "friends_purchased": purchased_count,
@@ -453,21 +472,43 @@ class ReferralService:
             "next_available_tier": next_chance.tier if next_chance else None,
         }
 
-    def get_available_giveaway_chances_count(self, user_id: int, giveaway_id: int) -> int:
-        """Count how many unused chances a user has earned for a specific giveaway."""
+    def get_available_giveaway_chances_count(self, user_id: int, giveaway_id: int | None = None) -> int:
+        """Count how many unused chances a user has earned.
+        If giveaway_id is given, includes chances specific to that giveaway PLUS global chances.
+        """
+        if giveaway_id is not None:
+            return (
+                self.db.scalar(
+                    select(func.count(ReferralChance.id)).where(
+                        ReferralChance.user_id == user_id,
+                        ReferralChance.status == "AVAILABLE",
+                        or_(
+                            ReferralChance.giveaway_id == giveaway_id,
+                            and_(
+                                ReferralChance.giveaway_id.is_(None),
+                                ReferralChance.tier == "GIVEAWAY",
+                            ),
+                        ),
+                    )
+                )
+                or 0
+            )
         return (
             self.db.scalar(
                 select(func.count(ReferralChance.id)).where(
                     ReferralChance.user_id == user_id,
-                    ReferralChance.giveaway_id == giveaway_id,
                     ReferralChance.status == "AVAILABLE",
+                    ReferralChance.tier == "GIVEAWAY",
                 )
             )
             or 0
         )
 
     def consume_giveaway_chance(self, user_id: int, giveaway_id: int) -> ReferralChance | None:
-        """Atomically consume 1 referral giveaway chance for a ticket attempt."""
+        """Atomically consume 1 referral giveaway chance for a ticket attempt.
+        Prefers specific giveaway chance first; falls back to global giveaway chance.
+        """
+        # 1. Try to find a specific chance for this giveaway
         chance = self.db.scalar(
             select(ReferralChance)
             .where(
@@ -478,6 +519,20 @@ class ReferralService:
             .order_by(ReferralChance.id.asc())
             .with_for_update()
         )
+        # 2. If no specific chance, try to find a global chance (giveaway_id is None, tier == "GIVEAWAY")
+        if chance is None:
+            chance = self.db.scalar(
+                select(ReferralChance)
+                .where(
+                    ReferralChance.user_id == user_id,
+                    ReferralChance.giveaway_id.is_(None),
+                    ReferralChance.tier == "GIVEAWAY",
+                    ReferralChance.status == "AVAILABLE",
+                )
+                .order_by(ReferralChance.id.asc())
+                .with_for_update()
+            )
+
         if chance is not None:
             chance.status = "CLAIMED"
             chance.claimed_at = utc_now()

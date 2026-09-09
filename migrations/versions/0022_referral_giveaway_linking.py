@@ -30,7 +30,7 @@ def upgrade() -> None:
         if "tier1_reward_mode" not in cols:
             op.add_column(
                 "referral_settings",
-                sa.Column("tier1_reward_mode", sa.String(20), server_default="GIVEAWAY", nullable=False),
+                sa.Column("tier1_reward_mode", sa.String(20), server_default="LUCKY_BOX", nullable=False),
             )
         if "tier1_giveaway_id" not in cols:
             op.add_column(

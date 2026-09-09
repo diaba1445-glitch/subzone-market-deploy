@@ -4979,26 +4979,35 @@ class TelegramBot:
             )
             if status in {"SUCCESS", "SUCCESS_CAPPED"}:
                 cfg = ref_svc.get_settings()
-                is_giveaway_mode = (
-                    getattr(cfg, "tier1_reward_mode", "GIVEAWAY") == "GIVEAWAY"
-                    and cfg.tier1_giveaway_id is not None
-                )
+                is_giveaway_mode = getattr(cfg, "tier1_reward_mode", "GIVEAWAY") == "GIVEAWAY"
                 from .models import Giveaway
-                linked_gw = db.get(Giveaway, cfg.tier1_giveaway_id) if (is_giveaway_mode and cfg.tier1_giveaway_id) else None
+                active_gw = None
+                if is_giveaway_mode:
+                    if cfg.tier1_giveaway_id:
+                        gw = db.get(Giveaway, cfg.tier1_giveaway_id)
+                        if gw and gw.status == "ACTIVE":
+                            active_gw = gw
+                    if not active_gw:
+                        # Global Giveaway Mode: find latest active giveaway
+                        active_gw = db.scalar(
+                            select(Giveaway)
+                            .where(Giveaway.status == "ACTIVE")
+                            .order_by(Giveaway.id.desc())
+                        )
 
-                if linked_gw and linked_gw.status == "ACTIVE":
-                    gw_name_safe = html.escape(linked_gw.name)
+                if is_giveaway_mode and active_gw:
+                    gw_name_safe = html.escape(active_gw.name)
                     # Referee welcome message with direct ticket picker
                     welcome_text = (
                         "🎉 <b>Welcome to SubZone Market!</b>\n"
                         "━━━━━━━━━━━━━━━━━━━━\n"
                         "You joined via an invite link! 🎁\n\n"
-                        f"You and your friend both earned a free chance in our giveaway:\n"
+                        f"You and your friend both earned a free ticket chance in our giveaway:\n"
                         f"🎁 <b>{gw_name_safe}</b>\n\n"
                         "Tap below to choose your lucky number and win!"
                     )
                     referee_btns = [
-                        [(f"🎟 Pick Lucky Number — {linked_gw.name}", f"giveaway:{linked_gw.id}")],
+                        [(f"🎟 Pick Lucky Number — {active_gw.name}", f"giveaway:{active_gw.id}")],
                         [("🛍️ Browse Store", "store")],
                     ]
                     self.client.send_message(chat_id, welcome_text, reply_markup=keyboard(referee_btns))
@@ -5007,7 +5016,7 @@ class TelegramBot:
                     try:
                         friend_tag = f"@{user.get('username')}" if user.get("username") else (user.get("first_name") or "A friend")
                         referrer_btns = [
-                            [(f"🎟 Pick Lucky Number — {linked_gw.name}", f"giveaway:{linked_gw.id}")],
+                            [(f"🎟 Pick Lucky Number — {active_gw.name}", f"giveaway:{active_gw.id}")],
                             [("👥 Referrals Hub", "referral_hub")],
                         ]
                         self.client.send_message(
@@ -5017,6 +5026,31 @@ class TelegramBot:
                             f"You both earned <b>1 free ticket chance</b> in: 🎁 <b>{gw_name_safe}</b>!\n\n"
                             f"Tap below to choose your lucky number:",
                             reply_markup=keyboard(referrer_btns),
+                        )
+                    except Exception:
+                        pass
+                elif is_giveaway_mode:
+                    # Global Giveaway mode, but no campaign currently active
+                    welcome_text = (
+                        "🎉 <b>Welcome to SubZone Market!</b>\n"
+                        "━━━━━━━━━━━━━━━━━━━━\n"
+                        "You joined via an invite link! 🎁\n\n"
+                        "You and your friend both earned a <b>Global Free Ticket Chance</b> in our Giveaway System!\n\n"
+                        "Your ticket is saved and can be used on any giveaway. Check out our store to get started:"
+                    )
+                    referee_btns = [
+                        [("🎁 View Giveaways", "giveaways")],
+                        [("🛍️ Browse Store", "store")],
+                    ]
+                    self.client.send_message(chat_id, welcome_text, reply_markup=keyboard(referee_btns))
+                    try:
+                        friend_tag = f"@{user.get('username')}" if user.get("username") else (user.get("first_name") or "A friend")
+                        self.client.send_message(
+                            referrer_tg_id,
+                            f"🎉 <b>New Referral!</b>\n\n"
+                            f"Your friend {friend_tag} just joined SubZone via your invite link!\n\n"
+                            f"You both earned <b>1 Global Free Ticket Chance</b> in our Giveaway System!\n\n"
+                            f"Use it on any giveaway in /referral.",
                         )
                     except Exception:
                         pass
@@ -5079,7 +5113,11 @@ class TelegramBot:
             buttons.append(box_row)
 
         for gw_item in dash.get("available_giveaways", []):
-            buttons.append([(f"🎟 Play {gw_item['giveaway_name']} ({gw_item['available_chances']} tickets)", f"giveaway:{gw_item['giveaway_id']}")])
+            gw_id = gw_item.get("giveaway_id")
+            if gw_id:
+                buttons.append([(f"🎟 Play {gw_item['giveaway_name']} ({gw_item['available_chances']} tickets)", f"giveaway:{gw_id}")])
+            else:
+                buttons.append([(f"🎟 Use Global Giveaway Ticket ({gw_item['available_chances']} left)", "giveaways")])
 
         share_msg = f"🎁 Get premium digital subscriptions, software, and gift cards at SubZone Market! Join via my link: {ref_link}"
         share_url = f"https://t.me/share/url?url={urllib.parse.quote(ref_link)}&text={urllib.parse.quote(share_msg)}"

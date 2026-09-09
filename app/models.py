@@ -847,7 +847,7 @@ class ReferralSettings(Base):
 
     # Tier 1 (On Friend Join)
     tier1_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    tier1_reward_mode: Mapped[str] = mapped_column(String(20), default="GIVEAWAY", server_default="GIVEAWAY", nullable=False)  # "GIVEAWAY" or "LUCKY_BOX"
+    tier1_reward_mode: Mapped[str] = mapped_column(String(20), default="LUCKY_BOX", server_default="LUCKY_BOX", nullable=False)  # "GIVEAWAY" or "LUCKY_BOX"
     tier1_giveaway_id: Mapped[int | None] = mapped_column(ForeignKey("giveaways.id", ondelete="SET NULL"), nullable=True)
     tier1_reward_friend: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
     tier1_win_rate_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal("15.00"), nullable=False)
