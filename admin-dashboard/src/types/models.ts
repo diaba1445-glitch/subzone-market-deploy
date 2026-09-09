@@ -553,3 +553,98 @@ export interface BroadcastPreviewResponse {
   preview_sent_to: number;
   has_image: boolean;
 }
+
+// ----------------------------------------------------------------------------
+// Promo Codes & Coupons
+// ----------------------------------------------------------------------------
+
+export interface AdminPromoCodeItem {
+  id: number;
+  code: string;
+  description: string | null;
+  discount_type: "PERCENTAGE" | "FIXED";
+  discount_value: number;
+  max_discount_amount: number | null;
+  min_order_amount: number;
+  max_uses: number | null;
+  max_uses_per_user: number;
+  used_count: number;
+  is_active: boolean;
+  allow_below_cost: boolean;
+  valid_from: string | null;
+  valid_until: string | null;
+  applicable_product_id: number | null;
+  applicable_product_name?: string | null;
+  applicable_category_id: number | null;
+  applicable_category_name?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PromoCodeSummaryMetrics {
+  total_codes: number;
+  active_codes: number;
+  total_redemptions: number;
+  total_discount_given: number;
+}
+
+export interface PromoCodeListResponse {
+  items: AdminPromoCodeItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  metrics: PromoCodeSummaryMetrics;
+}
+
+export interface PromoCodeUsageItem {
+  id: number;
+  promocode_id: number;
+  user_id: number;
+  telegram_user_id: number | null;
+  telegram_username: string | null;
+  order_id: number | null;
+  internal_order_id: string | null;
+  discount_amount: number;
+  used_at: string;
+}
+
+export interface PromoCodeUsageResponse {
+  items: PromoCodeUsageItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface PromoCodeCreateRequest {
+  code: string;
+  description?: string | null;
+  discount_type: "PERCENTAGE" | "FIXED";
+  discount_value: number;
+  max_discount_amount?: number | null;
+  min_order_amount?: number;
+  max_uses?: number | null;
+  max_uses_per_user?: number;
+  is_active?: boolean;
+  allow_below_cost?: boolean;
+  valid_from?: string | null;
+  valid_until?: string | null;
+  applicable_product_id?: number | null;
+  applicable_category_id?: number | null;
+}
+
+export interface PromoCodeUpdateRequest {
+  description?: string | null;
+  discount_type?: "PERCENTAGE" | "FIXED";
+  discount_value?: number;
+  max_discount_amount?: number | null;
+  min_order_amount?: number;
+  max_uses?: number | null;
+  max_uses_per_user?: number;
+  is_active?: boolean;
+  allow_below_cost?: boolean;
+  valid_from?: string | null;
+  valid_until?: string | null;
+  applicable_product_id?: number | null;
+  applicable_category_id?: number | null;
+}

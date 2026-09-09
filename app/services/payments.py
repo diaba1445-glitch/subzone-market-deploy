@@ -136,6 +136,17 @@ class PaymentService:
                     ReferralService(self.db, self.settings).handle_order_completed(order)
                 except Exception:
                     logger.warning("Failed to evaluate referral conversion for order %s", order.id, exc_info=True)
+                if getattr(order, "promocode_id", None):
+                    try:
+                        from .promocode_service import PromoCodeService
+                        PromoCodeService(self.db, self.settings).record_usage(
+                            promocode_id=order.promocode_id,
+                            user_id=order.user_id,
+                            order_id=order.id,
+                            discount_amount=order.discount_amount,
+                        )
+                    except Exception:
+                        logger.warning("Failed to record promocode usage for order %s", order.id, exc_info=True)
             elif claimed_status in {"rejected", "failed", "cancelled"}:
                 payment.status = "FAILED"
                 payment.provider_status = claimed_status

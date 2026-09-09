@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 
 from .config import Settings
 from .db import SessionLocal
-from .models import AuditLog, Category, CheckoutSession, Giveaway, GiveawayTicket, GiveawayWinner, Order, Product, Provider, User
+from .models import AuditLog, Category, CheckoutSession, Giveaway, GiveawayTicket, GiveawayWinner, Order, Product, PromoCode, Provider, User
 from .pricing import money
 from .providers.insightx import InsightXProvider
 from .providers.payment_gateway import Sha7nawyPaymentProvider
@@ -29,6 +29,7 @@ from .services.fulfillment import FulfillmentService
 from .services.input_collector import InputCollectorService, InputSchemaError
 from .services.notifications import NotificationService
 from .services.orders import CheckoutError, OrderService
+from .services.promocode_service import PromoCodeService
 
 from .services.giveaway_service import AttemptResultType, GiveawayService, utc_now
 from .services.pricing_settings_service import PricingSettingsService
@@ -2131,6 +2132,9 @@ class TelegramBot:
             .order_by(CheckoutSession.created_at.desc())
         )
         if session and session.pending_input_field and not session.wallet_method:
+            if session.pending_input_field == "promocode":
+                self._handle_promocode_input(db, chat_id, session, text)
+                return
             self._handle_input_field_text(db, chat_id, session, text)
             return
 
@@ -2194,6 +2198,11 @@ class TelegramBot:
                 if is_team_invite
                 else "⚡ After you approve the wallet request on your phone, Subzone will verify the transaction and deliver your product immediately."
             )
+            discount_line = (
+                f"Discount:    -{order.discount_amount} {order.currency}\n"
+                if order.discount_amount and order.discount_amount > Decimal("0.00")
+                else ""
+            )
             self.client.send_message(
                 chat_id,
                 f"💳 Payment Request Created\n"
@@ -2201,6 +2210,7 @@ class TelegramBot:
                 f"Order ID:    {order.internal_order_id}\n"
                 f"Quantity:    {order.quantity}\n"
                 f"Unit price:  {order.customer_price} {order.currency}\n"
+                f"{discount_line}"
                 f"Total:       {payment.amount} {payment.currency}\n"
                 f"Wallet:      {wallet_name}\n"
                 f"Phone:       {clean_digits}\n"
@@ -2329,6 +2339,28 @@ class TelegramBot:
                      ('✏️ Re-enter', f'input_reenter:{session.id}')],
                     [('❌ Cancel', f'input_cancel:{session.id}')]
                 ])
+            )
+
+    def _handle_promocode_input(self, db, chat_id: int, session: CheckoutSession, text: str) -> None:
+        """Process customer promo code text submission."""
+        code = text.strip()
+        promosvc = PromoCodeService(db, self.settings)
+        ok, msg, discount, _ = promosvc.apply_to_checkout_session(session.id, code, session.telegram_user_id)
+        if ok:
+            session.pending_input_field = None
+            db.commit()
+            self.client.send_message(
+                chat_id,
+                f"🎉 <b>Promo code applied!</b>\nYou saved <b>{discount} EGP</b> on this order.",
+            )
+            self._choose_wallet(chat_id, session.id, db=db)
+        else:
+            self.client.send_message(
+                chat_id,
+                f"⚠️ <b>Promo Code Error</b>\n{html.escape(msg)}\n\nPlease try another code or cancel:",
+                keyboard([
+                    [('◀️ Back to Checkout', f'promo_cancel:{session.id}')]
+                ]),
             )
 
     def _handle_correction_text(self, db, chat_id: int, order: Order, text: str) -> None:
@@ -2520,7 +2552,7 @@ class TelegramBot:
                     self._send_field_prompt(chat_id, session, first_field, product.display_name if product else "your product")
                 else:
                     # CDK or no required inputs: proceed to wallet selection immediately.
-                    self._choose_wallet(chat_id, session.id, message.get("message_id"))
+                    self._choose_wallet(chat_id, session.id, message.get("message_id"), db=db)
             elif data.startswith("input_confirm:"):
                 session_id = data.split(":", 1)[1]
                 session = db.get(CheckoutSession, session_id)
@@ -2529,7 +2561,7 @@ class TelegramBot:
                                              keyboard([[('🛍️ Store Menu', 'store')]]))
                     return
                 # Customer confirmed all inputs — proceed to wallet selection.
-                self._choose_wallet(chat_id, session.id, message.get("message_id"))
+                self._choose_wallet(chat_id, session.id, message.get("message_id"), db=db)
             elif data.startswith("input_reenter:"):
                 session_id = data.split(":", 1)[1]
                 session = db.get(CheckoutSession, session_id)
@@ -2547,7 +2579,7 @@ class TelegramBot:
                 if required_fields:
                     self._send_field_prompt(chat_id, session, required_fields[0], product.name if product else "your product")
                 else:
-                    self._choose_wallet(chat_id, session.id, message.get("message_id"))
+                    self._choose_wallet(chat_id, session.id, message.get("message_id"), db=db)
             elif data.startswith("input_cancel:"):
                 session_id = data.split(":", 1)[1]
                 session = db.get(CheckoutSession, session_id)
@@ -2557,6 +2589,38 @@ class TelegramBot:
                     session.pending_input_field = None
                     db.commit()
                 self._show_store(chat_id, db)
+            elif data.startswith("promo_input:"):
+                session_id = data.split(":", 1)[1]
+                session = db.get(CheckoutSession, session_id)
+                if session is None or session.telegram_user_id != user["id"] or session.state != "ACTIVE":
+                    self.client.send_message(
+                        chat_id,
+                        "⚠️ Checkout session is no longer active. Please start again.",
+                        keyboard([[('🛍️ Store Menu', 'store')]])
+                    )
+                    return
+                session.pending_input_field = "promocode"
+                db.commit()
+                self._send_or_edit(
+                    chat_id,
+                    message.get("message_id"),
+                    "🏷️ <b>Apply Promo Code</b>\n━━━━━━━━━━━━━━━━━━━━\nPlease send your coupon / promo code as a text message:",
+                    keyboard([[('◀️ Cancel', f'promo_cancel:{session.id}')]])
+                )
+            elif data.startswith("promo_cancel:"):
+                session_id = data.split(":", 1)[1]
+                session = db.get(CheckoutSession, session_id)
+                if session is not None and session.telegram_user_id == user["id"] and session.pending_input_field == "promocode":
+                    session.pending_input_field = None
+                    db.commit()
+                self._choose_wallet(chat_id, session_id, message.get("message_id"), db=db)
+            elif data.startswith("promo_remove:"):
+                session_id = data.split(":", 1)[1]
+                session = db.get(CheckoutSession, session_id)
+                if session is not None and session.telegram_user_id == user["id"]:
+                    promosvc = PromoCodeService(db, self.settings)
+                    promosvc.remove_from_checkout_session(session.id)
+                self._choose_wallet(chat_id, session_id, message.get("message_id"), db=db)
             elif data.startswith("correction_cancel:"):
                 order_id = int(data.split(":", 1)[1])
                 order = db.scalar(select(Order).where(Order.id == order_id, Order.user.has(telegram_user_id=user["id"])))
@@ -3815,14 +3879,67 @@ class TelegramBot:
             ])
         )
 
-    def _choose_wallet(self, chat_id: int, session_id: str, message_id: int | None = None) -> None:
-        markup = keyboard([
-            [('🔴 Vodafone Cash', f'wallet:{session_id}:vf_cash')],
-            [('🟠 Orange Cash', f'wallet:{session_id}:or_cash')],
-            [('🟢 Etisalat Cash', f'wallet:{session_id}:et_cash')],
-            [('◀️ Cancel & Back to Store', 'store')]
-        ])
-        self._send_or_edit(chat_id, message_id, "💳 Choose your wallet payment provider:", markup)
+    def _choose_wallet(self, chat_id: int, session_id: str, message_id: int | None = None, db: Any = None) -> None:
+        close_db = False
+        if db is None:
+            db = SessionLocal()
+            close_db = True
+        try:
+            session = db.get(CheckoutSession, session_id)
+            if not session or session.state != "ACTIVE":
+                self._send_or_edit(
+                    chat_id,
+                    message_id,
+                    "⚠️ Checkout session is no longer active.",
+                    keyboard([[('🛍️ Store Menu', 'store')]])
+                )
+                return
+
+            product = db.get(Product, session.product_id)
+            qty = session.quantity or 1
+            unit_price = resolve_final_price(product, db, self.settings) if product else Decimal("0.00")
+            subtotal = money(unit_price * qty)
+            discount = session.discount_amount or Decimal("0.00")
+            total_due = max(Decimal("0.00"), subtotal - discount)
+            promocode = db.get(PromoCode, session.promocode_id) if session.promocode_id else None
+
+            prod_name = product.display_name if product else "Digital Product"
+            if promocode:
+                summary_text = (
+                    f"🛒 <b>Checkout Summary</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"📦 Product: <b>{html.escape(prod_name)}</b>\n"
+                    f"🔢 Quantity: <b>{qty}</b>\n"
+                    f"💵 Subtotal: {subtotal} EGP\n"
+                    f"🏷️ Promo Code: <code>{html.escape(promocode.code)}</code> (-{discount} EGP)\n"
+                    f"✨ Total to Pay: <b>{total_due} EGP</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"💳 Choose your wallet payment provider:"
+                )
+                promo_row = [('❌ Remove Promo Code', f'promo_remove:{session_id}')]
+            else:
+                summary_text = (
+                    f"🛒 <b>Checkout Summary</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"📦 Product: <b>{html.escape(prod_name)}</b>\n"
+                    f"🔢 Quantity: <b>{qty}</b>\n"
+                    f"💵 Total to Pay: <b>{subtotal} EGP</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"💳 Choose your wallet payment provider:"
+                )
+                promo_row = [('🏷️ Apply Promo Code', f'promo_input:{session_id}')]
+
+            markup = keyboard([
+                [('🔴 Vodafone Cash', f'wallet:{session_id}:vf_cash')],
+                [('🟠 Orange Cash', f'wallet:{session_id}:or_cash')],
+                [('🟢 Etisalat Cash', f'wallet:{session_id}:et_cash')],
+                promo_row,
+                [('◀️ Cancel & Back to Store', 'store')]
+            ])
+            self._send_or_edit(chat_id, message_id, summary_text, markup)
+        finally:
+            if close_db:
+                db.close()
 
     def _show_orders(self, chat_id: int, db, telegram_user_id: int, message_id: int | None = None) -> None:
         user = db.scalar(select(User).where(User.telegram_user_id == telegram_user_id))
@@ -3851,12 +3968,14 @@ class TelegramBot:
             raise CheckoutError("Order not found")
         product = db.get(Product, order.product_id)
         payment_status = order.payment.status.title() if order.payment else "Not created"
+        discount_str = f"Discount:   -{order.discount_amount} {order.currency}\n" if order.discount_amount and order.discount_amount > Decimal("0.00") else ""
         text = (
             f"📦 Order {order.internal_order_id}\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"Product:    {product.display_name if product else 'Digital product'}\n"
             f"Quantity:   {order.quantity}\n"
             f"Unit price: {order.customer_price} {order.currency}\n"
+            f"{discount_str}"
             f"Total:      {order.customer_amount} {order.currency}\n"
             f"Payment:    {payment_status}\n"
             f"Status:     {order.status.replace('_', ' ').title()}\n"

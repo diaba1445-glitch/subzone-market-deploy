@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..logging_config import log_event
-from ..models import AuditLog, CheckoutSession, GiveawayWinner, Order, Payment, Product, User
+from ..models import AuditLog, CheckoutSession, GiveawayWinner, Order, Payment, Product, PromoCode, User
 from ..pricing import (
     GATEWAY_FEE_ESTIMATED,
     GATEWAY_FEE_UNKNOWN,
@@ -230,7 +230,30 @@ class OrderService:
             final_price = resolve_final_price(product)
             amount = money(final_price * session.quantity)
             supplier_cost = money(product.supplier_cost * session.quantity)
-            payment_fee = money(amount * effective.gateway_fee_percent / Decimal("100"))
+
+            # --- Evaluate applied Promo Code ---
+            promocode_id = None
+            discount_amount = Decimal("0.00")
+            original_amount = amount
+
+            if getattr(session, "promocode_id", None):
+                from .promocode_service import PromoCodeService
+                promosvc = PromoCodeService(self.db, self.settings)
+                promo = self.db.get(PromoCode, session.promocode_id)
+                if promo:
+                    is_valid, msg, calculated_discount, _ = promosvc.validate_code(
+                        code=promo.code,
+                        user_id=user.id,
+                        product=product,
+                        quantity=session.quantity,
+                        original_amount=original_amount,
+                    )
+                    if is_valid:
+                        promocode_id = promo.id
+                        discount_amount = calculated_discount
+
+            final_customer_amount = max(Decimal("0.00"), money(original_amount - discount_amount))
+            payment_fee = money(final_customer_amount * effective.gateway_fee_percent / Decimal("100"))
             risk_reserve = money(effective.risk_reserve * session.quantity)
 
             # Read USDT snapshot from product metadata or calculate from active rate
@@ -270,21 +293,24 @@ class OrderService:
                 quantity=session.quantity,
                 status=OrderStatus.PENDING_PAYMENT.value,
                 customer_price=final_price,
-                customer_amount=amount,
+                customer_amount=final_customer_amount,
                 supplier_cost=supplier_cost,
                 payment_fee=payment_fee,
                 risk_reserve=risk_reserve,
-                gross_profit=money(amount - supplier_cost),
-                net_profit=calculate_profit(amount, supplier_cost, payment_fee, risk_reserve),
+                gross_profit=money(final_customer_amount - supplier_cost),
+                net_profit=calculate_profit(final_customer_amount, supplier_cost, payment_fee, risk_reserve),
                 currency=product.currency,
+                promocode_id=promocode_id,
+                discount_amount=discount_amount,
+                original_amount=original_amount,
                 # Financial snapshot columns — captured once, never recalculated
                 supplier_cost_usdt=supplier_cost_usdt,
                 exchange_rate_snapshot=exchange_rate_snapshot,
                 supplier_cost_egp=supplier_cost,
                 gateway_fee_egp=payment_fee,
                 risk_reserve_egp=risk_reserve,
-                customer_price_egp=amount,
-                profit_egp=calculate_profit(amount, supplier_cost, payment_fee, risk_reserve),
+                customer_price_egp=final_customer_amount,
+                profit_egp=calculate_profit(final_customer_amount, supplier_cost, payment_fee, risk_reserve),
                 # Phase 4: copy validated buyer inputs from checkout session.
                 # collected_inputs is the authoritative copy on the Order.
                 # Values are sensitive — NEVER log them.
@@ -295,7 +321,7 @@ class OrderService:
             self.db.add(Payment(
                 order_id=order.id,
                 idempotency_key=order.internal_order_id,
-                amount=amount,
+                amount=final_customer_amount,
                 currency=product.currency,
                 wallet_method=session.wallet_method,
                 wallet_number_last4=wallet_number[-4:],

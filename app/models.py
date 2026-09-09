@@ -254,8 +254,12 @@ class CheckoutSession(Base):
     # pending_input_field: the field name currently being collected (e.g. "email").
     # NULL when not in active input-collection mode.
     pending_input_field: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    promocode_id: Mapped[int | None] = mapped_column(ForeignKey("promocodes.id", ondelete="SET NULL"), nullable=True)
+    discount_amount: Mapped[Decimal] = mapped_column(money, default=Decimal("0.00"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    promocode: Mapped["PromoCode | None"] = relationship()
 
 
 class Order(Base):
@@ -282,6 +286,10 @@ class Order(Base):
     net_profit: Mapped[Decimal] = mapped_column(money, default=0, nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     delivery_result: Mapped[dict | None] = mapped_column(JSON)
+    # Promo code discount columns
+    promocode_id: Mapped[int | None] = mapped_column(ForeignKey("promocodes.id", ondelete="SET NULL"), nullable=True)
+    discount_amount: Mapped[Decimal] = mapped_column(money, default=Decimal("0.00"), nullable=False)
+    original_amount: Mapped[Decimal | None] = mapped_column(money, nullable=True)
     # ---- Financial snapshot — captured at order creation, NEVER recalculated ----
     # These fields record the exact values used to price this order.
     # Historical orders must be read from these columns; current supplier price,
@@ -315,6 +323,8 @@ class Order(Base):
     product: Mapped[Product] = relationship()
     payment: Mapped["Payment | None"] = relationship(back_populates="order", uselist=False)
     supplier_order: Mapped["SupplierOrder | None"] = relationship(back_populates="order", uselist=False)
+    promocode: Mapped["PromoCode | None"] = relationship()
+    promocode_usage: Mapped["PromoCodeUsage | None"] = relationship(back_populates="order", uselist=False)
 
 
 class Payment(Base):
@@ -924,5 +934,69 @@ class ReferralChance(Base):
     referral: Mapped["Referral"] = relationship(back_populates="chances")
     giveaway: Mapped["Giveaway | None"] = relationship(foreign_keys=[giveaway_id])
     reward_order: Mapped["Order | None"] = relationship()
+
+
+# ---------------------------------------------------------------------------
+# Promo Code & Coupon Engine Models
+# ---------------------------------------------------------------------------
+
+
+class PromoCode(Base):
+    """Discount coupon code configurable by administrators."""
+
+    __tablename__ = "promocodes"
+    __table_args__ = (
+        UniqueConstraint("code", name="uq_promocodes_code"),
+        Index("ix_promocodes_code", "code"),
+        Index("ix_promocodes_is_active", "is_active"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
+    description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    discount_type: Mapped[str] = mapped_column(String(20), nullable=False)  # PERCENTAGE, FIXED_AMOUNT
+    discount_value: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    max_discount_amount: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    min_order_amount: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("0.00"), nullable=False)
+    max_uses: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_uses_per_user: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    used_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    allow_below_cost: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    valid_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    applicable_product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"), nullable=True)
+    applicable_category_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    created_by: Mapped[str] = mapped_column(String(100), default="system", nullable=False)
+
+    product: Mapped["Product | None"] = relationship(foreign_keys=[applicable_product_id])
+    category: Mapped["Category | None"] = relationship(foreign_keys=[applicable_category_id])
+    usages: Mapped[list["PromoCodeUsage"]] = relationship(back_populates="promocode", cascade="all, delete-orphan")
+
+
+class PromoCodeUsage(Base):
+    """Historical ledger record of each applied promo code discount."""
+
+    __tablename__ = "promocode_usages"
+    __table_args__ = (
+        UniqueConstraint("promocode_id", "order_id", name="uq_promocode_usages_promo_order"),
+        Index("ix_promocode_usages_promocode_id", "promocode_id"),
+        Index("ix_promocode_usages_user_id", "user_id"),
+        Index("ix_promocode_usages_order_id", "order_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    promocode_id: Mapped[int] = mapped_column(ForeignKey("promocodes.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id", ondelete="SET NULL"), nullable=True)
+    discount_amount: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    promocode: Mapped["PromoCode"] = relationship(back_populates="usages")
+    user: Mapped["User"] = relationship()
+    order: Mapped["Order | None"] = relationship(back_populates="promocode_usage")
+
 
 

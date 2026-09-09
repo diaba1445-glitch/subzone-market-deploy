@@ -20,6 +20,7 @@ import {
   BarChart3,
   Share2,
   Radio,
+  Ticket,
 } from "lucide-react";
 
 export const NAV_ITEMS = [
@@ -32,7 +33,7 @@ export const NAV_ITEMS = [
   { label: "Customers", href: "/customers", icon: Users },
   { label: "Referrals", href: "/referrals", icon: Share2 },
   { label: "Broadcast", href: "/broadcast", icon: Radio },
-  { label: "Promotions", href: "/promotions", icon: Megaphone },
+  { label: "Promo Codes", href: "/promotions", icon: Ticket },
   { label: "Giveaways", href: "/giveaways", icon: Gift },
   { label: "Analytics", href: "/analytics", icon: BarChart3 },
 ];
