@@ -9,7 +9,7 @@ import {
   getProductsAnalytics,
   getCustomersAnalytics,
 } from "@/lib/api/analytics";
-import { formatMoney, formatDate } from "@/lib/utils";
+import { formatMoney, formatDate, cn } from "@/lib/utils";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -19,6 +19,7 @@ import { SalesTrendChart } from "@/components/analytics/SalesTrendChart";
 import { ResourceBotWallets } from "@/components/providers/ResourceBotWallets";
 import {
   TrendingUp,
+  TrendingDown,
   DollarSign,
   ShoppingBag,
   Users,
@@ -339,22 +340,39 @@ export default function AnalyticsPage() {
             </Card>
 
             {/* Estimated Profit */}
-            <Card className="border-slate-800 bg-slate-900/80">
-              <CardContent className="p-5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-slate-400">Estimated Profit</span>
-                  <div className="p-2 border rounded-lg bg-cyan-500/10 border-cyan-500/20 text-cyan-400">
-                    <TrendingUp className="w-4 h-4" />
-                  </div>
-                </div>
-                <p className="mt-2 text-2xl font-bold tracking-tight text-cyan-300">
-                  {formatMoney(overview.estimated_profit)}
-                </p>
-                <p className="mt-1 text-[11px] text-slate-400">
-                  Fulfilled orders margin snapshot
-                </p>
-              </CardContent>
-            </Card>
+            {(() => {
+              const isLoss = (parseFloat(overview.estimated_profit) || 0) < 0;
+              return (
+                <Card className="border-slate-800 bg-slate-900/80">
+                  <CardContent className="p-5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-slate-400">Estimated Profit</span>
+                      <div
+                        className={cn(
+                          "p-2 border rounded-lg",
+                          isLoss
+                            ? "bg-rose-500/10 border-rose-500/20 text-rose-400"
+                            : "bg-cyan-500/10 border-cyan-500/20 text-cyan-400"
+                        )}
+                      >
+                        {isLoss ? <TrendingDown className="w-4 h-4" /> : <TrendingUp className="w-4 h-4" />}
+                      </div>
+                    </div>
+                    <p
+                      className={cn(
+                        "mt-2 text-2xl font-bold tracking-tight",
+                        isLoss ? "text-rose-400" : "text-cyan-300"
+                      )}
+                    >
+                      {formatMoney(overview.estimated_profit)}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      Fulfilled orders margin snapshot
+                    </p>
+                  </CardContent>
+                </Card>
+              );
+            })()}
 
             {/* Supplier Cost */}
             <Card className="border-slate-800 bg-slate-900/80">
@@ -519,7 +537,12 @@ export default function AnalyticsPage() {
                               <td className="px-4 py-2 font-medium text-right text-emerald-400">
                                 {formatMoney(d.revenue)}
                               </td>
-                              <td className="px-4 py-2 font-medium text-right text-cyan-400">
+                              <td
+                                className={cn(
+                                  "px-4 py-2 font-medium text-right",
+                                  (parseFloat(d.profit) || 0) < 0 ? "text-rose-400" : "text-cyan-400"
+                                )}
+                              >
                                 {formatMoney(d.profit)}
                               </td>
                             </tr>
@@ -601,7 +624,12 @@ export default function AnalyticsPage() {
                         <td className="px-4 py-3 text-right font-semibold text-emerald-400">
                           {formatMoney(p.revenue)}
                         </td>
-                        <td className="px-4 py-3 text-right font-medium text-cyan-400">
+                        <td
+                          className={cn(
+                            "px-4 py-3 text-right font-medium",
+                            (parseFloat(p.profit) || 0) < 0 ? "text-rose-400" : "text-cyan-400"
+                          )}
+                        >
                           {formatMoney(p.profit)}
                         </td>
                       </tr>

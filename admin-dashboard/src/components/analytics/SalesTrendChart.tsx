@@ -2,8 +2,8 @@
 
 import React, { useState } from "react";
 import { AdminSalesDayItem } from "@/types/models";
-import { formatMoney } from "@/lib/utils";
-import { BarChart3, TrendingUp, DollarSign, ShoppingCart } from "lucide-react";
+import { formatMoney, cn } from "@/lib/utils";
+import { BarChart3, TrendingUp, TrendingDown, DollarSign, ShoppingCart } from "lucide-react";
 
 interface SalesTrendChartProps {
   days: AdminSalesDayItem[];
@@ -87,15 +87,34 @@ export function SalesTrendChart({
           </div>
         </div>
 
-        <div className="flex items-center gap-3 p-3 border rounded-lg border-slate-800 bg-slate-900/60">
-          <div className="p-2 border rounded-md bg-cyan-500/10 border-cyan-500/20 text-cyan-400">
-            <TrendingUp className="w-4 h-4" />
-          </div>
-          <div>
-            <p className="text-xs text-slate-400">Period Profit</p>
-            <p className="text-sm font-bold text-white">{formatMoney(totalProfit)}</p>
-          </div>
-        </div>
+        {(() => {
+          const isTotalLoss = (parseFloat(totalProfit) || 0) < 0;
+          return (
+            <div className="flex items-center gap-3 p-3 border rounded-lg border-slate-800 bg-slate-900/60">
+              <div
+                className={cn(
+                  "p-2 border rounded-md",
+                  isTotalLoss
+                    ? "bg-rose-500/10 border-rose-500/20 text-rose-400"
+                    : "bg-cyan-500/10 border-cyan-500/20 text-cyan-400"
+                )}
+              >
+                {isTotalLoss ? <TrendingDown className="w-4 h-4" /> : <TrendingUp className="w-4 h-4" />}
+              </div>
+              <div>
+                <p className="text-xs text-slate-400">Period Profit</p>
+                <p
+                  className={cn(
+                    "text-sm font-bold",
+                    isTotalLoss ? "text-rose-400" : "text-white"
+                  )}
+                >
+                  {formatMoney(totalProfit)}
+                </p>
+              </div>
+            </div>
+          );
+        })()}
 
         <div className="flex items-center gap-3 p-3 border rounded-lg border-slate-800 bg-slate-900/60">
           <div className="p-2 border rounded-md bg-purple-500/10 border-purple-500/20 text-purple-400">
@@ -125,7 +144,15 @@ export function SalesTrendChart({
           <div className="px-2.5 py-1 text-xs rounded border border-slate-700 bg-slate-800 text-slate-200">
             <span className="font-semibold text-white">{hoveredItem.date}</span>:{" "}
             <span className="text-emerald-400 font-medium">{formatMoney(hoveredItem.rawRevenue)}</span> rev |{" "}
-            <span className="text-cyan-400 font-medium">{formatMoney(hoveredItem.rawProfit)}</span> profit |{" "}
+            <span
+              className={cn(
+                "font-medium",
+                (parseFloat(hoveredItem.rawProfit) || 0) < 0 ? "text-rose-400" : "text-cyan-400"
+              )}
+            >
+              {formatMoney(hoveredItem.rawProfit)}
+            </span>{" "}
+            profit |{" "}
             <span className="text-purple-300 font-medium">{hoveredItem.orders} orders</span>
           </div>
         ) : (

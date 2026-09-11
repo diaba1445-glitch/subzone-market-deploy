@@ -9,7 +9,7 @@ import {
   getProductsAnalytics,
 } from "@/lib/api/analytics";
 import { ApiError } from "@/lib/api/client";
-import { formatMoney } from "@/lib/utils";
+import { cn, formatMoney } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
 import { Badge } from "@/components/ui/Badge";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
@@ -22,6 +22,7 @@ import {
   ShoppingCart,
   Users,
   TrendingUp,
+  TrendingDown,
   Package,
   ArrowRight,
   ShieldCheck,
@@ -153,22 +154,39 @@ export default function DashboardOverviewPage() {
           </Card>
 
           {/* Card 2: Estimated Profit */}
-          <Card className="border-slate-800/80 bg-slate-900/80 shadow-xl p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-slate-400">Estimated Profit</span>
-              <div className="w-8 h-8 rounded-lg bg-emerald-950/60 border border-emerald-800/40 flex items-center justify-center text-emerald-400">
-                <TrendingUp className="w-4 h-4" />
-              </div>
-            </div>
-            <div>
-              <div className="text-2xl font-bold text-emerald-400 tracking-tight">
-                {formatMoney(overview.estimated_profit, "EGP")}
-              </div>
-              <p className="text-[11px] text-slate-400 mt-1">
-                Supplier Cost: {formatMoney(overview.total_supplier_cost, "EGP")}
-              </p>
-            </div>
-          </Card>
+          {(() => {
+            const isLoss = parseFloat(overview.estimated_profit || "0") < 0;
+            return (
+              <Card className="border-slate-800/80 bg-slate-900/80 shadow-xl p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-slate-400">Estimated Profit</span>
+                  <div
+                    className={cn(
+                      "w-8 h-8 rounded-lg flex items-center justify-center border",
+                      isLoss
+                        ? "bg-rose-950/60 border-rose-800/40 text-rose-400"
+                        : "bg-emerald-950/60 border-emerald-800/40 text-emerald-400"
+                    )}
+                  >
+                    {isLoss ? <TrendingDown className="w-4 h-4" /> : <TrendingUp className="w-4 h-4" />}
+                  </div>
+                </div>
+                <div>
+                  <div
+                    className={cn(
+                      "text-2xl font-bold tracking-tight",
+                      isLoss ? "text-rose-400" : "text-emerald-400"
+                    )}
+                  >
+                    {formatMoney(overview.estimated_profit, "EGP")}
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Supplier Cost: {formatMoney(overview.total_supplier_cost, "EGP")}
+                  </p>
+                </div>
+              </Card>
+            );
+          })()}
 
           {/* Card 3: Total Orders */}
           <Card className="border-slate-800/80 bg-slate-900/80 shadow-xl p-5 space-y-3">
@@ -286,7 +304,14 @@ export default function DashboardOverviewPage() {
                           <td className="px-4 py-2.5 text-right font-medium text-emerald-400">
                             {formatMoney(day.revenue, "EGP")}
                           </td>
-                          <td className="px-4 py-2.5 text-right font-medium text-slate-200">
+                          <td
+                            className={cn(
+                              "px-4 py-2.5 text-right font-medium",
+                              parseFloat(day.profit || "0") < 0
+                                ? "text-rose-400"
+                                : "text-slate-200"
+                            )}
+                          >
                             {formatMoney(day.profit, "EGP")}
                           </td>
                         </tr>
