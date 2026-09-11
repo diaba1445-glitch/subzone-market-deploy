@@ -959,9 +959,11 @@ class PromoCode(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     code: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
     description: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    reward_type: Mapped[str] = mapped_column(String(30), default="DISCOUNT", server_default="DISCOUNT", nullable=False)  # DISCOUNT, GIVEAWAY_CHANCE
+    reward_type: Mapped[str] = mapped_column(String(30), default="DISCOUNT", server_default="DISCOUNT", nullable=False)  # DISCOUNT, GIVEAWAY_CHANCE, PRODUCT, MESSAGE
     giveaway_id: Mapped[int | None] = mapped_column(ForeignKey("giveaways.id", ondelete="SET NULL"), nullable=True)
     giveaway_chance_count: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    reward_product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"), nullable=True)
+    reward_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     discount_type: Mapped[str] = mapped_column(String(20), default="FIXED_AMOUNT", nullable=False)  # PERCENTAGE, FIXED_AMOUNT
     discount_value: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("0.00"), nullable=False)
     max_discount_amount: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
@@ -982,6 +984,7 @@ class PromoCode(Base):
     product: Mapped["Product | None"] = relationship(foreign_keys=[applicable_product_id])
     category: Mapped["Category | None"] = relationship(foreign_keys=[applicable_category_id])
     giveaway: Mapped["Giveaway | None"] = relationship(foreign_keys=[giveaway_id])
+    reward_product: Mapped["Product | None"] = relationship(foreign_keys=[reward_product_id])
     usages: Mapped[list["PromoCodeUsage"]] = relationship(back_populates="promocode", cascade="all, delete-orphan")
 
 

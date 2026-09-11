@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { getPromotions, updatePromotions, resetPromotions } from "@/lib/api/promotions";
 import { getGiveaways } from "@/lib/api/giveaways";
+import { getProducts } from "@/lib/api/products";
 import {
   listPromoCodes,
   createPromoCode,
@@ -39,6 +40,8 @@ import {
   Send,
   Tag,
   Ticket,
+  Package,
+  MessageSquareText,
   Plus,
   Search,
   Trash2,
@@ -94,7 +97,7 @@ export default function PromotionsPage() {
   const [formData, setFormData] = useState({
     code: "",
     description: "",
-    reward_type: "DISCOUNT" as "DISCOUNT" | "GIVEAWAY_CHANCE",
+    reward_type: "DISCOUNT" as "DISCOUNT" | "GIVEAWAY_CHANCE" | "PRODUCT" | "MESSAGE",
     discount_type: "PERCENTAGE" as "PERCENTAGE" | "FIXED",
     discount_value: 10,
     max_discount_amount: "" as string | number,
@@ -109,6 +112,8 @@ export default function PromotionsPage() {
     applicable_category_id: "" as string | number,
     giveaway_id: "" as string | number,
     giveaway_chance_count: 1,
+    reward_product_id: "" as string | number,
+    reward_message: "",
   });
 
   // Query Active Giveaways for Target Selector
@@ -118,6 +123,14 @@ export default function PromotionsPage() {
     enabled: activeTab === "promocodes",
   });
   const availableGiveaways = giveawaysLookup?.items || [];
+
+  // Query Active Fulfillable Products for Product Reward Selector
+  const { data: productsLookup } = useQuery({
+    queryKey: ["admin_products_lookup_promotions"],
+    queryFn: () => getProducts({ page_size: 100, is_active: true }),
+    enabled: activeTab === "promocodes",
+  });
+  const availableProducts = productsLookup?.items || [];
 
   // Query Promo Codes
   const {
@@ -219,6 +232,8 @@ export default function PromotionsPage() {
       applicable_category_id: "",
       giveaway_id: "",
       giveaway_chance_count: 1,
+      reward_product_id: "",
+      reward_message: "",
     });
     setFormError(null);
     setIsCreateOpen(true);
@@ -244,6 +259,8 @@ export default function PromotionsPage() {
       applicable_category_id: item.applicable_category_id || "",
       giveaway_id: item.giveaway_id !== null && item.giveaway_id !== undefined ? item.giveaway_id : "",
       giveaway_chance_count: item.giveaway_chance_count || 1,
+      reward_product_id: item.reward_product_id !== null && item.reward_product_id !== undefined ? item.reward_product_id : "",
+      reward_message: item.reward_message || "",
     });
     setFormError(null);
     setIsEditCodeOpen(true);
@@ -258,31 +275,48 @@ export default function PromotionsPage() {
     }
 
     const isGiveaway = formData.reward_type === "GIVEAWAY_CHANCE";
+    const isProduct = formData.reward_type === "PRODUCT";
+    const isMessage = formData.reward_type === "MESSAGE";
+    const isDirectReward = isGiveaway || isProduct || isMessage;
+
+    if (isProduct && !formData.reward_product_id) {
+      setFormError("Please select a target reward product from the catalog.");
+      return;
+    }
+    if (isMessage && !formData.reward_message.trim()) {
+      setFormError("Custom message cannot be empty for message reward promo codes.");
+      return;
+    }
+
     const payload: PromoCodeCreateRequest = {
       code: formData.code.trim().toUpperCase(),
       description: formData.description.trim() || null,
       reward_type: formData.reward_type,
-      discount_type: isGiveaway ? "PERCENTAGE" : formData.discount_type,
-      discount_value: isGiveaway ? 0 : Number(formData.discount_value),
+      discount_type: isDirectReward ? "PERCENTAGE" : formData.discount_type,
+      discount_value: isDirectReward ? 0 : Number(formData.discount_value),
       max_discount_amount:
-        !isGiveaway && formData.discount_type === "PERCENTAGE" && formData.max_discount_amount !== ""
+        !isDirectReward && formData.discount_type === "PERCENTAGE" && formData.max_discount_amount !== ""
           ? Number(formData.max_discount_amount)
           : null,
-      min_order_amount: isGiveaway ? 0 : (Number(formData.min_order_amount) || 0),
+      min_order_amount: isDirectReward ? 0 : (Number(formData.min_order_amount) || 0),
       max_uses: formData.max_uses !== "" ? Number(formData.max_uses) : null,
       max_uses_per_user: Number(formData.max_uses_per_user) || 1,
       is_active: formData.is_active,
-      allow_below_cost: isGiveaway ? false : formData.allow_below_cost,
+      allow_below_cost: isDirectReward ? false : formData.allow_below_cost,
       valid_from: formData.valid_from ? new Date(formData.valid_from).toISOString() : null,
       valid_until: formData.valid_until ? new Date(formData.valid_until).toISOString() : null,
       applicable_product_id:
-        !isGiveaway && formData.applicable_product_id !== "" ? Number(formData.applicable_product_id) : null,
+        !isDirectReward && formData.applicable_product_id !== "" ? Number(formData.applicable_product_id) : null,
       applicable_category_id:
-        !isGiveaway && formData.applicable_category_id !== "" ? Number(formData.applicable_category_id) : null,
+        !isDirectReward && formData.applicable_category_id !== "" ? Number(formData.applicable_category_id) : null,
       giveaway_id:
         isGiveaway && formData.giveaway_id !== "" ? Number(formData.giveaway_id) : null,
       giveaway_chance_count:
         isGiveaway ? (Number(formData.giveaway_chance_count) || 1) : 1,
+      reward_product_id:
+        isProduct && formData.reward_product_id !== "" ? Number(formData.reward_product_id) : null,
+      reward_message:
+        formData.reward_message.trim() || null,
     };
 
     createCodeMutation.mutate(payload);
@@ -294,30 +328,47 @@ export default function PromotionsPage() {
     setFormError(null);
 
     const isGiveaway = formData.reward_type === "GIVEAWAY_CHANCE";
+    const isProduct = formData.reward_type === "PRODUCT";
+    const isMessage = formData.reward_type === "MESSAGE";
+    const isDirectReward = isGiveaway || isProduct || isMessage;
+
+    if (isProduct && !formData.reward_product_id) {
+      setFormError("Please select a target reward product from the catalog.");
+      return;
+    }
+    if (isMessage && !formData.reward_message.trim()) {
+      setFormError("Custom message cannot be empty for message reward promo codes.");
+      return;
+    }
+
     const payload: PromoCodeUpdateRequest = {
       description: formData.description.trim() || null,
       reward_type: formData.reward_type,
-      discount_type: isGiveaway ? "PERCENTAGE" : formData.discount_type,
-      discount_value: isGiveaway ? 0 : Number(formData.discount_value),
+      discount_type: isDirectReward ? "PERCENTAGE" : formData.discount_type,
+      discount_value: isDirectReward ? 0 : Number(formData.discount_value),
       max_discount_amount:
-        !isGiveaway && formData.discount_type === "PERCENTAGE" && formData.max_discount_amount !== ""
+        !isDirectReward && formData.discount_type === "PERCENTAGE" && formData.max_discount_amount !== ""
           ? Number(formData.max_discount_amount)
           : null,
-      min_order_amount: isGiveaway ? 0 : (Number(formData.min_order_amount) || 0),
+      min_order_amount: isDirectReward ? 0 : (Number(formData.min_order_amount) || 0),
       max_uses: formData.max_uses !== "" ? Number(formData.max_uses) : null,
       max_uses_per_user: Number(formData.max_uses_per_user) || 1,
       is_active: formData.is_active,
-      allow_below_cost: isGiveaway ? false : formData.allow_below_cost,
+      allow_below_cost: isDirectReward ? false : formData.allow_below_cost,
       valid_from: formData.valid_from ? new Date(formData.valid_from).toISOString() : null,
       valid_until: formData.valid_until ? new Date(formData.valid_until).toISOString() : null,
       applicable_product_id:
-        !isGiveaway && formData.applicable_product_id !== "" ? Number(formData.applicable_product_id) : null,
+        !isDirectReward && formData.applicable_product_id !== "" ? Number(formData.applicable_product_id) : null,
       applicable_category_id:
-        !isGiveaway && formData.applicable_category_id !== "" ? Number(formData.applicable_category_id) : null,
+        !isDirectReward && formData.applicable_category_id !== "" ? Number(formData.applicable_category_id) : null,
       giveaway_id:
         isGiveaway ? (formData.giveaway_id !== "" ? Number(formData.giveaway_id) : null) : null,
       giveaway_chance_count:
         isGiveaway ? (Number(formData.giveaway_chance_count) || 1) : 1,
+      reward_product_id:
+        isProduct && formData.reward_product_id !== "" ? Number(formData.reward_product_id) : null,
+      reward_message:
+        formData.reward_message.trim() || null,
     };
 
     updateCodeMutation.mutate({ id: editingCode.id, data: payload });
@@ -669,6 +720,26 @@ export default function PromotionsPage() {
                                   {item.giveaway_name || (item.giveaway_id ? `Giveaway #${item.giveaway_id}` : "Global Package")}
                                 </span>
                               </div>
+                            ) : item.reward_type === "PRODUCT" ? (
+                              <div>
+                                <span className="font-semibold text-sky-400 flex items-center gap-1">
+                                  <Package className="w-3.5 h-3.5" />
+                                  Free Product
+                                </span>
+                                <span className="text-[10px] text-slate-300 block truncate max-w-[150px]" title={item.reward_product_name || `Product #${item.reward_product_id}`}>
+                                  {item.reward_product_name || `Product #${item.reward_product_id}`}
+                                </span>
+                              </div>
+                            ) : item.reward_type === "MESSAGE" ? (
+                              <div>
+                                <span className="font-semibold text-purple-400 flex items-center gap-1">
+                                  <MessageSquareText className="w-3.5 h-3.5" />
+                                  Custom Message
+                                </span>
+                                <span className="text-[10px] text-slate-400 block truncate max-w-[150px]" title={item.reward_message || ""}>
+                                  {item.reward_message ? `"${item.reward_message}"` : "Direct Message"}
+                                </span>
+                              </div>
                             ) : item.discount_type === "PERCENTAGE" ? (
                               <div>
                                 <span className="font-semibold text-purple-400">
@@ -694,7 +765,7 @@ export default function PromotionsPage() {
 
                           {/* Min. Spend */}
                           <td className="py-3 px-4 font-mono">
-                            {item.reward_type === "GIVEAWAY_CHANCE" ? (
+                            {item.reward_type === "GIVEAWAY_CHANCE" || item.reward_type === "PRODUCT" || item.reward_type === "MESSAGE" ? (
                               <span className="text-slate-500 font-sans text-xs">— (Direct Claim)</span>
                             ) : item.min_order_amount > 0 ? (
                               <span>{item.min_order_amount.toFixed(2)} EGP</span>
@@ -742,7 +813,7 @@ export default function PromotionsPage() {
 
                           {/* Profit Guard */}
                           <td className="py-3 px-4">
-                            {item.reward_type === "GIVEAWAY_CHANCE" ? (
+                            {item.reward_type === "GIVEAWAY_CHANCE" || item.reward_type === "PRODUCT" || item.reward_type === "MESSAGE" ? (
                               <span className="text-slate-500 font-sans text-xs">—</span>
                             ) : item.allow_below_cost ? (
                               <Badge variant="warning" className="gap-1 text-[10px]">
@@ -990,7 +1061,7 @@ export default function PromotionsPage() {
             <label className="block text-xs font-semibold text-slate-300">
               Reward Action <span className="text-rose-400">*</span>
             </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
               <button
                 type="button"
                 onClick={() => setFormData({ ...formData, reward_type: "DISCOUNT" })}
@@ -1003,9 +1074,10 @@ export default function PromotionsPage() {
                 <Tag className="w-4 h-4 mt-0.5 text-emerald-400 shrink-0" />
                 <div>
                   <div className="text-xs font-bold">Order Discount</div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">Deduct percentage or fixed amount during store checkout</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">Deduct percentage or fixed amount during checkout</div>
                 </div>
               </button>
+
               <button
                 type="button"
                 onClick={() => setFormData({ ...formData, reward_type: "GIVEAWAY_CHANCE" })}
@@ -1017,8 +1089,40 @@ export default function PromotionsPage() {
               >
                 <Ticket className="w-4 h-4 mt-0.5 text-amber-400 shrink-0" />
                 <div>
-                  <div className="text-xs font-bold">Free Giveaway Ticket</div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">Instant ticket redemption for specific or global giveaway package</div>
+                  <div className="text-xs font-bold">Giveaway Tickets</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">Direct redemption for giveaway chances</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFormData({ ...formData, reward_type: "PRODUCT" })}
+                className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 ${
+                  formData.reward_type === "PRODUCT"
+                    ? "bg-sky-500/10 border-sky-500/40 text-sky-300 ring-1 ring-sky-500/30"
+                    : "bg-slate-900/60 border-slate-800 text-slate-400 hover:bg-slate-900 hover:text-slate-200"
+                }`}
+              >
+                <Package className="w-4 h-4 mt-0.5 text-sky-400 shrink-0" />
+                <div>
+                  <div className="text-xs font-bold">Free Product</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">Instant 100% free product grant & delivery</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFormData({ ...formData, reward_type: "MESSAGE" })}
+                className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 ${
+                  formData.reward_type === "MESSAGE"
+                    ? "bg-purple-500/10 border-purple-500/40 text-purple-300 ring-1 ring-purple-500/30"
+                    : "bg-slate-900/60 border-slate-800 text-slate-400 hover:bg-slate-900 hover:text-slate-200"
+                }`}
+              >
+                <MessageSquareText className="w-4 h-4 mt-0.5 text-purple-400 shrink-0" />
+                <div>
+                  <div className="text-xs font-bold">Custom Message</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">Private text, secret key, or instructions</div>
                 </div>
               </button>
             </div>
@@ -1042,7 +1146,7 @@ export default function PromotionsPage() {
               />
             </div>
 
-            {formData.reward_type === "GIVEAWAY_CHANCE" ? (
+            {formData.reward_type === "GIVEAWAY_CHANCE" && (
               <>
                 {/* Target Giveaway Package */}
                 <div className="space-y-1">
@@ -1064,7 +1168,7 @@ export default function PromotionsPage() {
                 </div>
 
                 {/* Free Chance Count */}
-                <div className="space-y-1">
+                <div className="space-y-1 sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-300">
                     Free Tickets Granted <span className="text-rose-400">*</span>
                   </label>
@@ -1081,7 +1185,33 @@ export default function PromotionsPage() {
                   />
                 </div>
               </>
-            ) : (
+            )}
+
+            {formData.reward_type === "PRODUCT" && (
+              <div className="space-y-1 sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-300">
+                  Target Reward Product <span className="text-rose-400">*</span>
+                </label>
+                <select
+                  value={formData.reward_product_id}
+                  onChange={(e) => setFormData({ ...formData, reward_product_id: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-sky-500"
+                  required
+                >
+                  <option value="">Select a catalog product to grant for free...</option>
+                  {availableProducts.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      📦 #{p.id} - {p.name} ({Number(p.customer_price).toFixed(2)} EGP)
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-slate-400">
+                  When a user redeems this promo code, a zero-cost order is generated and queued for automated fulfillment.
+                </p>
+              </div>
+            )}
+
+            {formData.reward_type === "DISCOUNT" && (
               <>
                 {/* Discount Type */}
                 <div className="space-y-1">
@@ -1161,7 +1291,41 @@ export default function PromotionsPage() {
                 </div>
               </>
             )}
+          </div>
 
+          {/* Custom Message Field */}
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-slate-300">
+              {formData.reward_type === "MESSAGE" ? (
+                <>
+                  Custom Message Text <span className="text-rose-400">*</span>
+                </>
+              ) : (
+                <>
+                  Accompanying Message / Delivery Note <span className="text-slate-500">(Optional)</span>
+                </>
+              )}
+            </label>
+            <textarea
+              rows={3}
+              required={formData.reward_type === "MESSAGE"}
+              placeholder={
+                formData.reward_type === "MESSAGE"
+                  ? "Enter the custom message, secret voucher key, account access instructions, or private link to deliver to the customer..."
+                  : "e.g. Enjoy your free gift from SubZone Market! Contact support if you need assistance."
+              }
+              value={formData.reward_message}
+              onChange={(e) => setFormData({ ...formData, reward_message: e.target.value })}
+              className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-purple-500 resize-y"
+            />
+            <p className="text-[11px] text-slate-500">
+              {formData.reward_type === "MESSAGE"
+                ? "This exact message will be displayed directly to the customer in Telegram when they redeem the promo code."
+                : "Optionally displayed to the customer alongside their reward grant upon redemption."}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Max Global Uses */}
             <div className="space-y-1">
               <label className="block text-xs font-medium text-slate-300">
@@ -1321,7 +1485,7 @@ export default function PromotionsPage() {
             <label className="block text-xs font-semibold text-slate-300">
               Reward Action
             </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
               <button
                 type="button"
                 onClick={() => setFormData({ ...formData, reward_type: "DISCOUNT" })}
@@ -1337,6 +1501,7 @@ export default function PromotionsPage() {
                   <div className="text-[11px] text-slate-400 mt-0.5">Deduct percentage or fixed amount on orders</div>
                 </div>
               </button>
+
               <button
                 type="button"
                 onClick={() => setFormData({ ...formData, reward_type: "GIVEAWAY_CHANCE" })}
@@ -1348,15 +1513,47 @@ export default function PromotionsPage() {
               >
                 <Ticket className="w-4 h-4 mt-0.5 text-amber-400 shrink-0" />
                 <div>
-                  <div className="text-xs font-bold">Free Giveaway Ticket</div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">Free attempts on specific or global giveaways</div>
+                  <div className="text-xs font-bold">Giveaway Tickets</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">Direct attempts on giveaways</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFormData({ ...formData, reward_type: "PRODUCT" })}
+                className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 ${
+                  formData.reward_type === "PRODUCT"
+                    ? "bg-sky-500/10 border-sky-500/40 text-sky-300 ring-1 ring-sky-500/30"
+                    : "bg-slate-900/60 border-slate-800 text-slate-400 hover:bg-slate-900 hover:text-slate-200"
+                }`}
+              >
+                <Package className="w-4 h-4 mt-0.5 text-sky-400 shrink-0" />
+                <div>
+                  <div className="text-xs font-bold">Free Product</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">Free product grant & automated delivery</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFormData({ ...formData, reward_type: "MESSAGE" })}
+                className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 ${
+                  formData.reward_type === "MESSAGE"
+                    ? "bg-purple-500/10 border-purple-500/40 text-purple-300 ring-1 ring-purple-500/30"
+                    : "bg-slate-900/60 border-slate-800 text-slate-400 hover:bg-slate-900 hover:text-slate-200"
+                }`}
+              >
+                <MessageSquareText className="w-4 h-4 mt-0.5 text-purple-400 shrink-0" />
+                <div>
+                  <div className="text-xs font-bold">Custom Message</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">Deliver private text, secret key, or instructions</div>
                 </div>
               </button>
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {formData.reward_type === "GIVEAWAY_CHANCE" ? (
+            {formData.reward_type === "GIVEAWAY_CHANCE" && (
               <>
                 {/* Target Giveaway Package */}
                 <div className="space-y-1">
@@ -1376,7 +1573,7 @@ export default function PromotionsPage() {
                 </div>
 
                 {/* Free Chance Count */}
-                <div className="space-y-1">
+                <div className="space-y-1 sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-300">Free Tickets Granted</label>
                   <input
                     type="number"
@@ -1390,7 +1587,27 @@ export default function PromotionsPage() {
                   />
                 </div>
               </>
-            ) : (
+            )}
+
+            {formData.reward_type === "PRODUCT" && (
+              <div className="space-y-1 sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-300">Target Reward Product</label>
+                <select
+                  value={formData.reward_product_id}
+                  onChange={(e) => setFormData({ ...formData, reward_product_id: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-sky-500"
+                >
+                  <option value="">Select a catalog product to grant for free...</option>
+                  {availableProducts.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      📦 #{p.id} - {p.name} ({Number(p.customer_price).toFixed(2)} EGP)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {formData.reward_type === "DISCOUNT" && (
               <>
                 {/* Discount Type */}
                 <div className="space-y-1">
@@ -1466,7 +1683,36 @@ export default function PromotionsPage() {
                 </div>
               </>
             )}
+          </div>
 
+          {/* Custom Message Field */}
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-slate-300">
+              {formData.reward_type === "MESSAGE" ? (
+                <>
+                  Custom Message Text <span className="text-rose-400">*</span>
+                </>
+              ) : (
+                <>
+                  Accompanying Message / Delivery Note <span className="text-slate-500">(Optional)</span>
+                </>
+              )}
+            </label>
+            <textarea
+              rows={3}
+              required={formData.reward_type === "MESSAGE"}
+              placeholder={
+                formData.reward_type === "MESSAGE"
+                  ? "Enter the custom message, secret voucher key, or private link to deliver..."
+                  : "e.g. Enjoy your free gift from SubZone Market! Contact support if you need assistance."
+              }
+              value={formData.reward_message}
+              onChange={(e) => setFormData({ ...formData, reward_message: e.target.value })}
+              className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-purple-500 resize-y"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Max Global Uses */}
             <div className="space-y-1">
               <label className="block text-xs font-medium text-slate-300">

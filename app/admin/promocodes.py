@@ -61,6 +61,9 @@ class PromoCodeItemSchema(BaseModel):
     giveaway_id: int | None = None
     giveaway_name: str | None = None
     giveaway_chance_count: int = 1
+    reward_product_id: int | None = None
+    reward_product_name: str | None = None
+    reward_message: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -106,7 +109,7 @@ class PromoCodeUsageResponse(BaseModel):
 class PromoCodeCreateRequest(BaseModel):
     code: str = Field(..., min_length=2, max_length=50)
     description: str | None = Field(None, max_length=255)
-    reward_type: str = Field(default="DISCOUNT", pattern="^(DISCOUNT|GIVEAWAY_CHANCE)$")
+    reward_type: str = Field(default="DISCOUNT", pattern="^(DISCOUNT|GIVEAWAY_CHANCE|PRODUCT|MESSAGE)$")
     discount_type: str = Field(default="PERCENTAGE", pattern="^(PERCENTAGE|FIXED)$")
     discount_value: float = Field(default=0.0, ge=0)
     max_discount_amount: float | None = Field(None, gt=0)
@@ -121,6 +124,8 @@ class PromoCodeCreateRequest(BaseModel):
     applicable_category_id: int | None = None
     giveaway_id: int | None = None
     giveaway_chance_count: int = Field(default=1, ge=1)
+    reward_product_id: int | None = None
+    reward_message: str | None = None
 
     @field_validator("code")
     @classmethod
@@ -140,7 +145,7 @@ class PromoCodeCreateRequest(BaseModel):
 
 class PromoCodeUpdateRequest(BaseModel):
     description: str | None = Field(None, max_length=255)
-    reward_type: str | None = Field(None, pattern="^(DISCOUNT|GIVEAWAY_CHANCE)$")
+    reward_type: str | None = Field(None, pattern="^(DISCOUNT|GIVEAWAY_CHANCE|PRODUCT|MESSAGE)$")
     discount_type: str | None = Field(None, pattern="^(PERCENTAGE|FIXED)$")
     discount_value: float | None = Field(None, ge=0)
     max_discount_amount: float | None = Field(None, gt=0)
@@ -155,6 +160,8 @@ class PromoCodeUpdateRequest(BaseModel):
     applicable_category_id: int | None = None
     giveaway_id: int | None = None
     giveaway_chance_count: int | None = Field(None, ge=1)
+    reward_product_id: int | None = None
+    reward_message: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -166,6 +173,7 @@ def _to_item_schema(db: Session, pc: PromoCode) -> PromoCodeItemSchema:
     prod_name = None
     cat_name = None
     gw_name = None
+    rew_prod_name = None
     if pc.applicable_product_id:
         p = db.get(Product, pc.applicable_product_id)
         if p:
@@ -180,6 +188,11 @@ def _to_item_schema(db: Session, pc: PromoCode) -> PromoCodeItemSchema:
             gw_name = gw.name
     elif pc.reward_type == "GIVEAWAY_CHANCE":
         gw_name = "Global Giveaway Package"
+
+    if pc.reward_product_id:
+        rp = db.get(Product, pc.reward_product_id)
+        if rp:
+            rew_prod_name = rp.display_name
 
     return PromoCodeItemSchema(
         id=pc.id,
@@ -204,6 +217,9 @@ def _to_item_schema(db: Session, pc: PromoCode) -> PromoCodeItemSchema:
         giveaway_id=pc.giveaway_id,
         giveaway_name=gw_name,
         giveaway_chance_count=pc.giveaway_chance_count or 1,
+        reward_product_id=pc.reward_product_id,
+        reward_product_name=rew_prod_name,
+        reward_message=pc.reward_message,
         created_at=pc.created_at,
         updated_at=pc.updated_at,
     )
@@ -275,6 +291,8 @@ def create_promocode(
             applicable_category_id=body.applicable_category_id,
             giveaway_id=body.giveaway_id,
             giveaway_chance_count=body.giveaway_chance_count,
+            reward_product_id=body.reward_product_id,
+            reward_message=body.reward_message,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
@@ -292,6 +310,8 @@ def create_promocode(
             "value": str(pc.discount_value),
             "giveaway_id": pc.giveaway_id,
             "giveaway_chance_count": pc.giveaway_chance_count,
+            "reward_product_id": pc.reward_product_id,
+            "reward_message": pc.reward_message,
             "allow_below_cost": pc.allow_below_cost,
         },
         ip_address=_get_client_ip(request),
@@ -359,6 +379,10 @@ def update_promocode(
         updates["giveaway_id"] = body.giveaway_id
     if body.giveaway_chance_count is not None:
         updates["giveaway_chance_count"] = body.giveaway_chance_count
+    if body.reward_product_id is not None:
+        updates["reward_product_id"] = body.reward_product_id
+    if body.reward_message is not None:
+        updates["reward_message"] = body.reward_message
 
     try:
         updated_pc = promosvc.update_promocode(id, **updates)

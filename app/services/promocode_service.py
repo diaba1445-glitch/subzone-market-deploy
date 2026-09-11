@@ -72,10 +72,25 @@ class PromoCodeService:
         if not promocode.is_active:
             return False, "This promo code is currently disabled.", Decimal("0.00"), promocode
 
-        if getattr(promocode, "reward_type", "DISCOUNT") == "GIVEAWAY_CHANCE":
+        reward_type = getattr(promocode, "reward_type", "DISCOUNT")
+        if reward_type == "GIVEAWAY_CHANCE":
             return (
                 False,
                 f"Promo code {promocode.code} is a Giveaway ticket code! Redeem it directly via /redeem or in the Giveaways menu.",
+                Decimal("0.00"),
+                promocode,
+            )
+        elif reward_type == "PRODUCT":
+            return (
+                False,
+                f"Promo code {promocode.code} is a Free Product reward code! Redeem it directly via /redeem.",
+                Decimal("0.00"),
+                promocode,
+            )
+        elif reward_type == "MESSAGE":
+            return (
+                False,
+                f"Promo code {promocode.code} is a special reward code! Redeem it directly via /redeem.",
                 Decimal("0.00"),
                 promocode,
             )
@@ -320,14 +335,95 @@ class PromoCodeService:
             promocode.updated_at = now
             self.db.commit()
 
-            return True, f"🎉 Promo code {clean_code} redeemed successfully!\nYou received {reward_desc}.", {
+            return_msg = f"🎉 Promo code {clean_code} redeemed successfully!\nYou received {reward_desc}."
+            if promocode.reward_message:
+                return_msg += f"\n\n💬 Message: {promocode.reward_message}"
+
+            return True, return_msg, {
                 "reward_type": "GIVEAWAY_CHANCE",
                 "giveaway_id": promocode.giveaway_id,
                 "giveaway_name": gw_name,
                 "giveaway_chance_count": count,
+                "reward_message": promocode.reward_message,
             }
 
-        # 5. Handle Discount Promo Codes
+        # 5. Handle Free Product Reward
+        if reward_type == "PRODUCT":
+            if not promocode.reward_product_id:
+                return False, "This promo code is not configured with a valid reward product.", {}
+            product = self.db.get(Product, promocode.reward_product_id)
+            if product is None or not product.is_active or not product.availability:
+                return False, "The product reward for this promo code is currently unavailable.", {}
+
+            from .orders import OrderService
+            order_svc = OrderService(self.db, self.settings)
+            order = order_svc.create_promocode_reward_order(
+                promocode_id=promocode.id,
+                user_id=user_id,
+                product_id=product.id,
+            )
+
+            try:
+                from .fulfillment import FulfillmentService
+                fulfillment = FulfillmentService(self.db, settings=self.settings)
+                fulfillment.fulfill_order(order.id)
+            except Exception:
+                logger.warning("Immediate fulfillment attempt failed for promo order %s", order.internal_order_id, exc_info=True)
+
+            reward_desc = f"Free Product: {product.display_name}"
+            usage = PromoCodeUsage(
+                promocode_id=promocode.id,
+                user_id=user_id,
+                order_id=order.id,
+                discount_amount=Decimal("0.00"),
+                reward_details=reward_desc,
+                used_at=now,
+            )
+            self.db.add(usage)
+            promocode.used_count += 1
+            promocode.updated_at = now
+            self.db.commit()
+
+            return_msg = f"🎉 Promo code {clean_code} redeemed successfully!\nYou received {product.display_name}."
+            if promocode.reward_message:
+                return_msg += f"\n\n💬 Message: {promocode.reward_message}"
+
+            return True, return_msg, {
+                "reward_type": "PRODUCT",
+                "product_id": product.id,
+                "product_name": product.display_name,
+                "order_id": order.id,
+                "internal_order_id": order.internal_order_id,
+                "order_status": order.status,
+                "reward_message": promocode.reward_message,
+            }
+
+        # 6. Handle Custom Message Reward
+        if reward_type == "MESSAGE":
+            admin_msg = (promocode.reward_message or "").strip()
+            if not admin_msg:
+                return False, "No message configured for this promo code.", {}
+
+            reward_desc = "Custom Message Grant"
+            usage = PromoCodeUsage(
+                promocode_id=promocode.id,
+                user_id=user_id,
+                order_id=None,
+                discount_amount=Decimal("0.00"),
+                reward_details=reward_desc,
+                used_at=now,
+            )
+            self.db.add(usage)
+            promocode.used_count += 1
+            promocode.updated_at = now
+            self.db.commit()
+
+            return True, f"🎉 Promo code {clean_code} redeemed successfully!\n\n{admin_msg}", {
+                "reward_type": "MESSAGE",
+                "reward_message": admin_msg,
+            }
+
+        # 7. Handle Discount Promo Codes
         return (
             False,
             f"Promo code {clean_code} is an order discount code. Apply it in your shopping cart during checkout!",
@@ -373,6 +469,8 @@ class PromoCodeService:
         reward_type: str = "DISCOUNT",
         giveaway_id: int | None = None,
         giveaway_chance_count: int = 1,
+        reward_product_id: int | None = None,
+        reward_message: str | None = None,
         max_discount_amount: Decimal | None = None,
         min_order_amount: Decimal = Decimal("0.00"),
         max_uses: int | None = None,
@@ -394,8 +492,10 @@ class PromoCodeService:
             raise ValueError(f"Promo code '{clean_code}' already exists.")
 
         norm_reward = str(reward_type).strip().upper()
-        if norm_reward not in {"DISCOUNT", "GIVEAWAY_CHANCE"}:
-            raise ValueError("reward_type must be either 'DISCOUNT' or 'GIVEAWAY_CHANCE'.")
+        if norm_reward not in {"DISCOUNT", "GIVEAWAY_CHANCE", "PRODUCT", "MESSAGE"}:
+            raise ValueError("reward_type must be either 'DISCOUNT', 'GIVEAWAY_CHANCE', 'PRODUCT', or 'MESSAGE'.")
+
+        clean_message = reward_message.strip() if reward_message and reward_message.strip() else None
 
         if norm_reward == "GIVEAWAY_CHANCE":
             norm_type = "FIXED"
@@ -405,6 +505,26 @@ class PromoCodeService:
                 gw = self.db.get(Giveaway, giveaway_id)
                 if gw is None:
                     raise ValueError(f"Giveaway package #{giveaway_id} does not exist.")
+            reward_prod_id = None
+        elif norm_reward == "PRODUCT":
+            norm_type = "FIXED"
+            discount_val = Decimal("0.00")
+            giveaway_id = None
+            chance_count = 1
+            if reward_product_id is None:
+                raise ValueError("reward_product_id is required for product reward promo codes.")
+            prod = self.db.get(Product, reward_product_id)
+            if prod is None:
+                raise ValueError(f"Product #{reward_product_id} does not exist.")
+            reward_prod_id = reward_product_id
+        elif norm_reward == "MESSAGE":
+            norm_type = "FIXED"
+            discount_val = Decimal("0.00")
+            giveaway_id = None
+            chance_count = 1
+            reward_prod_id = None
+            if not clean_message:
+                raise ValueError("reward_message is required for message reward promo codes.")
         else:
             norm_type = discount_type.strip().upper()
             if norm_type in {"FIXED", "FIXED_AMOUNT"}:
@@ -420,6 +540,7 @@ class PromoCodeService:
             discount_val = discount_value
             giveaway_id = None
             chance_count = 1
+            reward_prod_id = None
 
         now = utc_now()
         promo = PromoCode(
@@ -428,6 +549,8 @@ class PromoCodeService:
             reward_type=norm_reward,
             giveaway_id=giveaway_id,
             giveaway_chance_count=chance_count,
+            reward_product_id=reward_prod_id,
+            reward_message=clean_message,
             discount_type=norm_type,
             discount_value=discount_val,
             max_discount_amount=max_discount_amount,
@@ -465,14 +588,23 @@ class PromoCodeService:
 
         if "reward_type" in kwargs and kwargs["reward_type"] is not None:
             norm_reward = str(kwargs["reward_type"]).strip().upper()
-            if norm_reward not in {"DISCOUNT", "GIVEAWAY_CHANCE"}:
-                raise ValueError("reward_type must be either 'DISCOUNT' or 'GIVEAWAY_CHANCE'.")
+            if norm_reward not in {"DISCOUNT", "GIVEAWAY_CHANCE", "PRODUCT", "MESSAGE"}:
+                raise ValueError("reward_type must be either 'DISCOUNT', 'GIVEAWAY_CHANCE', 'PRODUCT', or 'MESSAGE'.")
             kwargs["reward_type"] = norm_reward
 
         if "giveaway_id" in kwargs and kwargs["giveaway_id"] is not None:
             gw = self.db.get(Giveaway, kwargs["giveaway_id"])
             if gw is None:
                 raise ValueError(f"Giveaway package #{kwargs['giveaway_id']} does not exist.")
+
+        if "reward_product_id" in kwargs and kwargs["reward_product_id"] is not None:
+            prod = self.db.get(Product, kwargs["reward_product_id"])
+            if prod is None:
+                raise ValueError(f"Product #{kwargs['reward_product_id']} does not exist.")
+
+        if "reward_message" in kwargs and kwargs["reward_message"] is not None:
+            clean_msg = kwargs["reward_message"].strip()
+            kwargs["reward_message"] = clean_msg if clean_msg else None
 
         if "discount_type" in kwargs and kwargs["discount_type"] is not None:
             norm_type = str(kwargs["discount_type"]).strip().upper()
@@ -487,6 +619,8 @@ class PromoCodeService:
             "reward_type",
             "giveaway_id",
             "giveaway_chance_count",
+            "reward_product_id",
+            "reward_message",
             "discount_type",
             "discount_value",
             "max_discount_amount",

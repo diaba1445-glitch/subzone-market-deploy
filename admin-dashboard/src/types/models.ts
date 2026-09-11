@@ -568,7 +568,7 @@ export interface AdminPromoCodeItem {
   id: number;
   code: string;
   description: string | null;
-  reward_type?: "DISCOUNT" | "GIVEAWAY_CHANCE";
+  reward_type?: "DISCOUNT" | "GIVEAWAY_CHANCE" | "PRODUCT" | "MESSAGE";
   discount_type: "PERCENTAGE" | "FIXED";
   discount_value: number;
   max_discount_amount: number | null;
@@ -587,6 +587,9 @@ export interface AdminPromoCodeItem {
   giveaway_id?: number | null;
   giveaway_name?: string | null;
   giveaway_chance_count?: number;
+  reward_product_id?: number | null;
+  reward_product_name?: string | null;
+  reward_message?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -630,7 +633,7 @@ export interface PromoCodeUsageResponse {
 export interface PromoCodeCreateRequest {
   code: string;
   description?: string | null;
-  reward_type?: "DISCOUNT" | "GIVEAWAY_CHANCE";
+  reward_type?: "DISCOUNT" | "GIVEAWAY_CHANCE" | "PRODUCT" | "MESSAGE";
   discount_type?: "PERCENTAGE" | "FIXED";
   discount_value?: number;
   max_discount_amount?: number | null;
@@ -645,11 +648,13 @@ export interface PromoCodeCreateRequest {
   applicable_category_id?: number | null;
   giveaway_id?: number | null;
   giveaway_chance_count?: number;
+  reward_product_id?: number | null;
+  reward_message?: string | null;
 }
 
 export interface PromoCodeUpdateRequest {
   description?: string | null;
-  reward_type?: "DISCOUNT" | "GIVEAWAY_CHANCE";
+  reward_type?: "DISCOUNT" | "GIVEAWAY_CHANCE" | "PRODUCT" | "MESSAGE";
   discount_type?: "PERCENTAGE" | "FIXED";
   discount_value?: number;
   max_discount_amount?: number | null;
@@ -664,4 +669,6 @@ export interface PromoCodeUpdateRequest {
   applicable_category_id?: number | null;
   giveaway_id?: number | null;
   giveaway_chance_count?: number;
+  reward_product_id?: number | null;
+  reward_message?: string | null;
 }

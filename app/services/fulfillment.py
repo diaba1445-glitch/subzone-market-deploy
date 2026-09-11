@@ -104,7 +104,7 @@ class FulfillmentService:
     ) -> None:
         self.db = db
         self.supplier = supplier      # None = self-resolving via ProviderRegistry
-        self.settings = settings
+        self.settings = settings or Settings()
         self.notifications = notifications
 
     @classmethod
@@ -248,7 +248,7 @@ class FulfillmentService:
 
             current_cost = money(order.product.supplier_cost * order.quantity)
             current_profit = calculate_profit(order.customer_amount, current_cost, order.payment_fee, order.risk_reserve)
-            is_giveaway = (order.payment is not None and order.payment.wallet_method == "giveaway")
+            is_giveaway = (order.payment is not None and order.payment.wallet_method in ("giveaway", "referral", "promocode"))
             if not is_giveaway and current_profit < money(self.settings.min_profit):
                 if order.status != OrderStatus.FULFILLMENT_REVIEW.value:
                     self._transition(order, OrderStatus.FULFILLMENT_REVIEW, "margin-protection", "FULFILLMENT_REVIEW")

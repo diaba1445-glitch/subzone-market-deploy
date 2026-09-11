@@ -2532,7 +2532,7 @@ class TelegramBot:
         text = (
             "🎟 <b>Redeem Promo Code</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "Please send your promo code below to claim your free giveaway tickets:\n\n"
+            "Please send your promo code below to claim your reward (giveaway tickets, free products, or special gifts):\n\n"
             "<i>Or send /cancel to return to Giveaways.</i>"
         )
         buttons = [[('◀️ Back to Giveaways', 'giveaways')]]
@@ -2562,24 +2562,62 @@ class TelegramBot:
         ok, msg, details = promosvc.redeem_promo_code(code, db_user.id)
 
         if ok:
-            gw_id = details.get("giveaway_id")
-            gw_name = details.get("giveaway_name") or "Global Giveaway Package"
-            chances = details.get("giveaway_chance_count", 1)
-            gw_name_safe = html.escape(gw_name)
-            ticket_word = "Ticket" if chances == 1 else "Tickets"
-            text = (
-                "🎉 <b>Promo Code Redeemed!</b>\n"
-                "━━━━━━━━━━━━━━━━━━━━\n\n"
-                f"🎟 <b>Reward:</b> {chances} Free Giveaway {ticket_word}\n"
-                f"🎁 <b>Campaign:</b> {gw_name_safe}\n\n"
-                "Your free chance is now available to use immediately without waiting for cooldown!"
-            )
-            buttons: list[list[Any]] = []
-            if gw_id:
-                buttons.append([(f"🎁 Play {gw_name_safe}", f"giveaway:{gw_id}")])
-            buttons.append([('🎁 All Giveaways', 'giveaways')])
-            buttons.append([('🛍️ Store', 'store')])
-            self.client.send_message(chat_id, text, keyboard(buttons))
+            rew_type = details.get("reward_type")
+            rew_msg = details.get("reward_message")
+            rew_msg_block = ""
+            if rew_msg:
+                rew_msg_block = f"\n\n💬 <b>Message:</b>\n{html.escape(rew_msg)}"
+
+            if rew_type == "PRODUCT":
+                prod_name = html.escape(details.get("product_name") or "Product")
+                order_internal_id = html.escape(details.get("internal_order_id") or "")
+                text = (
+                    "🎉 <b>Promo Code Redeemed!</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n\n"
+                    f"📦 <b>Reward:</b> Free Product — <b>{prod_name}</b>\n"
+                    f"🧾 <b>Order ID:</b> <code>{order_internal_id}</code>\n"
+                    "📊 <b>Status:</b> Order confirmed & queued for automated fulfillment!"
+                    f"{rew_msg_block}\n\n"
+                    "<i>You can track your order delivery anytime in /orders!</i>"
+                )
+                buttons: list[list[Any]] = [
+                    [('📦 View My Orders', 'orders')],
+                    [('🛍️ Store', 'store')],
+                ]
+                self.client.send_message(chat_id, text, keyboard(buttons))
+            elif rew_type == "MESSAGE":
+                text = (
+                    "🎉 <b>Promo Code Redeemed!</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n\n"
+                    f"✉️ <b>Special Message:</b>\n\n"
+                    f"{html.escape(rew_msg or '')}"
+                )
+                buttons = [
+                    [('🛍️ Store', 'store')],
+                    [('🎁 Giveaways', 'giveaways')],
+                ]
+                self.client.send_message(chat_id, text, keyboard(buttons))
+            else:
+                # Default / GIVEAWAY_CHANCE
+                gw_id = details.get("giveaway_id")
+                gw_name = details.get("giveaway_name") or "Global Giveaway Package"
+                chances = details.get("giveaway_chance_count", 1)
+                gw_name_safe = html.escape(gw_name)
+                ticket_word = "Ticket" if chances == 1 else "Tickets"
+                text = (
+                    "🎉 <b>Promo Code Redeemed!</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n\n"
+                    f"🎟 <b>Reward:</b> {chances} Free Giveaway {ticket_word}\n"
+                    f"🎁 <b>Campaign:</b> {gw_name_safe}"
+                    f"{rew_msg_block}\n\n"
+                    "Your free chance is now available to use immediately without waiting for cooldown!"
+                )
+                buttons = []
+                if gw_id:
+                    buttons.append([(f"🎁 Play {gw_name_safe}", f"giveaway:{gw_id}")])
+                buttons.append([('🎁 All Giveaways', 'giveaways')])
+                buttons.append([('🛍️ Store', 'store')])
+                self.client.send_message(chat_id, text, keyboard(buttons))
         else:
             if details.get("is_discount_code"):
                 text = (
