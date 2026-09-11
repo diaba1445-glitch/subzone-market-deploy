@@ -2589,7 +2589,6 @@ class TelegramBot:
                 text = (
                     "🎉 <b>Promo Code Redeemed!</b>\n"
                     "━━━━━━━━━━━━━━━━━━━━\n\n"
-                    f"✉️ <b>Special Message:</b>\n\n"
                     f"{html.escape(rew_msg or '')}"
                 )
                 buttons = [
