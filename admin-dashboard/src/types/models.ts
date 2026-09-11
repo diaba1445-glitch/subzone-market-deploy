@@ -590,6 +590,7 @@ export interface AdminPromoCodeItem {
   reward_product_id?: number | null;
   reward_product_name?: string | null;
   reward_message?: string | null;
+  exhausted_message?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -650,6 +651,7 @@ export interface PromoCodeCreateRequest {
   giveaway_chance_count?: number;
   reward_product_id?: number | null;
   reward_message?: string | null;
+  exhausted_message?: string | null;
 }
 
 export interface PromoCodeUpdateRequest {
@@ -671,4 +673,6 @@ export interface PromoCodeUpdateRequest {
   giveaway_chance_count?: number;
   reward_product_id?: number | null;
   reward_message?: string | null;
+  exhausted_message?: string | null;
 }
+

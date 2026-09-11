@@ -117,7 +117,8 @@ class PromoCodeService:
 
         # 3. Global usage cap check
         if promocode.max_uses is not None and promocode.used_count >= promocode.max_uses:
-            return False, "This promo code has reached its maximum global usage limit.", Decimal("0.00"), promocode
+            msg = (promocode.exhausted_message or "").strip() or "This promo code has reached its maximum global usage limit."
+            return False, msg, Decimal("0.00"), promocode
 
         # 4. Per-user usage limit check
         user_uses = (
@@ -263,7 +264,11 @@ class PromoCodeService:
             select(PromoCode).where(PromoCode.code == clean_code).with_for_update()
         )
         if promocode is None:
-            return False, "Invalid promo code.", {}
+            return (
+                False,
+                f"The promo code '{clean_code}' is wrong or does not exist.",
+                {"error_type": "NOT_FOUND", "is_not_found": True},
+            )
 
         if not promocode.is_active:
             return False, "This promo code is currently inactive.", {}
@@ -281,7 +286,17 @@ class PromoCodeService:
 
         # 2. Global usage limit
         if promocode.max_uses is not None and promocode.used_count >= promocode.max_uses:
-            return False, "This promo code has reached its maximum global usage limit.", {}
+            custom_exhausted = (promocode.exhausted_message or "").strip()
+            exhausted_msg = custom_exhausted or "This promo code has reached its maximum global usage limit and is completely used."
+            return (
+                False,
+                exhausted_msg,
+                {
+                    "error_type": "EXHAUSTED",
+                    "is_exhausted": True,
+                    "exhausted_message": custom_exhausted if custom_exhausted else None,
+                },
+            )
 
         # 3. Per-user usage limit
         user_uses = (
@@ -471,6 +486,7 @@ class PromoCodeService:
         giveaway_chance_count: int = 1,
         reward_product_id: int | None = None,
         reward_message: str | None = None,
+        exhausted_message: str | None = None,
         max_discount_amount: Decimal | None = None,
         min_order_amount: Decimal = Decimal("0.00"),
         max_uses: int | None = None,
@@ -496,6 +512,7 @@ class PromoCodeService:
             raise ValueError("reward_type must be either 'DISCOUNT', 'GIVEAWAY_CHANCE', 'PRODUCT', or 'MESSAGE'.")
 
         clean_message = reward_message.strip() if reward_message and reward_message.strip() else None
+        clean_exhausted_message = exhausted_message.strip() if exhausted_message and exhausted_message.strip() else None
 
         if norm_reward == "GIVEAWAY_CHANCE":
             norm_type = "FIXED"
@@ -551,6 +568,7 @@ class PromoCodeService:
             giveaway_chance_count=chance_count,
             reward_product_id=reward_prod_id,
             reward_message=clean_message,
+            exhausted_message=clean_exhausted_message,
             discount_type=norm_type,
             discount_value=discount_val,
             max_discount_amount=max_discount_amount,
@@ -606,6 +624,10 @@ class PromoCodeService:
             clean_msg = kwargs["reward_message"].strip()
             kwargs["reward_message"] = clean_msg if clean_msg else None
 
+        if "exhausted_message" in kwargs and kwargs["exhausted_message"] is not None:
+            clean_ex = kwargs["exhausted_message"].strip()
+            kwargs["exhausted_message"] = clean_ex if clean_ex else None
+
         if "discount_type" in kwargs and kwargs["discount_type"] is not None:
             norm_type = str(kwargs["discount_type"]).strip().upper()
             if norm_type in {"FIXED", "FIXED_AMOUNT"}:
@@ -621,6 +643,7 @@ class PromoCodeService:
             "giveaway_chance_count",
             "reward_product_id",
             "reward_message",
+            "exhausted_message",
             "discount_type",
             "discount_value",
             "max_discount_amount",

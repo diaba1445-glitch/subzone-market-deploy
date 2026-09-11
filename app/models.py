@@ -964,6 +964,7 @@ class PromoCode(Base):
     giveaway_chance_count: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
     reward_product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"), nullable=True)
     reward_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    exhausted_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     discount_type: Mapped[str] = mapped_column(String(20), default="FIXED_AMOUNT", nullable=False)  # PERCENTAGE, FIXED_AMOUNT
     discount_value: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("0.00"), nullable=False)
     max_discount_amount: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)

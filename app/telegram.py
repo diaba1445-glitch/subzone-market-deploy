@@ -2629,6 +2629,29 @@ class TelegramBot:
                     [('🛍️ Browse Store', 'store')],
                     [('🎁 Back to Giveaways', 'giveaways')]
                 ]
+            elif details.get("is_not_found"):
+                text = (
+                    "❌ <b>Promo Code Not Found</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n\n"
+                    f"The promo code <b>{html.escape(code)}</b> is wrong or does not exist.\n\n"
+                    "Please check the spelling and try again with a valid promo code:"
+                )
+                self._user_states[uid] = {"action": "awaiting_promo_redeem", "created_at": time.time()}
+                buttons = [
+                    [('🎟️ Try Another Code', 'promo_redeem_prompt')],
+                    [('◀️ Back to Giveaways', 'giveaways')]
+                ]
+            elif details.get("is_exhausted"):
+                text = (
+                    "⚠️ <b>Promo Code Completely Used</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n\n"
+                    f"{html.escape(msg)}"
+                )
+                buttons = [
+                    [('🎟️ Try Another Code', 'promo_redeem_prompt')],
+                    [('🎁 Back to Giveaways', 'giveaways')],
+                    [('🛍️ Store', 'store')]
+                ]
             else:
                 text = (
                     "⚠️ <b>Promo Code Error</b>\n"

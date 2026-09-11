@@ -451,15 +451,77 @@ def test_admin_api_product_and_message_promocodes(auth_client: TestClient, sampl
     # 4. Update Promo Code via Admin API
     update_payload = {
         "reward_message": "Updated congratulatory message!",
+        "exhausted_message": "Custom exhausted note: All gone!",
         "max_uses": 75,
     }
     r_upd = auth_client.put(f"/api/v1/admin/promocodes/{code_id}", json=update_payload)
     assert r_upd.status_code == 200
     data_upd = r_upd.json()
     assert data_upd["reward_message"] == "Updated congratulatory message!"
+    assert data_upd["exhausted_message"] == "Custom exhausted note: All gone!"
     assert data_upd["max_uses"] == 75
 
     # 5. Check Usages Endpoint
     r_usages = auth_client.get(f"/api/v1/admin/promocodes/{code_id}/usages")
     assert r_usages.status_code == 200
     assert "items" in r_usages.json()
+
+
+# ==============================================================================
+# 8. Exhausted & Not Found Promocode Error Handling Tests
+# ==============================================================================
+
+def test_exhausted_promocode_custom_and_default_messages(db, sample_user):
+    svc = PromoCodeService(db)
+
+    # 1. Code with custom exhausted_message
+    custom_exhausted = "⚠️ Sorry! All 1 redemptions for this drop have been claimed. Follow @subzone for next round!"
+    promo_custom = svc.create_promocode(
+        code="EXHAUST1",
+        reward_type="MESSAGE",
+        reward_message="First customer secret!",
+        exhausted_message=custom_exhausted,
+        max_uses=1,
+    )
+    assert promo_custom.exhausted_message == custom_exhausted
+
+    # User 1 claims successfully
+    ok1, msg1, _ = svc.redeem_promo_code("EXHAUST1", sample_user.id)
+    assert ok1 is True
+
+    # User 2 claims -> fails with exact custom exhausted message
+    user2 = User(telegram_user_id=8880003, username="user_two")
+    db.add(user2)
+    db.commit()
+
+    ok2, msg2, details2 = svc.redeem_promo_code("EXHAUST1", user2.id)
+    assert ok2 is False
+    assert details2.get("is_exhausted") is True
+    assert details2.get("exhausted_message") == custom_exhausted
+    assert msg2 == custom_exhausted
+
+    # 2. Code without custom exhausted_message -> default informative message
+    svc.create_promocode(
+        code="EXHAUST2",
+        reward_type="MESSAGE",
+        reward_message="Another secret!",
+        max_uses=1,
+    )
+    ok3, _, _ = svc.redeem_promo_code("EXHAUST2", sample_user.id)
+    assert ok3 is True
+
+    ok4, msg4, details4 = svc.redeem_promo_code("EXHAUST2", user2.id)
+    assert ok4 is False
+    assert details4.get("is_exhausted") is True
+    assert "maximum" in msg4.lower() or "limit" in msg4.lower()
+
+
+def test_invalid_or_non_existent_promocode(db, sample_user):
+    svc = PromoCodeService(db)
+
+    ok, msg, details = svc.redeem_promo_code("NONEXISTENT_CODE_123", sample_user.id)
+    assert ok is False
+    assert details.get("is_not_found") is True
+    assert details.get("error_type") == "NOT_FOUND"
+    assert "wrong or does not exist" in msg.lower() or "not exist" in msg.lower()
+

@@ -64,6 +64,7 @@ class PromoCodeItemSchema(BaseModel):
     reward_product_id: int | None = None
     reward_product_name: str | None = None
     reward_message: str | None = None
+    exhausted_message: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -126,6 +127,7 @@ class PromoCodeCreateRequest(BaseModel):
     giveaway_chance_count: int = Field(default=1, ge=1)
     reward_product_id: int | None = None
     reward_message: str | None = None
+    exhausted_message: str | None = None
 
     @field_validator("code")
     @classmethod
@@ -162,6 +164,7 @@ class PromoCodeUpdateRequest(BaseModel):
     giveaway_chance_count: int | None = Field(None, ge=1)
     reward_product_id: int | None = None
     reward_message: str | None = None
+    exhausted_message: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -220,6 +223,7 @@ def _to_item_schema(db: Session, pc: PromoCode) -> PromoCodeItemSchema:
         reward_product_id=pc.reward_product_id,
         reward_product_name=rew_prod_name,
         reward_message=pc.reward_message,
+        exhausted_message=pc.exhausted_message,
         created_at=pc.created_at,
         updated_at=pc.updated_at,
     )
@@ -293,6 +297,7 @@ def create_promocode(
             giveaway_chance_count=body.giveaway_chance_count,
             reward_product_id=body.reward_product_id,
             reward_message=body.reward_message,
+            exhausted_message=body.exhausted_message,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
@@ -383,6 +388,8 @@ def update_promocode(
         updates["reward_product_id"] = body.reward_product_id
     if body.reward_message is not None:
         updates["reward_message"] = body.reward_message
+    if body.exhausted_message is not None:
+        updates["exhausted_message"] = body.exhausted_message
 
     try:
         updated_pc = promosvc.update_promocode(id, **updates)

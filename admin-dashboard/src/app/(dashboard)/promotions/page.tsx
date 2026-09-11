@@ -114,6 +114,7 @@ export default function PromotionsPage() {
     giveaway_chance_count: 1,
     reward_product_id: "" as string | number,
     reward_message: "",
+    exhausted_message: "",
   });
 
   // Query Active Giveaways for Target Selector
@@ -234,6 +235,7 @@ export default function PromotionsPage() {
       giveaway_chance_count: 1,
       reward_product_id: "",
       reward_message: "",
+      exhausted_message: "",
     });
     setFormError(null);
     setIsCreateOpen(true);
@@ -261,6 +263,7 @@ export default function PromotionsPage() {
       giveaway_chance_count: item.giveaway_chance_count || 1,
       reward_product_id: item.reward_product_id !== null && item.reward_product_id !== undefined ? item.reward_product_id : "",
       reward_message: item.reward_message || "",
+      exhausted_message: item.exhausted_message || "",
     });
     setFormError(null);
     setIsEditCodeOpen(true);
@@ -317,6 +320,8 @@ export default function PromotionsPage() {
         isProduct && formData.reward_product_id !== "" ? Number(formData.reward_product_id) : null,
       reward_message:
         formData.reward_message.trim() || null,
+      exhausted_message:
+        formData.exhausted_message.trim() || null,
     };
 
     createCodeMutation.mutate(payload);
@@ -369,6 +374,8 @@ export default function PromotionsPage() {
         isProduct && formData.reward_product_id !== "" ? Number(formData.reward_product_id) : null,
       reward_message:
         formData.reward_message.trim() || null,
+      exhausted_message:
+        formData.exhausted_message.trim() || null,
     };
 
     updateCodeMutation.mutate({ id: editingCode.id, data: payload });
@@ -1402,6 +1409,23 @@ export default function PromotionsPage() {
             />
           </div>
 
+          {/* Custom Depleted Message */}
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-slate-300">
+              Completely Used Message <span className="text-slate-500">(Optional)</span>
+            </label>
+            <textarea
+              rows={2}
+              placeholder="Custom message shown to customers if this code has reached its maximum global redemptions cap..."
+              value={formData.exhausted_message}
+              onChange={(e) => setFormData({ ...formData, exhausted_message: e.target.value })}
+              className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-amber-500 resize-y"
+            />
+            <p className="text-[11px] text-slate-500">
+              Informs customers when this promo code's global limit is exhausted.
+            </p>
+          </div>
+
           {/* Profit Margin Guard Checkbox (Order Discount only) */}
           {formData.reward_type === "DISCOUNT" && (
             <div className="p-3 bg-slate-950/80 rounded-xl border border-slate-800 space-y-2">
@@ -1782,6 +1806,23 @@ export default function PromotionsPage() {
               onChange={(e) => setFormData({ ...formData, description: e.target.value })}
               className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
             />
+          </div>
+
+          {/* Custom Depleted Message */}
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-slate-300">
+              Completely Used Message <span className="text-slate-500">(Optional)</span>
+            </label>
+            <textarea
+              rows={2}
+              placeholder="Custom message shown to customers if this code has reached its maximum global redemptions cap..."
+              value={formData.exhausted_message}
+              onChange={(e) => setFormData({ ...formData, exhausted_message: e.target.value })}
+              className="w-full px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-amber-500 resize-y"
+            />
+            <p className="text-[11px] text-slate-500">
+              Informs customers when this promo code's global limit is exhausted.
+            </p>
           </div>
 
           {/* Profit Margin Guard Checkbox (Order Discount only) */}
