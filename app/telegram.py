@@ -68,6 +68,7 @@ def validate_admin_price_input(raw_text: str) -> Decimal:
 
 PUBLIC_BOT_COMMANDS: list[dict[str, str]] = [
     {"command": "start", "description": "Open SubZone Store"},
+    {"command": "market", "description": "Open SubZone Market (Mini App)"},
     {"command": "store", "description": "Browse products"},
     {"command": "orders", "description": "My orders"},
     {"command": "payments", "description": "Payment methods"},
@@ -345,9 +346,19 @@ def configure_bot_commands(settings: Settings, client: TelegramClient | None = N
     report["admin_commands_registered"] = (admin_success == len(admin_ids)) if admin_ids else False
     report["admin_scopes_count"] = admin_success
 
-    # 3. Configure Chat Menu Button (Default: opens commands menu)
+    # 3. Configure Chat Menu Button (Default: Mini App if configured, else commands menu)
+    miniapp_url = settings.get_effective_miniapp_url()
     try:
-        tg_client.set_chat_menu_button(menu_button={"type": "commands"})
+        if miniapp_url:
+            tg_client.set_chat_menu_button(
+                menu_button={
+                    "type": "web_app",
+                    "text": "🛍️ المتجر",
+                    "web_app": {"url": miniapp_url},
+                }
+            )
+        else:
+            tg_client.set_chat_menu_button(menu_button={"type": "commands"})
         report["menu_button_configured"] = True
     except Exception as exc:
         logger.warning("telegram_menu_button_configuration_failed: %s", exc)
@@ -460,7 +471,9 @@ class TelegramBot:
         self._abandon_active_checkout_session(db, uid)
 
         # --- Customer navigation commands ---
-        if cmd in {"/start", "/store", "/menu", "/home", "/cancel"}:
+        if cmd in {"/market", "/app"}:
+            self._show_market_miniapp(chat_id, db)
+        elif cmd in {"/start", "/store", "/menu", "/home", "/cancel"}:
             if cmd == "/start" and len(parts) > 1 and parts[1].startswith("ref_"):
                 self._handle_referral_start(db, chat_id, user, parts[1])
             else:
@@ -3975,12 +3988,32 @@ class TelegramBot:
     # End Phase 5C
     # ===========================================================================
 
+    def _show_market_miniapp(self, chat_id: int, db, message_id: int | None = None) -> None:
+        miniapp_url = self.settings.get_effective_miniapp_url()
+        if miniapp_url:
+            text = (
+                "🛍️ <b>متجر ساب زون الرقمي | SubZone Market</b>\n\n"
+                "تصفح جميع الاشتراكات والخدمات الرقمية، واستفد من العروض الحصرية والدفع الفوري عبر المحافظ الإلكترونية:\n\n"
+                "👇 اضغط على الزر أدناه لفتح المتجر مباشرة داخل تليجرام:"
+            )
+            buttons = [
+                [{"text": "🚀 فتح المتجر | Open Market", "web_app": {"url": miniapp_url}}],
+                [("📋 تصفح القوائم", "store"), ("📦 طلباتي", "orders")],
+            ]
+            self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+        else:
+            self._show_store(chat_id, db, message_id)
+
     def _show_store(self, chat_id: int, db, message_id: int | None = None) -> None:
         settings = self.settings
         catalog = CatalogService(db, settings=settings)
         categories = catalog.list_categories()
 
         rows = []
+        miniapp_url = settings.get_effective_miniapp_url()
+        if miniapp_url:
+            rows.append([{"text": "🛍️ فتح المتجر | Open Market 🚀", "web_app": {"url": miniapp_url}}])
+
         if len(categories) == 1:
             cat = categories[0]
             products = catalog.list_products(cat.id)

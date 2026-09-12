@@ -22,6 +22,7 @@ from .admin.providers import router as admin_providers_router
 from .admin.referrals import router as admin_referrals_router
 from .admin.broadcast import router as admin_broadcast_router
 from .admin_auth_api import admin_v1_router
+from .customer_api import router as customer_market_router
 from .api import router
 from .config import get_settings
 from .db import SessionLocal, create_all_tables
@@ -106,6 +107,7 @@ app.include_router(admin_catalog_approvals_router)
 app.include_router(admin_providers_router)
 app.include_router(admin_referrals_router)
 app.include_router(admin_broadcast_router)
+app.include_router(customer_market_router)
 
 # Tiered rate limiters: login brute-force, admin API, public
 public_rate_limiter = RateLimiter(settings.rate_limit_requests, settings.rate_limit_window_seconds)
@@ -129,8 +131,8 @@ async def request_rate_limit(request: Request, call_next):
 
     path = request.url.path
 
-    # Strict brute-force protection for login and Telegram ticket exchange
-    if path in {"/api/v1/admin/auth/login", "/api/v1/admin/auth/telegram/exchange"}:
+    # Strict brute-force protection for login and Telegram ticket/auth exchange
+    if path in {"/api/v1/admin/auth/login", "/api/v1/admin/auth/telegram/exchange", "/api/v1/market/auth/telegram"}:
         if not login_rate_limiter.allow(f"login:{client_host}"):
             return JSONResponse(status_code=429, content={"detail": "Too many login attempts. Please wait."})
     # Generous quota for authenticated Admin API operations

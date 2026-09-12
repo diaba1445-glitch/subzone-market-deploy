@@ -1,0 +1,349 @@
+"use client";
+
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from "react";
+import { authenticateTelegramCustomer, setCustomerAuth } from "@/lib/api/market";
+import { MarketCustomerProfile } from "@/types/market";
+
+export type Language = "ar" | "en";
+
+interface TelegramUser {
+  id: number;
+  first_name?: string;
+  last_name?: string;
+  username?: string;
+  language_code?: string;
+  is_premium?: boolean;
+}
+
+interface TelegramContextValue {
+  isReady: boolean;
+  isInTelegram: boolean;
+  user: TelegramUser | null;
+  profile: MarketCustomerProfile | null;
+  lang: Language;
+  setLang: (lang: Language) => void;
+  isRTL: boolean;
+  t: (key: string, defaultText?: string) => string;
+  haptic: {
+    impact: (style?: "light" | "medium" | "heavy" | "rigid" | "soft") => void;
+    notification: (type: "error" | "success" | "warning") => void;
+    selection: () => void;
+  };
+  openTelegramLink: (url: string) => void;
+  closeMiniApp: () => void;
+}
+
+const TelegramContext = createContext<TelegramContextValue | undefined>(undefined);
+
+// Comprehensive dictionary for bilingual Arabic/English experience
+const translations: Record<Language, Record<string, string>> = {
+  ar: {
+    // Nav
+    nav_market: "المتجر",
+    nav_orders: "طلباتي",
+    nav_rewards: "المكافآت",
+    nav_profile: "حسابي",
+
+    // Market Header
+    market_title: "ساب زون ماركت",
+    market_subtitle: "اشتراكات رقمية أصلية وتفعيل فوري",
+    search_placeholder: "ابحث عن اشتراك (ChatGPT, CapCut, Gemini...)",
+    all_categories: "الكل",
+
+    // Product Card
+    buy_now: "طلب الآن",
+    instant_delivery: "تسليم فوري",
+    team_invite: "دعوة فريق",
+    in_stock: "متوفر فوراً",
+    out_of_stock: "نفد مؤقتاً",
+    currency_egp: "ج.م",
+    duration_label: "المدة",
+
+    // Drawer / Checkout
+    product_details: "تفاصيل الاشتراك",
+    delivery_type_label: "طريقة التسليم",
+    quantity_label: "الكمية",
+    buyer_email_label: "بريد الحساب لتلقي الدعوة",
+    buyer_email_desc: "يرجى كتابة البريد الإلكتروني الذي تريد تفعيل الاشتراك عليه.",
+    promocode_label: "كود الخصم (اختياري)",
+    promocode_placeholder: "أدخل الكود هنا",
+    apply_code: "تطبيق",
+    subtotal: "المجموع الفرعي",
+    discount: "الخصم",
+    total_amount: "الإجمالي للدفع",
+    proceed_to_payment: "المتابعة للدفع",
+    choose_wallet: "اختر المحفظة الإلكترونية",
+    wallet_phone_label: "رقم المحفظة (11 رقم)",
+    wallet_phone_placeholder: "010XXXXXXXX",
+    confirm_payment_btn: "تأكيد وإنشاء طلب الدفع",
+    paying_securely: "جاري إنشاء المعاملة الآمنة...",
+
+    // Order Status Tracker
+    order_tracker: "متابعة الطلب",
+    order_id: "رقم الطلب",
+    order_date: "تاريخ الطلب",
+    order_status: "حالة الطلب",
+    status_pending: "بانتظار الدفع",
+    status_paid: "تم تأكيد الدفع",
+    status_processing: "جاري التجهيز",
+    status_fulfilled: "تم التسليم بنجاح",
+    status_cancelled: "ملغي",
+    status_failed: "فشل",
+    payment_instruction_title: "تعليمات الدفع",
+    copy_amount: "نسخ المبلغ",
+    copy_number: "نسخ الرقم",
+    cancel_order: "إلغاء الطلب",
+    activation_codes: "بيانات التفعيل / الحساب",
+    delivery_instructions: "تعليمات الاستخدام",
+    copy_code: "نسخ الكود",
+    need_help: "تواصل مع الدعم الفني",
+
+    // Orders List
+    orders_title: "طلباتي السابقة",
+    no_orders: "لا توجد طلبات حتى الآن",
+    start_shopping: "تصفح المنتجات الآن",
+    filter_all: "الكل",
+    filter_pending: "قيد الانتظار",
+    filter_completed: "المكتملة",
+
+    // Profile & Rewards
+    profile_title: "الملف الشخصي",
+    referral_title: "برنامج مكافآت الأصدقاء",
+    referral_desc: "شارك رابطك الشخصي مع أصدقائك واحصل على صناديق حظ وجوائز واشتراكات مجانية!",
+    your_link: "رابط الدعوة الخاص بك",
+    copy_link: "نسخ الرابط",
+    share_telegram: "مشاركة عبر تليجرام",
+    friends_joined: "أصدقاء انضموا",
+    friends_purchased: "أصدقاء اشتروا",
+    total_orders: "إجمالي الطلبات",
+    support_btn: "الدعم والمساعدة",
+    copied: "تم النسخ!",
+  },
+  en: {
+    // Nav
+    nav_market: "Market",
+    nav_orders: "Orders",
+    nav_rewards: "Rewards",
+    nav_profile: "Account",
+
+    // Market Header
+    market_title: "SubZone Market",
+    market_subtitle: "Premium digital subscriptions & instant delivery",
+    search_placeholder: "Search subscriptions (ChatGPT, CapCut, Gemini...)",
+    all_categories: "All",
+
+    // Product Card
+    buy_now: "Order Now",
+    instant_delivery: "Instant Delivery",
+    team_invite: "Team Invite",
+    in_stock: "In Stock",
+    out_of_stock: "Out of Stock",
+    currency_egp: "EGP",
+    duration_label: "Duration",
+
+    // Drawer / Checkout
+    product_details: "Product Details",
+    delivery_type_label: "Delivery Method",
+    quantity_label: "Quantity",
+    buyer_email_label: "Account Email (for team invite)",
+    buyer_email_desc: "Enter the email associated with your account to receive the invitation link.",
+    promocode_label: "Promo Code (Optional)",
+    promocode_placeholder: "Enter promo code",
+    apply_code: "Apply",
+    subtotal: "Subtotal",
+    discount: "Discount",
+    total_amount: "Total to Pay",
+    proceed_to_payment: "Proceed to Payment",
+    choose_wallet: "Select Mobile Wallet",
+    wallet_phone_label: "Wallet Phone Number (11 digits)",
+    wallet_phone_placeholder: "010XXXXXXXX",
+    confirm_payment_btn: "Confirm & Request Payment",
+    paying_securely: "Securing transaction...",
+
+    // Order Status Tracker
+    order_tracker: "Order Tracker",
+    order_id: "Order ID",
+    order_date: "Order Date",
+    order_status: "Status",
+    status_pending: "Awaiting Payment",
+    status_paid: "Payment Confirmed",
+    status_processing: "Preparing Delivery",
+    status_fulfilled: "Delivered Successfully",
+    status_cancelled: "Cancelled",
+    status_failed: "Failed",
+    payment_instruction_title: "Payment Instructions",
+    copy_amount: "Copy Amount",
+    copy_number: "Copy Number",
+    cancel_order: "Cancel Order",
+    activation_codes: "Activation / Credentials",
+    delivery_instructions: "Delivery Instructions",
+    copy_code: "Copy",
+    need_help: "Contact Support",
+
+    // Orders List
+    orders_title: "My Orders",
+    no_orders: "No orders yet",
+    start_shopping: "Browse Subscriptions",
+    filter_all: "All",
+    filter_pending: "Pending",
+    filter_completed: "Completed",
+
+    // Profile & Rewards
+    profile_title: "My Account",
+    referral_title: "Invite Friends & Earn Rewards",
+    referral_desc: "Share your invite link with friends. Unlock Instant Lucky Boxes and win free subscriptions!",
+    your_link: "Your Personal Invite Link",
+    copy_link: "Copy Link",
+    share_telegram: "Share on Telegram",
+    friends_joined: "Friends Joined",
+    friends_purchased: "Purchases",
+    total_orders: "Total Orders",
+    support_btn: "Support & Help",
+    copied: "Copied!",
+  },
+};
+
+export function TelegramProvider({ children }: { children: React.ReactNode }) {
+  const [isReady, setIsReady] = useState(false);
+  const [isInTelegram, setIsInTelegram] = useState(false);
+  const [user, setUser] = useState<TelegramUser | null>(null);
+  const [profile, setProfile] = useState<MarketCustomerProfile | null>(null);
+  const [lang, setLangState] = useState<Language>("ar");
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const tg = (window as unknown as { Telegram?: { WebApp?: any } }).Telegram?.WebApp;
+
+    if (tg && tg.initData) {
+      setIsInTelegram(true);
+      try {
+        tg.ready();
+        tg.expand();
+      } catch {
+        // ignore
+      }
+
+      const tgUser = tg.initDataUnsafe?.user;
+      if (tgUser) {
+        setUser(tgUser);
+        // Requirement 2: use user's telegram client language
+        const detectedLang = tgUser.language_code?.toLowerCase().startsWith("ar") ? "ar" : "en";
+        setLangState(detectedLang);
+      }
+
+      // Authenticate with backend
+      authenticateTelegramCustomer(tg.initData)
+        .then((prof) => {
+          setProfile(prof);
+          if (prof.language_code) {
+            setLangState(prof.language_code.toLowerCase().startsWith("ar") ? "ar" : "en");
+          }
+        })
+        .catch((err) => {
+          console.warn("Telegram Mini App customer auth error:", err);
+        })
+        .finally(() => {
+          setIsReady(true);
+        });
+    } else {
+      // Running standalone outside Telegram (dev/browser preview)
+      setIsInTelegram(false);
+      // Check for saved preference
+      const savedLang = localStorage.getItem("subzone_lang") as Language;
+      if (savedLang) setLangState(savedLang);
+
+      // Dev mock user
+      setUser({
+        id: 100001,
+        first_name: "Customer",
+        username: "subzone_customer",
+        language_code: "ar",
+      });
+      setIsReady(true);
+    }
+  }, []);
+
+  const setLang = useCallback((newLang: Language) => {
+    setLangState(newLang);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("subzone_lang", newLang);
+    }
+  }, []);
+
+  const isRTL = useMemo(() => lang === "ar", [lang]);
+
+  const t = useCallback(
+    (key: string, defaultText?: string) => {
+      return translations[lang]?.[key] || defaultText || key;
+    },
+    [lang]
+  );
+
+  const haptic = useMemo(() => {
+    const tg = typeof window !== "undefined" ? (window as any).Telegram?.WebApp : null;
+    return {
+      impact: (style: "light" | "medium" | "heavy" | "rigid" | "soft" = "medium") => {
+        try {
+          tg?.HapticFeedback?.impactOccurred(style);
+        } catch {}
+      },
+      notification: (type: "error" | "success" | "warning") => {
+        try {
+          tg?.HapticFeedback?.notificationOccurred(type);
+        } catch {}
+      },
+      selection: () => {
+        try {
+          tg?.HapticFeedback?.selectionChanged();
+        } catch {}
+      },
+    };
+  }, []);
+
+  const openTelegramLink = useCallback((url: string) => {
+    const tg = typeof window !== "undefined" ? (window as any).Telegram?.WebApp : null;
+    if (tg?.openTelegramLink) {
+      tg.openTelegramLink(url);
+    } else if (typeof window !== "undefined") {
+      window.open(url, "_blank");
+    }
+  }, []);
+
+  const closeMiniApp = useCallback(() => {
+    const tg = typeof window !== "undefined" ? (window as any).Telegram?.WebApp : null;
+    if (tg?.close) {
+      tg.close();
+    }
+  }, []);
+
+  return (
+    <TelegramContext.Provider
+      value={{
+        isReady,
+        isInTelegram,
+        user,
+        profile,
+        lang,
+        setLang,
+        isRTL,
+        t,
+        haptic,
+        openTelegramLink,
+        closeMiniApp,
+      }}
+    >
+      <div dir={isRTL ? "rtl" : "ltr"} className="min-h-screen bg-[#07090e] text-slate-100 antialiased selection:bg-indigo-500/30">
+        {children}
+      </div>
+    </TelegramContext.Provider>
+  );
+}
+
+export function useTelegram() {
+  const context = useContext(TelegramContext);
+  if (!context) {
+    throw new Error("useTelegram must be used within a TelegramProvider");
+  }
+  return context;
+}

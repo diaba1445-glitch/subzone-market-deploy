@@ -1,0 +1,393 @@
+"""tests/test_customer_market_api.py
+
+Automated tests for the Telegram Mini App customer market API.
+Tests cryptographic initData verification, product catalog resolution,
+promo validation, checkout creation with server-side pricing, and orders history.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import time
+import urllib.parse
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.config import Settings
+from app.db import Base, get_db
+from app.main import app
+from app.models import Category, Order, Payment, PricingRule, Product, PromoCode, Provider, User
+from app.services.customer_auth import (
+    create_customer_session_token,
+    get_token_secret,
+    validate_telegram_init_data,
+    verify_customer_session_token,
+)
+from app.state_machine import OrderStatus
+
+
+def _build_valid_init_data(
+    bot_token: str,
+    user_id: int = 123456789,
+    first_name: str = "Subzone",
+    username: str = "subzone_user",
+    language_code: str = "ar",
+    auth_date: int | None = None,
+) -> str:
+    """Helper to construct a cryptographically valid Telegram WebApp initData string."""
+    auth_time = auth_date if auth_date is not None else int(time.time())
+    user_json = json.dumps(
+        {
+            "id": user_id,
+            "first_name": first_name,
+            "username": username,
+            "language_code": language_code,
+            "allows_write_to_pm": True,
+        },
+        separators=(",", ":"),
+    )
+    params = {
+        "auth_date": str(auth_time),
+        "query_id": "AAHdF6IQAAAAAN0XohD12345",
+        "user": user_json,
+    }
+    data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(params.items()))
+    secret_key = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
+    sig = hmac.new(secret_key, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest()
+    params["hash"] = sig
+    return urllib.parse.urlencode(params)
+
+
+@pytest.fixture
+def market_db():
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    session = TestingSessionLocal()
+
+    # Seed default Provider
+    provider = Provider(id=1, slug="insightx", name="InsightX Store", is_active=True)
+    session.add(provider)
+
+    # Seed Categories
+    cat_ai = Category(id=1, slug="ai-tools", name="AI Tools", is_active=True)
+    cat_design = Category(id=2, slug="design", name="Design & Creative", is_active=True)
+    session.add_all([cat_ai, cat_design])
+
+    # Seed Products
+    prod1 = Product(
+        id=1,
+        provider_id=1,
+        supplier_product_id="gemini-pro-1m",
+        name="Gemini Advanced 1 Month",
+        custom_name="Gemini Advanced Pro",
+        description="Full access to Gemini Advanced & Google One AI Premium",
+        category_id=1,
+        supplier_cost=Decimal("150.00"),
+        customer_price=Decimal("250.00"),
+        suggested_price=Decimal("250.00"),
+        customer_price_override_egp=Decimal("240.00"),
+        currency="EGP",
+        availability=True,
+        store_visible=True,
+        display_order=10,
+        duration="1 Month",
+        delivery_type="instant",
+        product_metadata={"image_url": "https://example.com/gemini.png"},
+        is_active=True,
+    )
+    prod2 = Product(
+        id=2,
+        provider_id=1,
+        supplier_product_id="capcut-pro-1y",
+        name="CapCut Pro 1 Year",
+        custom_name="CapCut Pro Full Year",
+        description="CapCut Pro video editor",
+        category_id=2,
+        supplier_cost=Decimal("300.00"),
+        customer_price=Decimal("500.00"),
+        currency="EGP",
+        availability=True,
+        store_visible=True,
+        display_order=20,
+        duration="12 Months",
+        delivery_type="team_invite",
+        product_metadata={"supplier_raw": {"reseller_product_type": "team_invite"}},
+        is_active=True,
+    )
+    prod_hidden = Product(
+        id=3,
+        provider_id=1,
+        supplier_product_id="hidden-item",
+        name="Hidden Product",
+        category_id=1,
+        supplier_cost=Decimal("10.00"),
+        customer_price=Decimal("20.00"),
+        currency="EGP",
+        availability=True,
+        store_visible=False,
+        is_active=True,
+    )
+    session.add_all([prod1, prod2, prod_hidden])
+
+    # Seed active PromoCode
+    promo = PromoCode(
+        id=1,
+        code="SAVE20",
+        discount_type="FIXED_AMOUNT",
+        discount_value=Decimal("20.00"),
+        is_active=True,
+        max_uses=100,
+        used_count=0,
+    )
+    session.add(promo)
+    session.commit()
+
+    yield session
+    session.close()
+    Base.metadata.drop_all(bind=engine)
+
+
+@pytest.fixture
+def client(market_db: Session, monkeypatch):
+    bot_token = "123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ"
+    test_settings = Settings(
+        telegram_bot_token=bot_token,
+        payment_gateway_fee_percent=Decimal("3.00"),
+        risk_reserve_egp=Decimal("5.00"),
+        min_profit_egp=Decimal("10.00"),
+        support_username="SubzoneSupport",
+        auto_create_tables=False,
+        telegram_miniapp_jwt_secret="super_secret_market_key_2026",
+    )
+    from app.config import get_settings
+    from app.db import get_db
+
+    app.dependency_overrides[get_db] = lambda: market_db
+    app.dependency_overrides[get_settings] = lambda: test_settings
+
+    with TestClient(app) as test_client:
+        yield test_client, test_settings
+
+    app.dependency_overrides.clear()
+
+
+# ---------------------------------------------------------------------------
+# Cryptographic Validation Tests
+# ---------------------------------------------------------------------------
+
+
+def test_telegram_init_data_validation_success():
+    bot_token = "123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ"
+    init_data = _build_valid_init_data(bot_token, user_id=987654, first_name="Ahmed")
+    result = validate_telegram_init_data(init_data, bot_token)
+
+    assert result is not None
+    assert isinstance(result.get("user"), dict)
+    assert result["user"]["id"] == 987654
+    assert result["user"]["first_name"] == "Ahmed"
+
+
+def test_telegram_init_data_validation_tampered_fails():
+    bot_token = "123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ"
+    init_data = _build_valid_init_data(bot_token, user_id=987654)
+    # Tamper with the user ID
+    tampered = init_data.replace("987654", "111111")
+    assert validate_telegram_init_data(tampered, bot_token) is None
+
+
+def test_telegram_init_data_validation_expired_fails():
+    bot_token = "123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ"
+    old_time = int(time.time()) - 100000  # Older than 24h
+    init_data = _build_valid_init_data(bot_token, auth_date=old_time)
+    assert validate_telegram_init_data(init_data, bot_token, max_age_seconds=86400) is None
+
+
+def test_customer_session_token_lifecycle():
+    secret = "secret_key_subzone"
+    token = create_customer_session_token(
+        telegram_user_id=123,
+        user_id=1,
+        secret_key=secret,
+        ttl_seconds=3600,
+    )
+    verified = verify_customer_session_token(token, secret)
+    assert verified is not None
+    assert verified["tg_id"] == 123
+    assert verified["uid"] == 1
+
+    # Tampered token
+    assert verify_customer_session_token(token + "bad", secret) is None
+
+
+# ---------------------------------------------------------------------------
+# API Endpoints Integration Tests
+# ---------------------------------------------------------------------------
+
+
+def test_market_auth_endpoint(client, market_db: Session):
+    test_client, settings = client
+    init_data = _build_valid_init_data(
+        settings.telegram_bot_token,
+        user_id=55443322,
+        first_name="Kareem",
+        username="kareem_sub",
+        language_code="ar",
+    )
+
+    resp = test_client.post("/api/v1/market/auth/telegram", json={"init_data": init_data})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["telegram_user_id"] == 55443322
+    assert data["first_name"] == "Kareem"
+    assert data["token"] is not None
+
+    # Verify user was saved in database
+    user = market_db.scalar(select(User).where(User.telegram_user_id == 55443322))
+    assert user is not None
+    assert user.username == "kareem_sub"
+
+
+def test_market_config_endpoint(client):
+    test_client, _ = client
+    resp = test_client.get("/api/v1/market/config")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["currency"] == "EGP"
+    assert len(data["wallets"]) == 3
+    assert any(w["id"] == "vf_cash" for w in data["wallets"])
+
+
+def test_market_categories_endpoint(client):
+    test_client, _ = client
+    resp = test_client.get("/api/v1/market/categories")
+    assert resp.status_code == 200
+    cats = resp.json()
+    assert len(cats) == 2
+    ai_cat = next(c for c in cats if c["slug"] == "ai-tools")
+    assert ai_cat["products_count"] == 1  # 1 visible product (Gemini), Hidden is excluded
+
+
+def test_market_products_endpoint(client):
+    test_client, _ = client
+    resp = test_client.get("/api/v1/market/products")
+    assert resp.status_code == 200
+    prods = resp.json()
+    assert len(prods) == 2  # Hidden product is omitted
+    gemini = next(p for p in prods if p["id"] == 1)
+    assert gemini["display_name"] == "Gemini Advanced Pro"
+    assert gemini["price"] == "240.00"  # Respects customer_price_override_egp
+    assert gemini["platform_key"] == "gemini"
+    assert gemini["currency"] == "EGP"
+
+    capcut = next(p for p in prods if p["id"] == 2)
+    assert capcut["is_team_invite"] is True
+
+
+def test_market_product_details_endpoint(client):
+    test_client, _ = client
+    resp = test_client.get("/api/v1/market/products/2")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["is_team_invite"] is True
+    assert len(data["required_inputs"]) == 1
+    assert data["required_inputs"][0]["field"] == "email"
+
+
+def test_market_promocode_validation(client, market_db: Session):
+    test_client, settings = client
+    # First authenticate customer
+    init_data = _build_valid_init_data(settings.telegram_bot_token, user_id=778899)
+    auth_resp = test_client.post("/api/v1/market/auth/telegram", json={"init_data": init_data})
+    token = auth_resp.json()["token"]
+
+    headers = {"Authorization": f"Bearer {token}"}
+    resp = test_client.post(
+        "/api/v1/market/promocodes/validate",
+        headers=headers,
+        json={"code": "SAVE20", "product_id": 1, "quantity": 1},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["valid"] is True
+    assert data["discount_amount"] == "20.00"
+    assert data["original_amount"] == "240.00"
+    assert data["final_amount"] == "220.00"
+
+
+def test_market_checkout_and_orders(client, market_db: Session, monkeypatch):
+    test_client, settings = client
+    init_data = _build_valid_init_data(settings.telegram_bot_token, user_id=990011)
+    auth_resp = test_client.post("/api/v1/market/auth/telegram", json={"init_data": init_data})
+    token = auth_resp.json()["token"]
+
+    # Mock payment provider create_payment
+    from app.providers.base import PaymentCreateResult
+
+    def mock_create_payment(self, wallet_number, amount, method, client, details, webhook_url):
+        return PaymentCreateResult(
+            transaction_id="mock_tx_123",
+            reference="REF-MOCK-999",
+            status="pending",
+            amount=amount,
+            message="Please confirm payment on your mobile app",
+            raw={},
+        )
+
+    from app.providers.payment_gateway import Sha7nawyPaymentProvider
+    monkeypatch.setattr(Sha7nawyPaymentProvider, "create_payment", mock_create_payment)
+
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Checkout product 1 with promo code
+    checkout_payload = {
+        "product_id": 1,
+        "quantity": 1,
+        "wallet_method": "vf_cash",
+        "wallet_number": "01012345678",
+        "promocode": "SAVE20",
+    }
+    resp = test_client.post("/api/v1/market/checkout", headers=headers, json=checkout_payload)
+    assert resp.status_code == 200
+    order_data = resp.json()
+    assert order_data["order_id"] > 0
+    assert order_data["internal_order_id"].startswith("SUBZ-")
+    assert order_data["customer_amount"] == "220.00"
+    assert order_data["wallet_number"] == "01012345678"
+
+    order_id = order_data["order_id"]
+
+    # List orders for customer
+    orders_resp = test_client.get("/api/v1/market/orders", headers=headers)
+    assert orders_resp.status_code == 200
+    orders = orders_resp.json()
+    assert len(orders) == 1
+    assert orders[0]["id"] == order_id
+    assert orders[0]["customer_amount"] == "220.00"
+
+    # Get single order detail
+    detail_resp = test_client.get(f"/api/v1/market/orders/{order_id}", headers=headers)
+    assert detail_resp.status_code == 200
+    detail = detail_resp.json()
+    assert detail["id"] == order_id
+    assert detail["gateway_reference"] == "REF-MOCK-999"
+
+    # Get customer account info & referrals
+    account_resp = test_client.get("/api/v1/market/account", headers=headers)
+    assert account_resp.status_code == 200
+    acc = account_resp.json()
+    assert acc["orders_count"] == 1
+    assert acc["referral_code"] != ""
+    assert "ref_" in acc["referral_link"]

@@ -1,0 +1,373 @@
+"use client";
+
+import React, { useState, useEffect } from "react";
+import { MarketProduct, MarketProductDetail } from "@/types/market";
+import { getMarketProductDetails, validatePromocode } from "@/lib/api/market";
+import { useTelegram } from "@/context/TelegramContext";
+import {
+  X,
+  Zap,
+  Users,
+  Clock,
+  ShieldCheck,
+  CheckCircle2,
+  AlertCircle,
+  Plus,
+  Minus,
+  Tag,
+  ArrowRight,
+  ArrowLeft,
+  Loader2,
+} from "lucide-react";
+import clsx from "clsx";
+
+interface ProductDrawerProps {
+  product: MarketProduct | null;
+  isOpen: boolean;
+  onClose: () => void;
+  onProceedToCheckout: (plan: {
+    product: MarketProduct;
+    quantity: number;
+    promocode?: string;
+    discountAmount: number;
+    finalAmount: number;
+    collectedInputs: Record<string, string>;
+  }) => void;
+}
+
+export function ProductDrawer({
+  product,
+  isOpen,
+  onClose,
+  onProceedToCheckout,
+}: ProductDrawerProps) {
+  const { t, isRTL, haptic } = useTelegram();
+  const [details, setDetails] = useState<MarketProductDetail | null>(null);
+  const [loadingDetails, setLoadingDetails] = useState(false);
+  const [quantity, setQuantity] = useState(1);
+  const [promoCode, setPromoCode] = useState("");
+  const [validatingPromo, setValidatingPromo] = useState(false);
+  const [appliedPromo, setAppliedPromo] = useState<{
+    code: string;
+    discount: number;
+    message: string;
+  } | null>(null);
+  const [promoError, setPromoError] = useState<string | null>(null);
+  const [inputs, setInputs] = useState<Record<string, string>>({});
+  const [inputErrors, setInputErrors] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (product && isOpen) {
+      setQuantity(1);
+      setPromoCode("");
+      setAppliedPromo(null);
+      setPromoError(null);
+      setInputs({});
+      setInputErrors({});
+      setLoadingDetails(true);
+
+      getMarketProductDetails(product.id)
+        .then((data) => setDetails(data))
+        .catch(() => setDetails(null))
+        .finally(() => setLoadingDetails(false));
+    }
+  }, [product, isOpen]);
+
+  if (!isOpen || !product) return null;
+
+  const unitPrice = parseFloat(product.price);
+  const subtotal = unitPrice * quantity;
+  const discount = appliedPromo ? appliedPromo.discount : 0;
+  const total = Math.max(0, subtotal - discount);
+
+  const handleApplyPromo = async () => {
+    if (!promoCode.trim()) return;
+    haptic.impact("light");
+    setValidatingPromo(true);
+    setPromoError(null);
+
+    try {
+      const res = await validatePromocode(promoCode.trim(), product.id, quantity);
+      if (res.valid) {
+        haptic.notification("success");
+        setAppliedPromo({
+          code: promoCode.trim().toUpperCase(),
+          discount: parseFloat(res.discount_amount),
+          message: res.message,
+        });
+        setPromoError(null);
+      } else {
+        haptic.notification("error");
+        setAppliedPromo(null);
+        setPromoError(res.message || "Invalid promo code");
+      }
+    } catch (err: any) {
+      haptic.notification("error");
+      setAppliedPromo(null);
+      setPromoError(err.message || "Could not validate code");
+    } finally {
+      setValidatingPromo(false);
+    }
+  };
+
+  const handleProceed = () => {
+    // Validate required inputs
+    const errors: Record<string, string> = {};
+    if (details?.required_inputs) {
+      for (const req of details.required_inputs) {
+        const val = inputs[req.field]?.trim();
+        if (req.required && !val) {
+          errors[req.field] = `${req.label} is required`;
+        } else if (req.type === "email" && val && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val)) {
+          errors[req.field] = "Please enter a valid email address";
+        }
+      }
+    }
+
+    if (Object.keys(errors).length > 0) {
+      haptic.notification("error");
+      setInputErrors(errors);
+      return;
+    }
+
+    haptic.impact("medium");
+    onProceedToCheckout({
+      product,
+      quantity,
+      promocode: appliedPromo?.code,
+      discountAmount: discount,
+      finalAmount: total,
+      collectedInputs: inputs,
+    });
+  };
+
+  const isInvite = product.is_team_invite || details?.is_team_invite;
+  const NextArrow = isRTL ? ArrowLeft : ArrowRight;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/70 backdrop-blur-sm animate-in fade-in duration-200">
+      <div className="w-full max-w-lg bg-[#0d121f] border-t sm:border border-slate-800 rounded-t-3xl sm:rounded-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in slide-in-from-bottom duration-300">
+        {/* Header */}
+        <div className="flex items-center justify-between p-4 border-b border-slate-800/80 bg-[#101727]/80">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-indigo-500/10 border border-indigo-500/30 flex items-center justify-center text-indigo-400 font-bold text-sm">
+              {product.display_name.slice(0, 2).toUpperCase()}
+            </div>
+            <div>
+              <h2 className="font-bold text-base text-white tracking-tight line-clamp-1">
+                {product.display_name}
+              </h2>
+              <p className="text-xs text-slate-400">
+                {product.category_name || t("market_title")}
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={() => {
+              haptic.impact("light");
+              onClose();
+            }}
+            className="p-2 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Scrollable Body */}
+        <div className="p-4 overflow-y-auto space-y-4 text-sm">
+          {/* Badges Bar */}
+          <div className="flex flex-wrap items-center gap-2">
+            {product.duration && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700/60">
+                <Clock className="w-3.5 h-3.5 text-indigo-400" />
+                {product.duration}
+              </span>
+            )}
+            <span
+              className={clsx(
+                "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border",
+                isInvite
+                  ? "bg-amber-500/10 text-amber-300 border-amber-500/20"
+                  : "bg-emerald-500/10 text-emerald-300 border-emerald-500/20"
+              )}
+            >
+              {isInvite ? (
+                <>
+                  <Users className="w-3.5 h-3.5" />
+                  {t("team_invite")}
+                </>
+              ) : (
+                <>
+                  <Zap className="w-3.5 h-3.5" />
+                  {t("instant_delivery")}
+                </>
+              )}
+            </span>
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              100% Guaranteed
+            </span>
+          </div>
+
+          {/* Description */}
+          {product.description && (
+            <div className="bg-slate-900/60 p-3 rounded-xl border border-slate-800/70 text-slate-300 text-xs leading-relaxed">
+              {product.description}
+            </div>
+          )}
+
+          {/* Required Inputs for Team Invite */}
+          {details?.required_inputs && details.required_inputs.length > 0 && (
+            <div className="space-y-2 bg-[#121929]/80 p-3.5 rounded-xl border border-indigo-500/20">
+              <label className="block text-xs font-semibold text-indigo-300">
+                {t("buyer_email_label")} *
+              </label>
+              <input
+                type="email"
+                placeholder="yourname@gmail.com"
+                value={inputs["email"] || ""}
+                onChange={(e) => {
+                  setInputs({ ...inputs, email: e.target.value });
+                  if (inputErrors["email"]) {
+                    setInputErrors({ ...inputErrors, email: "" });
+                  }
+                }}
+                className={clsx(
+                  "w-full px-3.5 py-2.5 bg-slate-950/80 border rounded-xl text-white placeholder-slate-500 text-xs focus:outline-none transition-all",
+                  inputErrors["email"]
+                    ? "border-rose-500 ring-1 ring-rose-500"
+                    : "border-slate-700 focus:border-indigo-500"
+                )}
+              />
+              {inputErrors["email"] && (
+                <p className="text-[11px] text-rose-400 flex items-center gap-1 mt-1">
+                  <AlertCircle className="w-3 h-3" />
+                  {inputErrors["email"]}
+                </p>
+              )}
+              <p className="text-[11px] text-slate-400 leading-tight">
+                {t("buyer_email_desc")}
+              </p>
+            </div>
+          )}
+
+          {/* Quantity Stepper */}
+          <div className="flex items-center justify-between p-3 bg-slate-900/80 rounded-xl border border-slate-800/80">
+            <span className="font-medium text-slate-300">{t("quantity_label")}</span>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  haptic.impact("light");
+                  setQuantity((q) => Math.max(1, q - 1));
+                }}
+                disabled={quantity <= 1}
+                className="w-8 h-8 rounded-lg bg-slate-800 text-slate-200 flex items-center justify-center disabled:opacity-30 disabled:cursor-not-allowed hover:bg-slate-700 active:scale-95 transition-all"
+              >
+                <Minus className="w-4 h-4" />
+              </button>
+              <span className="font-bold text-white w-6 text-center text-base">
+                {quantity}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  haptic.impact("light");
+                  setQuantity((q) => Math.min(10, q + 1));
+                }}
+                disabled={quantity >= 10}
+                className="w-8 h-8 rounded-lg bg-slate-800 text-slate-200 flex items-center justify-center disabled:opacity-30 disabled:cursor-not-allowed hover:bg-slate-700 active:scale-95 transition-all"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Promo Code Input */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-slate-400">
+              {t("promocode_label")}
+            </label>
+            <div className="flex gap-2">
+              <div className="relative flex-1">
+                <Tag className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+                <input
+                  type="text"
+                  placeholder={t("promocode_placeholder")}
+                  value={promoCode}
+                  onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
+                  className="w-full pl-9 pr-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white placeholder-slate-500 text-xs uppercase font-mono tracking-wider focus:outline-none focus:border-indigo-500 transition-colors"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleApplyPromo}
+                disabled={validatingPromo || !promoCode.trim()}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 active:scale-95 disabled:opacity-40 text-xs font-semibold rounded-xl text-white transition-all flex items-center gap-1.5"
+              >
+                {validatingPromo ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  t("apply_code")
+                )}
+              </button>
+            </div>
+            {appliedPromo && (
+              <div className="flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 p-2 rounded-lg mt-1">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>
+                  {appliedPromo.message} (-{appliedPromo.discount.toFixed(2)}{" "}
+                  {t("currency_egp")})
+                </span>
+              </div>
+            )}
+            {promoError && (
+              <div className="flex items-center gap-1.5 text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 p-2 rounded-lg mt-1">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{promoError}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Pricing Summary */}
+          <div className="p-3.5 bg-slate-900/80 rounded-xl border border-slate-800/90 space-y-2">
+            <div className="flex justify-between text-xs text-slate-400">
+              <span>{t("subtotal")}</span>
+              <span>
+                {subtotal.toFixed(2)} {t("currency_egp")}
+              </span>
+            </div>
+            {discount > 0 && (
+              <div className="flex justify-between text-xs text-emerald-400">
+                <span>{t("discount")}</span>
+                <span>
+                  -{discount.toFixed(2)} {t("currency_egp")}
+                </span>
+              </div>
+            )}
+            <div className="pt-2 border-t border-slate-800 flex justify-between items-center">
+              <span className="font-bold text-white text-sm">
+                {t("total_amount")}
+              </span>
+              <span className="font-extrabold text-indigo-400 text-lg">
+                {total.toFixed(2)} {t("currency_egp")}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Footer Action */}
+        <div className="p-4 border-t border-slate-800/80 bg-[#101727]/90 safe-area-bottom">
+          <button
+            type="button"
+            onClick={handleProceed}
+            className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-indigo-600 via-indigo-500 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-bold text-sm shadow-lg shadow-indigo-500/25 active:scale-[0.99] transition-all flex items-center justify-center gap-2"
+          >
+            <span>{t("proceed_to_payment")}</span>
+            <NextArrow className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
