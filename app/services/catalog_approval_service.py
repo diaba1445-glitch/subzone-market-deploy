@@ -255,6 +255,24 @@ class CatalogApprovalService:
         )
         self.db.add(audit)
         self.db.commit()
+
+        # Trigger broadcast draft creation/updates for catalog mutations
+        try:
+            from ..services.broadcast_draft_service import BroadcastDraftService
+            bds = BroadcastDraftService(self.db)
+            if change.change_type == "NEW_PRODUCT" and change.product_id:
+                p = self.db.get(Product, change.product_id)
+                if p and p.is_active and p.store_visible:
+                    bds.on_product_created(p)
+            elif change.change_type == "PRICE_CHANGE" and change.product_id:
+                p = self.db.get(Product, change.product_id)
+                old_p = Decimal(str(change.current_data.get("customer_price", 0)))
+                new_p = Decimal(str(change.proposed_data.get("customer_price", 0)))
+                if p and new_p < old_p:
+                    bds.on_price_changed(p, old_price=old_p, new_price=new_p)
+        except Exception as exc:
+            logger.warning("Failed to trigger auto broadcast draft for catalog change #%s: %s", change.id, exc)
+
         return change
 
     def reject_change(

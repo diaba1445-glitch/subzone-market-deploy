@@ -49,6 +49,7 @@ export interface AdminProductListItem {
   display_order: number;
   is_active: boolean;
   has_price_override?: boolean;
+  broadcast_image_url?: string | null;
 }
 
 export interface AdminProductDetail {
@@ -69,6 +70,7 @@ export interface AdminProductDetail {
   description: string | null;
   duration?: string | null;
   delivery_type?: string | null;
+  broadcast_image_url?: string | null;
   product_metadata: Record<string, unknown>;
   pricing_breakdown?: ProductPriceBreakdown | null;
   created_at?: string;
@@ -559,6 +561,76 @@ export interface BroadcastPreviewResponse {
   preview_sent_to: number;
   has_image: boolean;
 }
+
+export interface BroadcastPreset {
+  id: number;
+  event_type: "NEW_PRODUCT" | "PRICE_DROP" | "BACK_IN_STOCK" | "PROMOTION" | string;
+  name: string;
+  template_text: string;
+  button_text_template: string;
+  is_enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BroadcastPresetUpdateRequest {
+  name?: string;
+  template_text?: string;
+  button_text_template?: string;
+  is_enabled?: boolean;
+}
+
+export interface BroadcastDraftLiveParity {
+  product_found: boolean;
+  is_active?: boolean;
+  store_visible?: boolean;
+  availability?: boolean;
+  live_price?: string;
+  draft_price?: string;
+  matches_live: boolean;
+}
+
+export interface BroadcastDraft {
+  id: number;
+  event_type: "NEW_PRODUCT" | "PRICE_DROP" | "BACK_IN_STOCK" | "PROMOTION" | "MANUAL" | string;
+  product_id: number | null;
+  product_name: string | null;
+  status: "PENDING_APPROVAL" | "APPROVED" | "SENT" | "SUPERSEDED" | "DISMISSED";
+  message_text: string;
+  image_url: string | null;
+  button_text: string | null;
+  button_url: string | null;
+  snapshot_data: Record<string, any>;
+  sent_stats: {
+    total: number;
+    sent: number;
+    failed: number;
+  } | null;
+  live_parity: BroadcastDraftLiveParity | null;
+  created_at: string;
+  updated_at: string;
+  reviewed_at: string | null;
+  reviewed_by: number | null;
+}
+
+export interface BroadcastDraftUpdateRequest {
+  message_text?: string;
+  image_url?: string;
+  button_text?: string;
+  button_url?: string;
+}
+
+export interface BroadcastDraftsCountResponse {
+  pending_count: number;
+}
+
+export interface BroadcastDraftsListResponse {
+  items: BroadcastDraft[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
 
 // ----------------------------------------------------------------------------
 // Promo Codes & Coupons

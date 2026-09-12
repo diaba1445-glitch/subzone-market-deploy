@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from decimal import Decimal
 
@@ -261,5 +261,18 @@ def set_product_price_override(
         },
         ip_address=_get_client_ip(request),
     )
+
+    # Automatic broadcast draft for price drops
+    if old_price is not None and new_price is not None and Decimal(str(new_price)) < Decimal(str(old_price)):
+        try:
+            from ..models import Product as _Product
+            from ..services.broadcast_draft_service import BroadcastDraftService
+            prod = db.get(_Product, product_id)
+            if prod:
+                bds = BroadcastDraftService(db, settings=settings)
+                bds.on_price_changed(prod, old_price=Decimal(str(old_price)), new_price=Decimal(str(new_price)))
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to trigger PRICE_DROP broadcast draft for product %s: %s", product_id, exc)
 
     return AdminProductPriceBreakdownResponse(**new_breakdown)

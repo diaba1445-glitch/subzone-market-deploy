@@ -3,6 +3,12 @@ import {
   BroadcastStatsResponse,
   BroadcastResponse,
   BroadcastPreviewResponse,
+  BroadcastPreset,
+  BroadcastPresetUpdateRequest,
+  BroadcastDraft,
+  BroadcastDraftUpdateRequest,
+  BroadcastDraftsCountResponse,
+  BroadcastDraftsListResponse,
 } from "@/types/models";
 
 export async function getBroadcastStats(): Promise<BroadcastStatsResponse> {
@@ -48,3 +54,98 @@ export async function sendBroadcast(formData: FormData): Promise<BroadcastRespon
 
   return res.json();
 }
+
+// ----------------------------------------------------------------------------
+// Drafts API
+// ----------------------------------------------------------------------------
+
+export async function getPendingDraftsCount(): Promise<BroadcastDraftsCountResponse> {
+  return apiClient<BroadcastDraftsCountResponse>("/api/v1/admin/broadcast/drafts/count", {
+    method: "GET",
+  });
+}
+
+export async function getBroadcastDrafts(params?: {
+  status?: string;
+  event_type?: string;
+  page?: number;
+  page_size?: number;
+}): Promise<BroadcastDraftsListResponse> {
+  const q = new URLSearchParams();
+  if (params?.status) q.set("status", params.status);
+  if (params?.event_type) q.set("event_type", params.event_type);
+  if (params?.page) q.set("page", String(params.page));
+  if (params?.page_size) q.set("page_size", String(params.page_size));
+
+  const queryStr = q.toString() ? `?${q.toString()}` : "";
+  return apiClient<BroadcastDraftsListResponse>(`/api/v1/admin/broadcast/drafts${queryStr}`, {
+    method: "GET",
+  });
+}
+
+export async function getBroadcastDraft(id: number): Promise<BroadcastDraft> {
+  return apiClient<BroadcastDraft>(`/api/v1/admin/broadcast/drafts/${id}`, {
+    method: "GET",
+  });
+}
+
+export async function updateBroadcastDraft(
+  id: number,
+  body: BroadcastDraftUpdateRequest
+): Promise<BroadcastDraft> {
+  return apiClient<BroadcastDraft>(`/api/v1/admin/broadcast/drafts/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function refreshBroadcastDraft(id: number): Promise<BroadcastDraft> {
+  return apiClient<BroadcastDraft>(`/api/v1/admin/broadcast/drafts/${id}/refresh`, {
+    method: "POST",
+  });
+}
+
+export async function previewBroadcastDraft(id: number): Promise<BroadcastPreviewResponse> {
+  return apiClient<BroadcastPreviewResponse>(`/api/v1/admin/broadcast/drafts/${id}/preview`, {
+    method: "POST",
+  });
+}
+
+export async function approveBroadcastDraft(id: number): Promise<BroadcastResponse> {
+  return apiClient<BroadcastResponse>(`/api/v1/admin/broadcast/drafts/${id}/approve`, {
+    method: "POST",
+  });
+}
+
+export async function dismissBroadcastDraft(id: number): Promise<BroadcastDraft> {
+  return apiClient<BroadcastDraft>(`/api/v1/admin/broadcast/drafts/${id}/dismiss`, {
+    method: "POST",
+  });
+}
+
+// ----------------------------------------------------------------------------
+// Presets API
+// ----------------------------------------------------------------------------
+
+export async function getBroadcastPresets(): Promise<BroadcastPreset[]> {
+  return apiClient<BroadcastPreset[]>("/api/v1/admin/broadcast/presets", {
+    method: "GET",
+  });
+}
+
+export async function updateBroadcastPreset(
+  eventType: string,
+  body: BroadcastPresetUpdateRequest
+): Promise<BroadcastPreset> {
+  return apiClient<BroadcastPreset>(`/api/v1/admin/broadcast/presets/${eventType}`, {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function resetBroadcastPreset(eventType: string): Promise<BroadcastPreset> {
+  return apiClient<BroadcastPreset>(`/api/v1/admin/broadcast/presets/${eventType}/reset`, {
+    method: "POST",
+  });
+}
+

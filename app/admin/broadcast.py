@@ -14,9 +14,10 @@ from __future__ import annotations
 import json
 import logging
 import time
+from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -24,8 +25,9 @@ from sqlalchemy.orm import Session
 from ..admin_dependencies import get_current_admin
 from ..config import Settings, get_settings
 from ..db import get_db
-from ..models import AdminAuditLog, AdminUser, User
+from ..models import AdminAuditLog, AdminUser, BroadcastDraft, BroadcastPreset, Product, User
 from ..services.admin_audit import log_admin_audit
+from ..services.broadcast_draft_service import BroadcastDraftService
 from ..telegram import TelegramApiError, TelegramClient
 
 logger = logging.getLogger(__name__)
@@ -69,6 +71,62 @@ class BroadcastPreviewResponse(BaseModel):
 class BroadcastStatsResponse(BaseModel):
     total_registered_users: int
     recent_broadcasts: list[dict[str, Any]]
+
+
+class BroadcastPresetResponse(BaseModel):
+    id: int
+    event_type: str
+    name: str
+    template_text: str
+    button_text_template: str
+    is_enabled: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class BroadcastPresetUpdateRequest(BaseModel):
+    name: str | None = None
+    template_text: str | None = None
+    button_text_template: str | None = None
+    is_enabled: bool | None = None
+
+
+class BroadcastDraftResponse(BaseModel):
+    id: int
+    event_type: str
+    product_id: int | None
+    product_name: str | None = None
+    status: str
+    message_text: str
+    image_url: str | None
+    button_text: str | None
+    button_url: str | None
+    snapshot_data: dict[str, Any]
+    sent_stats: dict[str, Any] | None
+    live_parity: dict[str, Any] | None = None
+    created_at: datetime
+    updated_at: datetime
+    reviewed_at: datetime | None
+    reviewed_by: int | None
+
+
+class BroadcastDraftUpdateRequest(BaseModel):
+    message_text: str | None = None
+    image_url: str | None = None
+    button_text: str | None = None
+    button_url: str | None = None
+
+
+class BroadcastDraftsCountResponse(BaseModel):
+    pending_count: int
+
+
+class BroadcastDraftsListResponse(BaseModel):
+    items: list[BroadcastDraftResponse]
+    total: int
+    page: int
+    page_size: int
+
 
 
 # ---------------------------------------------------------------------------
@@ -262,3 +320,329 @@ async def send_broadcast(
         failed=fail_count,
         has_image=has_image,
     )
+
+
+# ---------------------------------------------------------------------------
+# Presets & Drafts Helpers & Endpoints
+# ---------------------------------------------------------------------------
+
+
+def _enrich_draft(draft: BroadcastDraft, db: Session) -> BroadcastDraftResponse:
+    prod_name = None
+    live_parity = None
+    if draft.product_id:
+        prod = db.get(Product, draft.product_id)
+        if prod:
+            prod_name = prod.display_name
+            live_price = str(prod.customer_price)
+            draft_price = draft.snapshot_data.get("new_price") or draft.snapshot_data.get("current_price")
+            matches = (live_price == str(draft_price))
+            live_parity = {
+                "product_found": True,
+                "is_active": prod.is_active,
+                "store_visible": prod.store_visible,
+                "availability": prod.availability,
+                "live_price": live_price,
+                "draft_price": draft_price,
+                "matches_live": matches and prod.is_active and prod.store_visible,
+            }
+        else:
+            live_parity = {"product_found": False, "matches_live": False}
+    elif draft.snapshot_data and draft.snapshot_data.get("product_name"):
+        prod_name = draft.snapshot_data["product_name"]
+
+    return BroadcastDraftResponse(
+        id=draft.id,
+        event_type=draft.event_type,
+        product_id=draft.product_id,
+        product_name=prod_name,
+        status=draft.status,
+        message_text=draft.message_text,
+        image_url=draft.image_url,
+        button_text=draft.button_text,
+        button_url=draft.button_url,
+        snapshot_data=draft.snapshot_data or {},
+        sent_stats=draft.sent_stats,
+        live_parity=live_parity,
+        created_at=draft.created_at,
+        updated_at=draft.updated_at,
+        reviewed_at=draft.reviewed_at,
+        reviewed_by=draft.reviewed_by,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Preset Endpoints
+# ---------------------------------------------------------------------------
+
+
+@router.get("/presets", response_model=list[BroadcastPresetResponse], summary="List all broadcast preset templates")
+def get_broadcast_presets(
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> list[BroadcastPresetResponse]:
+    svc = BroadcastDraftService(db)
+    presets = svc.get_or_create_default_presets()
+    return [BroadcastPresetResponse.model_validate(p, from_attributes=True) for p in presets]
+
+
+@router.put("/presets/{event_type}", response_model=BroadcastPresetResponse, summary="Update a broadcast preset template")
+def update_broadcast_preset(
+    event_type: str,
+    body: BroadcastPresetUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> BroadcastPresetResponse:
+    svc = BroadcastDraftService(db)
+    try:
+        updated = svc.update_preset(
+            event_type=event_type,
+            name=body.name,
+            template_text=body.template_text,
+            button_text_template=body.button_text_template,
+            is_enabled=body.is_enabled,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    log_admin_audit(
+        db,
+        admin_user_id=admin.id,
+        action="BROADCAST_PRESET_UPDATED",
+        resource_type="broadcast_preset",
+        resource_id=event_type,
+        details={
+            "event_type": event_type,
+            "is_enabled": updated.is_enabled,
+        },
+        ip_address=_get_client_ip(request),
+    )
+    return BroadcastPresetResponse.model_validate(updated, from_attributes=True)
+
+
+@router.post("/presets/{event_type}/reset", response_model=BroadcastPresetResponse, summary="Reset preset to default template")
+def reset_broadcast_preset(
+    event_type: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> BroadcastPresetResponse:
+    svc = BroadcastDraftService(db)
+    try:
+        reset = svc.reset_preset(event_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    log_admin_audit(
+        db,
+        admin_user_id=admin.id,
+        action="BROADCAST_PRESET_RESET",
+        resource_type="broadcast_preset",
+        resource_id=event_type,
+        details={"event_type": event_type},
+        ip_address=_get_client_ip(request),
+    )
+    return BroadcastPresetResponse.model_validate(reset, from_attributes=True)
+
+
+# ---------------------------------------------------------------------------
+# Draft Endpoints
+# ---------------------------------------------------------------------------
+
+
+@router.get("/drafts/count", response_model=BroadcastDraftsCountResponse, summary="Get pending broadcast draft count")
+def get_pending_drafts_count(
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> BroadcastDraftsCountResponse:
+    count = db.scalar(
+        select(func.count(BroadcastDraft.id)).where(BroadcastDraft.status == "PENDING_APPROVAL")
+    ) or 0
+    return BroadcastDraftsCountResponse(pending_count=count)
+
+
+@router.get("/drafts", response_model=BroadcastDraftsListResponse, summary="List broadcast drafts")
+def list_broadcast_drafts(
+    status: str | None = Query(default=None, description="Filter by status, e.g. PENDING_APPROVAL, SENT"),
+    event_type: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> BroadcastDraftsListResponse:
+    query = select(BroadcastDraft)
+    if status:
+        query = query.where(BroadcastDraft.status == status)
+    if event_type:
+        query = query.where(BroadcastDraft.event_type == event_type)
+
+    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    offset = (page - 1) * page_size
+    drafts = list(
+        db.scalars(
+            query.order_by(BroadcastDraft.created_at.desc()).offset(offset).limit(page_size)
+        )
+    )
+
+    return BroadcastDraftsListResponse(
+        items=[_enrich_draft(d, db) for d in drafts],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/drafts/{draft_id}", response_model=BroadcastDraftResponse, summary="Get broadcast draft details")
+def get_broadcast_draft(
+    draft_id: int,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> BroadcastDraftResponse:
+    draft = db.get(BroadcastDraft, draft_id)
+    if not draft:
+        raise HTTPException(status_code=404, detail="Broadcast draft not found")
+    return _enrich_draft(draft, db)
+
+
+@router.patch("/drafts/{draft_id}", response_model=BroadcastDraftResponse, summary="Edit broadcast draft copy or buttons")
+def update_broadcast_draft(
+    draft_id: int,
+    body: BroadcastDraftUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> BroadcastDraftResponse:
+    draft = db.get(BroadcastDraft, draft_id)
+    if not draft:
+        raise HTTPException(status_code=404, detail="Broadcast draft not found")
+    if draft.status not in ("PENDING_APPROVAL", "APPROVED"):
+        raise HTTPException(status_code=400, detail=f"Cannot edit draft with status {draft.status}")
+
+    if body.message_text is not None:
+        draft.message_text = body.message_text
+    if body.image_url is not None:
+        draft.image_url = body.image_url.strip() if body.image_url.strip() else None
+    if body.button_text is not None:
+        draft.button_text = body.button_text.strip() if body.button_text.strip() else None
+    if body.button_url is not None:
+        draft.button_url = body.button_url.strip() if body.button_url.strip() else None
+
+    draft.updated_at = datetime.now(UTC)
+    db.commit()
+    db.refresh(draft)
+
+    log_admin_audit(
+        db,
+        admin_user_id=admin.id,
+        action="BROADCAST_DRAFT_UPDATED",
+        resource_type="broadcast_draft",
+        resource_id=str(draft.id),
+        details={"draft_id": draft.id},
+        ip_address=_get_client_ip(request),
+    )
+    return _enrich_draft(draft, db)
+
+
+@router.post("/drafts/{draft_id}/refresh", response_model=BroadcastDraftResponse, summary="Re-sync draft against latest product state")
+def refresh_broadcast_draft(
+    draft_id: int,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> BroadcastDraftResponse:
+    svc = BroadcastDraftService(db)
+    try:
+        updated = svc.refresh_draft(draft_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return _enrich_draft(updated, db)
+
+
+@router.post("/drafts/{draft_id}/preview", response_model=BroadcastPreviewResponse, summary="Send test preview of draft to admin Telegram")
+async def preview_broadcast_draft(
+    draft_id: int,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> BroadcastPreviewResponse:
+    draft = db.get(BroadcastDraft, draft_id)
+    if not draft:
+        raise HTTPException(status_code=404, detail="Broadcast draft not found")
+
+    target_tg_id = _get_admin_target_tg_id(admin, settings)
+    reply_markup = _build_reply_markup(draft.button_text, draft.button_url)
+    tg_client = TelegramClient(settings)
+
+    try:
+        if draft.image_url:
+            tg_client.send_photo(target_tg_id, photo=draft.image_url.strip(), caption=draft.message_text, reply_markup=reply_markup)
+        else:
+            tg_client.send_message(target_tg_id, text=draft.message_text, reply_markup=reply_markup)
+    except Exception as exc:
+        logger.error("Failed to send draft preview to %s: %s", target_tg_id, exc, exc_info=True)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Telegram API delivery failed: {exc}",
+        )
+
+    return BroadcastPreviewResponse(
+        success=True,
+        preview_sent_to=target_tg_id,
+        has_image=bool(draft.image_url),
+    )
+
+
+@router.post("/drafts/{draft_id}/approve", response_model=BroadcastResponse, summary="Approve and broadcast draft to all users")
+def approve_and_broadcast_draft(
+    draft_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> BroadcastResponse:
+    svc = BroadcastDraftService(db, settings=settings)
+    try:
+        result = svc.approve_and_send(draft_id, admin_user=admin, client_ip=_get_client_ip(request))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return BroadcastResponse(
+        success=result["success"],
+        total_users=result["total"],
+        sent=result["sent"],
+        failed=result["failed"],
+        has_image=False,
+    )
+
+
+@router.post("/drafts/{draft_id}/dismiss", response_model=BroadcastDraftResponse, summary="Dismiss draft without sending")
+def dismiss_broadcast_draft(
+    draft_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> BroadcastDraftResponse:
+    draft = db.get(BroadcastDraft, draft_id)
+    if not draft:
+        raise HTTPException(status_code=404, detail="Broadcast draft not found")
+    if draft.status not in ("PENDING_APPROVAL", "APPROVED"):
+        raise HTTPException(status_code=400, detail=f"Cannot dismiss draft with status {draft.status}")
+
+    draft.status = "DISMISSED"
+    draft.reviewed_at = datetime.now(UTC)
+    draft.reviewed_by = admin.id
+    draft.updated_at = datetime.now(UTC)
+    db.commit()
+    db.refresh(draft)
+
+    log_admin_audit(
+        db,
+        admin_user_id=admin.id,
+        action="BROADCAST_DRAFT_DISMISSED",
+        resource_type="broadcast_draft",
+        resource_id=str(draft.id),
+        details={"draft_id": draft.id, "event_type": draft.event_type},
+        ip_address=_get_client_ip(request),
+    )
+    return _enrich_draft(draft, db)
+

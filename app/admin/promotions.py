@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from datetime import datetime
 
@@ -80,6 +80,14 @@ def update_promotions(
         details={"text_length": len(body.text.strip())},
         ip_address=_get_client_ip(request),
     )
+
+    try:
+        from ..services.broadcast_draft_service import BroadcastDraftService
+        bds = BroadcastDraftService(db)
+        bds.on_promotion_updated(body.text)
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning("Failed to trigger PROMOTION broadcast draft: %s", exc)
 
     row = db.get(PromotionsSettings, PromotionsSettings.SINGLETON_ID)
     return AdminPromotionsResponse(

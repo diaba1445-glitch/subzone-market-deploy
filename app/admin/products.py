@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from ..admin_dependencies import get_current_admin
 from ..config import Settings, get_settings
 from ..db import get_db
-from ..models import AdminUser, Category, CatalogChange, Order, Product, Provider, ResourceProduct
+from ..models import AdminUser, BroadcastDraft, Category, CatalogChange, Order, Product, Provider, ResourceProduct
 from ..pricing import money, calculate_price
 from ..schemas import (
     AdminProductBatchReorderRequest,
@@ -352,7 +352,7 @@ def create_product(
         is_active=body.is_active,
         duration=body.duration,
         delivery_type=body.delivery_type,
-        product_metadata={},
+        product_metadata={"broadcast_image_url": body.broadcast_image_url.strip()} if body.broadcast_image_url and body.broadcast_image_url.strip() else {},
     )
     db.add(product)
     db.commit()
@@ -373,6 +373,16 @@ def create_product(
         },
         ip_address=_get_client_ip(request),
     )
+
+    # Automatic broadcast draft creation for new products
+    if product.is_active and product.store_visible:
+        try:
+            from ..services.broadcast_draft_service import BroadcastDraftService
+            bds = BroadcastDraftService(db, settings=get_settings())
+            bds.on_product_created(product)
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to create auto broadcast draft for product %s: %s", product.id, exc)
 
     return AdminProductDetailResponse.model_validate(product)
 
@@ -531,6 +541,19 @@ def update_product(
         product.display_order = body.display_order
         changes["display_order"] = {"from": old_order, "to": body.display_order}
 
+    # Broadcast Image URL
+    if body.broadcast_image_url is not None:
+        meta = dict(product.product_metadata or {})
+        clean_url = body.broadcast_image_url.strip() if body.broadcast_image_url.strip() else None
+        old_url = meta.get("broadcast_image_url")
+        if clean_url != old_url:
+            if clean_url:
+                meta["broadcast_image_url"] = clean_url
+            else:
+                meta.pop("broadcast_image_url", None)
+            product.product_metadata = meta
+            changes["broadcast_image_url"] = {"from": old_url, "to": clean_url}
+
     db.commit()
     db.refresh(product)
 
@@ -544,6 +567,26 @@ def update_product(
             details={"product_id": product_id, "changes": changes},
             ip_address=_get_client_ip(request),
         )
+
+        try:
+            from ..services.broadcast_draft_service import BroadcastDraftService
+            bds = BroadcastDraftService(db, settings=get_settings())
+            # If product became hidden or inactive, supersede any pending drafts
+            if not product.is_active or not product.store_visible:
+                bds.on_product_archived_or_hidden(product_id)
+            else:
+                # If name changed or restocked, refresh existing pending drafts
+                pending = db.scalars(
+                    select(BroadcastDraft).where(
+                        BroadcastDraft.product_id == product_id,
+                        BroadcastDraft.status == "PENDING_APPROVAL",
+                    )
+                ).all()
+                for d in pending:
+                    bds.refresh_draft(d.id)
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("Broadcast hook error in update_product: %s", exc)
 
     return AdminProductDetailResponse.model_validate(product)
 
@@ -577,4 +620,13 @@ def archive_product(
         details={"product_id": product_id, "product_name": product.name},
         ip_address=_get_client_ip(request),
     )
+
+    try:
+        from ..services.broadcast_draft_service import BroadcastDraftService
+        bds = BroadcastDraftService(db, settings=get_settings())
+        bds.on_product_archived_or_hidden(product_id)
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning("Broadcast hook error in archive_product: %s", exc)
+
 

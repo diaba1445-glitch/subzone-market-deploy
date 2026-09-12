@@ -42,6 +42,9 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
   const [categoryId, setCategoryId] = useState<number | undefined>(product.category_id ?? undefined);
   const [description, setDescription] = useState(product.description || "");
   const [displayOrder, setDisplayOrder] = useState(product.display_order ?? 0);
+  const [broadcastImageUrl, setBroadcastImageUrl] = useState(
+    product.broadcast_image_url || ((product.product_metadata as any)?.broadcast_image_url || "")
+  );
   const [storeVisible, setStoreVisible] = useState(product.store_visible);
   const [isActive, setIsActive] = useState(product.is_active);
 
@@ -73,6 +76,7 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
       category_id: categoryId,
       description: description.trim() ? description.trim() : null,
       display_order: displayOrder,
+      broadcast_image_url: broadcastImageUrl.trim() ? broadcastImageUrl.trim() : null,
       store_visible: storeVisible,
       is_active: isActive,
     });
@@ -181,6 +185,33 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
               onChange={(e) => setDisplayOrder(parseInt(e.target.value) || 0)}
               helperText="Lower numbers appear first"
             />
+          </div>
+
+          {/* Fixed Broadcast Image URL */}
+          <div className="space-y-1.5">
+            <Input
+              label="Fixed Broadcast Image URL (Optional)"
+              type="url"
+              placeholder="https://example.com/product-banner.jpg"
+              value={broadcastImageUrl}
+              onChange={(e) => setBroadcastImageUrl(e.target.value)}
+              helperText="Permanent photo attached to all automated Telegram broadcasts (Price Drops, Restocks, Launches) for this product."
+            />
+            {broadcastImageUrl && (
+              <div className="mt-2 flex items-center gap-3 p-2 rounded-xl bg-slate-950 border border-slate-800">
+                <div className="w-12 h-12 rounded-lg overflow-hidden bg-slate-900 shrink-0">
+                  <img
+                    src={broadcastImageUrl}
+                    alt="Broadcast Preview"
+                    className="w-full h-full object-cover"
+                    onError={(e) => {
+                      (e.target as HTMLElement).style.display = "none";
+                    }}
+                  />
+                </div>
+                <span className="text-[11px] text-slate-400 font-mono truncate">{broadcastImageUrl}</span>
+              </div>
+            )}
           </div>
 
           {/* Toggles */}

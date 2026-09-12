@@ -207,6 +207,7 @@ class AdminProductListItem(BaseModel):
     is_active: bool
     duration: str | None = None
     delivery_type: str | None = None
+    broadcast_image_url: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -246,6 +247,7 @@ class AdminProductCreateRequest(BaseModel):
     is_active: bool = True
     duration: str | None = Field(default=None, max_length=120)
     delivery_type: str | None = Field(default=None, max_length=120)
+    broadcast_image_url: str | None = Field(default=None, max_length=500)
 
 
 class AdminProductUpdateRequest(BaseModel):
@@ -260,6 +262,8 @@ class AdminProductUpdateRequest(BaseModel):
     store_visible: bool | None = None
     is_active: bool | None = None
     display_order: int | None = None
+    broadcast_image_url: str | None = Field(default=None, max_length=500)
+
 
 
 class AdminProductReorderItem(BaseModel):

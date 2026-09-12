@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
 import { useQuery } from "@tanstack/react-query";
 import { getPendingApprovalsCount } from "@/lib/api/approvals";
+import { getPendingDraftsCount } from "@/lib/api/broadcast";
 import {
   LayoutDashboard,
   Package,
@@ -49,6 +50,13 @@ export function AdminSidebar({ onClose }: { onClose?: () => void }) {
   });
   const pendingCount = countData?.pending_count || 0;
 
+  const { data: broadcastCountData } = useQuery({
+    queryKey: ["broadcastPendingCount"],
+    queryFn: () => getPendingDraftsCount(),
+    refetchInterval: 15000,
+  });
+  const broadcastPendingCount = broadcastCountData?.pending_count || 0;
+
   return (
     <aside className="w-64 bg-[#0a0d16]/95 border-r border-slate-800/80 flex flex-col h-full select-none backdrop-blur-xl">
       {/* Brand Header */}
@@ -75,6 +83,7 @@ export function AdminSidebar({ onClose }: { onClose?: () => void }) {
           const Icon = item.icon;
           const isActive = pathname === item.href || (item.href !== "/dashboard" && pathname.startsWith(item.href));
           const isApprovals = item.href === "/approvals";
+          const isBroadcast = item.href === "/broadcast";
 
           return (
             <Link
@@ -93,6 +102,11 @@ export function AdminSidebar({ onClose }: { onClose?: () => void }) {
               {isApprovals && pendingCount > 0 && (
                 <span className="ml-auto px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/25 text-indigo-300 border border-indigo-500/40 animate-pulse">
                   {pendingCount}
+                </span>
+              )}
+              {isBroadcast && broadcastPendingCount > 0 && (
+                <span className="ml-auto px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/25 text-amber-300 border border-amber-500/40 animate-pulse">
+                  {broadcastPendingCount}
                 </span>
               )}
             </Link>

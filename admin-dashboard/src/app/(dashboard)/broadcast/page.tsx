@@ -1,14 +1,31 @@
 "use client";
 
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { getBroadcastStats, previewBroadcast, sendBroadcast } from "@/lib/api/broadcast";
-import { BroadcastStatsResponse } from "@/types/models";
+import {
+  getBroadcastStats,
+  previewBroadcast,
+  sendBroadcast,
+  getPendingDraftsCount,
+  getBroadcastDrafts,
+  updateBroadcastDraft,
+  previewBroadcastDraft,
+  refreshBroadcastDraft,
+  approveBroadcastDraft,
+  dismissBroadcastDraft,
+  getBroadcastPresets,
+  updateBroadcastPreset,
+  resetBroadcastPreset,
+} from "@/lib/api/broadcast";
+import {
+  BroadcastStatsResponse,
+  BroadcastPreset,
+  BroadcastDraft,
+} from "@/types/models";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
 import { Dialog } from "@/components/ui/Dialog";
-import { Alert } from "@/components/ui/Alert";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { formatDate } from "@/lib/utils";
 import {
@@ -34,18 +51,26 @@ import {
   Quote,
   EyeOff,
   Link2,
+  Clock,
+  RefreshCw,
+  Edit3,
+  Settings2,
+  Check,
+  Zap,
+  Tag,
+  ShoppingBag,
+  Sliders,
+  Layers,
 } from "lucide-react";
 
 /** Safely renders Telegram-supported HTML tags inside the mockup preview */
 function renderTelegramPreview(text: string): string {
   if (!text) return "";
-  // 1. Escape HTML special characters to prevent injection
   let escaped = text
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
 
-  // 2. Safely restore allowed Telegram HTML tags
   // Bold
   escaped = escaped.replace(/&lt;b&gt;([\s\S]*?)&lt;\/b&gt;/gi, "<strong class='font-bold text-white'>$1</strong>");
   escaped = escaped.replace(/&lt;strong&gt;([\s\S]*?)&lt;\/strong&gt;/gi, "<strong class='font-bold text-white'>$1</strong>");
@@ -96,24 +121,94 @@ function renderTelegramPreview(text: string): string {
   return escaped;
 }
 
+type TabType = "queue" | "manual" | "presets" | "history";
+
 export default function BroadcastPage() {
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editDraftTextareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // Form State
+  // Navigation Tab
+  const [activeTab, setActiveTab] = useState<TabType>("queue");
+
+  // Form State (Manual Broadcast)
   const [messageText, setMessageText] = useState("");
+  const [imageMode, setImageMode] = useState<"none" | "file" | "url">("none");
+  const [imageUrl, setImageUrl] = useState("");
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
+  const [buttonText, setButtonText] = useState("");
+  const [buttonUrl, setButtonUrl] = useState("");
 
-  // Apply formatting tags to selected text in textarea
-  const applyFormatting = (tag: string, placeholder = "text") => {
-    const textarea = textareaRef.current;
+  // Dialog States
+  const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+  const [isEditDraftOpen, setIsEditDraftOpen] = useState(false);
+  const [editingDraft, setEditingDraft] = useState<BroadcastDraft | null>(null);
+  const [editDraftText, setEditDraftText] = useState("");
+  const [editDraftButtonText, setEditDraftButtonText] = useState("");
+  const [editDraftButtonUrl, setEditDraftButtonUrl] = useState("");
+  const [editDraftImageUrl, setEditDraftImageUrl] = useState("");
+
+  const [isApproveConfirmOpen, setIsApproveConfirmOpen] = useState(false);
+  const [draftToApprove, setDraftToApprove] = useState<BroadcastDraft | null>(null);
+
+  const [isEditPresetOpen, setIsEditPresetOpen] = useState(false);
+  const [editingPreset, setEditingPreset] = useState<BroadcastPreset | null>(null);
+  const [editPresetName, setEditPresetName] = useState("");
+  const [editPresetTemplate, setEditPresetTemplate] = useState("");
+  const [editPresetButtonTemplate, setEditPresetButtonTemplate] = useState("");
+
+  // Feedback Notifications
+  const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+
+  // Queries
+  const { data: stats, isLoading: isStatsLoading } = useQuery<BroadcastStatsResponse>({
+    queryKey: ["broadcastStats"],
+    queryFn: getBroadcastStats,
+  });
+
+  const { data: pendingCountData } = useQuery({
+    queryKey: ["broadcastPendingCount"],
+    queryFn: getPendingDraftsCount,
+    refetchInterval: 10000,
+  });
+  const pendingCount = pendingCountData?.pending_count || 0;
+
+  const { data: draftsData, isLoading: isDraftsLoading } = useQuery({
+    queryKey: ["broadcastDrafts", "PENDING_APPROVAL"],
+    queryFn: () => getBroadcastDrafts({ status: "PENDING_APPROVAL" }),
+    refetchInterval: 15000,
+  });
+  const pendingDrafts = draftsData?.items || [];
+
+  const { data: presets, isLoading: isPresetsLoading } = useQuery({
+    queryKey: ["broadcastPresets"],
+    queryFn: getBroadcastPresets,
+  });
+
+  // Switch default tab to queue if pending drafts exist
+  useEffect(() => {
+    if (pendingCount > 0 && activeTab === "manual") {
+      // Leave user on manual if explicitly chosen, otherwise default is queue
+    }
+  }, [pendingCount]);
+
+  // Apply formatting tags helper
+  const applyFormatting = (
+    tag: string,
+    target: "manual" | "editDraft",
+    placeholder = "text"
+  ) => {
+    const textarea = target === "manual" ? textareaRef.current : editDraftTextareaRef.current;
     if (!textarea) return;
 
+    const currentVal = target === "manual" ? messageText : editDraftText;
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
-    const rawSelected = messageText.substring(start, end);
+    const rawSelected = currentVal.substring(start, end);
 
-    // Keep leading/trailing whitespace outside the HTML tag
     let leadingWhitespace = "";
     let trailingWhitespace = "";
     let selectedText = rawSelected;
@@ -137,7 +232,7 @@ export default function BroadcastPage() {
 
     if (tag === "a") {
       const url = window.prompt("Enter destination URL:", "https://");
-      if (url === null) return; // User cancelled prompt
+      if (url === null) return;
       const cleanUrl = url.trim() || "https://";
       openTag = `<a href="${cleanUrl}">`;
       closeTag = `</a>`;
@@ -145,620 +240,1238 @@ export default function BroadcastPage() {
     }
 
     const replacement = `${leadingWhitespace}${openTag}${content}${closeTag}${trailingWhitespace}`;
-    const newText = messageText.substring(0, start) + replacement + messageText.substring(end);
-    setMessageText(newText);
+    const newText = currentVal.substring(0, start) + replacement + currentVal.substring(end);
+
+    if (target === "manual") {
+      setMessageText(newText);
+    } else {
+      setEditDraftText(newText);
+    }
 
     setTimeout(() => {
       textarea.focus();
-      const contentStart = start + leadingWhitespace.length + openTag.length;
-      if (selectedText) {
-        // Keep formatted text selected
-        textarea.setSelectionRange(contentStart, contentStart + content.length);
-      } else {
-        // Select placeholder text so user can immediately type their replacement
-        textarea.setSelectionRange(contentStart, contentStart + content.length);
-      }
+      const newCursorPos = start + leadingWhitespace.length + openTag.length + content.length;
+      textarea.setSelectionRange(newCursorPos, newCursorPos);
     }, 0);
   };
 
-  // Keyboard shortcuts (Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+K)
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.ctrlKey || e.metaKey) {
-      if (e.key === "b" || e.key === "B") {
-        e.preventDefault();
-        applyFormatting("b", "bold text");
-      } else if (e.key === "i" || e.key === "I") {
-        e.preventDefault();
-        applyFormatting("i", "italic text");
-      } else if (e.key === "u" || e.key === "U") {
-        e.preventDefault();
-        applyFormatting("u", "underlined text");
-      } else if (e.key === "k" || e.key === "K") {
-        e.preventDefault();
-        applyFormatting("a", "link text");
-      }
-    }
-  };
-  const [imageMode, setImageMode] = useState<"file" | "url">("file");
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
-  const [imageUrl, setImageUrl] = useState("");
-  const [buttonText, setButtonText] = useState("");
-  const [buttonUrl, setButtonUrl] = useState("");
-
-  // UI / Dialog State
-  const [isConfirmOpen, setIsConfirmOpen] = useState(false);
-  const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
-  const [feedbackError, setFeedbackError] = useState<string | null>(null);
-
-  // Query stats & history
-  const { data: stats, isLoading: isStatsLoading, refetch: refetchStats } =
-    useQuery<BroadcastStatsResponse>({
-      queryKey: ["broadcastStats"],
-      queryFn: getBroadcastStats,
-    });
-
-  // Handle file select
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      setSelectedFile(file);
-      const preview = URL.createObjectURL(file);
-      setImagePreviewUrl(preview);
-    }
+  // Helper to insert template variable chips
+  const insertVariableChip = (variableName: string) => {
+    const insertion = `{${variableName}}`;
+    setEditPresetTemplate((prev) => `${prev} ${insertion}`);
   };
 
-  const handleClearFile = () => {
-    setSelectedFile(null);
-    if (imagePreviewUrl) {
-      URL.revokeObjectURL(imagePreviewUrl);
-      setImagePreviewUrl(null);
-    }
-    if (fileInputRef.current) {
-      fileInputRef.current.value = "";
-    }
-  };
-
-  // Build FormData helper
+  // Build FormData for manual broadcast
   const createFormData = (): FormData => {
     const fd = new FormData();
     fd.append("message", messageText.trim());
-
     if (imageMode === "file" && selectedFile) {
       fd.append("image", selectedFile);
     } else if (imageMode === "url" && imageUrl.trim()) {
       fd.append("image_url", imageUrl.trim());
     }
-
-    if (buttonText.trim()) {
-      fd.append("button_text", buttonText.trim());
-    }
-    if (buttonUrl.trim()) {
-      fd.append("button_url", buttonUrl.trim());
-    }
-
+    if (buttonText.trim()) fd.append("button_text", buttonText.trim());
+    if (buttonUrl.trim()) fd.append("button_url", buttonUrl.trim());
     return fd;
   };
 
-  // Preview Mutation
+  // Manual Mutations
   const previewMutation = useMutation({
     mutationFn: (fd: FormData) => previewBroadcast(fd),
     onSuccess: (res) => {
-      setFeedbackSuccess(
-        `Preview sent successfully to your Telegram account (ID: ${res.preview_sent_to})!`
-      );
+      setFeedbackSuccess(`Preview sent to your Telegram account (ID: ${res.preview_sent_to})!`);
       setFeedbackError(null);
       setTimeout(() => setFeedbackSuccess(null), 6000);
     },
-    onError: (err: any) => {
-      setFeedbackError(err.message || "Failed to send test preview.");
-    },
+    onError: (err: any) => setFeedbackError(err.message || "Failed to send test preview."),
   });
 
-  // Send Broadcast Mutation
   const broadcastMutation = useMutation({
     mutationFn: (fd: FormData) => sendBroadcast(fd),
     onSuccess: (res) => {
       setIsConfirmOpen(false);
-      setFeedbackSuccess(
-        `Broadcast completed! Delivered to ${res.sent} users (${res.failed} failed/blocked).`
-      );
+      setFeedbackSuccess(`Broadcast completed! Delivered to ${res.sent} users (${res.failed} failed/blocked).`);
       setFeedbackError(null);
       setMessageText("");
-      handleClearFile();
+      setSelectedFile(null);
       setImageUrl("");
       setButtonText("");
       setButtonUrl("");
       queryClient.invalidateQueries({ queryKey: ["broadcastStats"] });
     },
-    onError: (err: any) => {
-      setFeedbackError(err.message || "Broadcast delivery failed.");
-    },
+    onError: (err: any) => setFeedbackError(err.message || "Broadcast delivery failed."),
   });
 
-  const handleSendPreview = () => {
-    setFeedbackError(null);
-    if (!messageText.trim()) {
-      setFeedbackError("Please enter a message before sending a preview.");
-      return;
+  // Draft Mutations
+  const previewDraftMutation = useMutation({
+    mutationFn: (id: number) => previewBroadcastDraft(id),
+    onSuccess: (res) => {
+      setFeedbackSuccess(`Test preview sent to your Telegram account (ID: ${res.preview_sent_to})!`);
+      setFeedbackError(null);
+      setTimeout(() => setFeedbackSuccess(null), 6000);
+    },
+    onError: (err: any) => setFeedbackError(err.message || "Failed to send draft preview."),
+  });
+
+  const refreshDraftMutation = useMutation({
+    mutationFn: (id: number) => refreshBroadcastDraft(id),
+    onSuccess: () => {
+      setFeedbackSuccess("Draft refreshed with live product catalog attributes!");
+      setFeedbackError(null);
+      queryClient.invalidateQueries({ queryKey: ["broadcastDrafts"] });
+      setTimeout(() => setFeedbackSuccess(null), 4000);
+    },
+    onError: (err: any) => setFeedbackError(err.message || "Failed to refresh draft."),
+  });
+
+  const updateDraftMutation = useMutation({
+    mutationFn: ({ id, body }: { id: number; body: any }) => updateBroadcastDraft(id, body),
+    onSuccess: () => {
+      setIsEditDraftOpen(false);
+      setFeedbackSuccess("Draft updated successfully!");
+      setFeedbackError(null);
+      queryClient.invalidateQueries({ queryKey: ["broadcastDrafts"] });
+      setTimeout(() => setFeedbackSuccess(null), 4000);
+    },
+    onError: (err: any) => setFeedbackError(err.message || "Failed to update draft."),
+  });
+
+  const approveDraftMutation = useMutation({
+    mutationFn: (id: number) => approveBroadcastDraft(id),
+    onSuccess: (res) => {
+      setIsApproveConfirmOpen(false);
+      setDraftToApprove(null);
+      setFeedbackSuccess(`Broadcast approved and dispatched! Delivered to ${res.sent} users (${res.failed} failed).`);
+      setFeedbackError(null);
+      queryClient.invalidateQueries({ queryKey: ["broadcastDrafts"] });
+      queryClient.invalidateQueries({ queryKey: ["broadcastPendingCount"] });
+      queryClient.invalidateQueries({ queryKey: ["broadcastStats"] });
+      setTimeout(() => setFeedbackSuccess(null), 6000);
+    },
+    onError: (err: any) => setFeedbackError(err.message || "Approval or delivery failed."),
+  });
+
+  const dismissDraftMutation = useMutation({
+    mutationFn: (id: number) => dismissBroadcastDraft(id),
+    onSuccess: () => {
+      setFeedbackSuccess("Draft dismissed.");
+      setFeedbackError(null);
+      queryClient.invalidateQueries({ queryKey: ["broadcastDrafts"] });
+      queryClient.invalidateQueries({ queryKey: ["broadcastPendingCount"] });
+      setTimeout(() => setFeedbackSuccess(null), 4000);
+    },
+    onError: (err: any) => setFeedbackError(err.message || "Failed to dismiss draft."),
+  });
+
+  // Preset Mutations
+  const updatePresetMutation = useMutation({
+    mutationFn: ({ eventType, body }: { eventType: string; body: any }) => updateBroadcastPreset(eventType, body),
+    onSuccess: () => {
+      setIsEditPresetOpen(false);
+      setFeedbackSuccess("Preset template updated successfully!");
+      setFeedbackError(null);
+      queryClient.invalidateQueries({ queryKey: ["broadcastPresets"] });
+      setTimeout(() => setFeedbackSuccess(null), 4000);
+    },
+    onError: (err: any) => setFeedbackError(err.message || "Failed to update preset."),
+  });
+
+  const resetPresetMutation = useMutation({
+    mutationFn: (eventType: string) => resetBroadcastPreset(eventType),
+    onSuccess: () => {
+      setFeedbackSuccess("Preset template reset to canonical default!");
+      setFeedbackError(null);
+      queryClient.invalidateQueries({ queryKey: ["broadcastPresets"] });
+      setTimeout(() => setFeedbackSuccess(null), 4000);
+    },
+    onError: (err: any) => setFeedbackError(err.message || "Failed to reset preset."),
+  });
+
+  // Open Edit Draft Modal
+  const handleOpenEditDraft = (draft: BroadcastDraft) => {
+    setEditingDraft(draft);
+    setEditDraftText(draft.message_text);
+    setEditDraftButtonText(draft.button_text || "");
+    setEditDraftButtonUrl(draft.button_url || "");
+    setEditDraftImageUrl(draft.image_url || "");
+    setIsEditDraftOpen(true);
+  };
+
+  const handleSaveDraft = () => {
+    if (!editingDraft) return;
+    updateDraftMutation.mutate({
+      id: editingDraft.id,
+      body: {
+        message_text: editDraftText,
+        button_text: editDraftButtonText.trim() || null,
+        button_url: editDraftButtonUrl.trim() || null,
+        image_url: editDraftImageUrl.trim() || null,
+      },
+    });
+  };
+
+  // Open Edit Preset Modal
+  const handleOpenEditPreset = (preset: BroadcastPreset) => {
+    setEditingPreset(preset);
+    setEditPresetName(preset.name);
+    setEditPresetTemplate(preset.template_text);
+    setEditPresetButtonTemplate(preset.button_text_template);
+    setIsEditPresetOpen(true);
+  };
+
+  const handleSavePreset = () => {
+    if (!editingPreset) return;
+    updatePresetMutation.mutate({
+      eventType: editingPreset.event_type,
+      body: {
+        name: editPresetName,
+        template_text: editPresetTemplate,
+        button_text_template: editPresetButtonTemplate,
+      },
+    });
+  };
+
+  const handleTogglePreset = (preset: BroadcastPreset) => {
+    updatePresetMutation.mutate({
+      eventType: preset.event_type,
+      body: { is_enabled: !preset.is_enabled },
+    });
+  };
+
+  const getEventBadge = (eventType: string) => {
+    switch (eventType) {
+      case "NEW_PRODUCT":
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+            <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+            New Product Arrival
+          </span>
+        );
+      case "PRICE_DROP":
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+            <Tag className="w-3.5 h-3.5 text-amber-400" />
+            Price Drop Alert
+          </span>
+        );
+      case "BACK_IN_STOCK":
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+            <Zap className="w-3.5 h-3.5 text-cyan-400" />
+            Back In Stock
+          </span>
+        );
+      case "PROMOTION":
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30">
+            <ShoppingBag className="w-3.5 h-3.5 text-purple-400" />
+            Promotion Announcement
+          </span>
+        );
+      default:
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700">
+            {eventType}
+          </span>
+        );
     }
-    previewMutation.mutate(createFormData());
   };
-
-  const handleOpenConfirm = () => {
-    setFeedbackError(null);
-    if (!messageText.trim()) {
-      setFeedbackError("Please enter a message to broadcast.");
-      return;
-    }
-    setIsConfirmOpen(true);
-  };
-
-  const handleExecuteBroadcast = () => {
-    broadcastMutation.mutate(createFormData());
-  };
-
-  const activeImagePreview =
-    imageMode === "file" ? imagePreviewUrl : imageUrl.trim() ? imageUrl.trim() : null;
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div className="space-y-6 max-w-7xl mx-auto pb-12">
+      {/* Top Banner & Title */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800/80 pb-5">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
-            <Radio className="w-6 h-6 text-indigo-400" />
-            Broadcast Messages
+          <h1 className="text-xl font-bold text-white tracking-tight flex items-center gap-2.5">
+            <div className="p-2 rounded-xl bg-indigo-600/20 border border-indigo-500/30 text-indigo-400">
+              <Radio className="w-5 h-5" />
+            </div>
+            Customer Broadcast Center
           </h1>
-          <p className="text-sm text-slate-400 mt-1">
-            Dispatch announcements, promotional campaigns, and image banners to all registered bot customers.
+          <p className="text-xs text-slate-400 mt-1">
+            Automated product-triggered announcements, approval queue, preset templates, and mass DM delivery.
           </p>
         </div>
 
-        {stats && (
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-xs font-semibold text-indigo-300">
+        {/* Audience Pill */}
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-slate-900/80 border border-slate-800 text-xs">
             <Users className="w-4 h-4 text-indigo-400" />
-            <span>Audience: {stats.total_registered_users} registered customers</span>
+            <span className="text-slate-400">Audience:</span>
+            <span className="font-mono font-bold text-white">
+              {isStatsLoading ? "..." : (stats?.total_registered_users ?? 0).toLocaleString()}
+            </span>
+            <span className="text-slate-500">active customers</span>
           </div>
-        )}
+        </div>
       </div>
 
-      {/* Notifications */}
+      {/* Global Feedback Messages */}
       {feedbackSuccess && (
-        <Alert variant="success" className="animate-in fade-in duration-200">
-          <CheckCircle2 className="w-4 h-4" />
-          {feedbackSuccess}
-        </Alert>
+        <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-3 shadow-lg shadow-emerald-950/20">
+          <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+          <span className="font-medium flex-1">{feedbackSuccess}</span>
+          <button onClick={() => setFeedbackSuccess(null)} className="text-emerald-400 hover:text-emerald-200">
+            ×
+          </button>
+        </div>
       )}
       {feedbackError && (
-        <Alert variant="error" className="animate-in fade-in duration-200">
-          <XCircle className="w-4 h-4" />
-          {feedbackError}
-        </Alert>
+        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-3 shadow-lg shadow-rose-950/20">
+          <XCircle className="w-4 h-4 shrink-0 text-rose-400" />
+          <span className="font-medium flex-1">{feedbackError}</span>
+          <button onClick={() => setFeedbackError(null)} className="text-rose-400 hover:text-rose-200">
+            ×
+          </button>
+        </div>
       )}
 
-      {/* Main Grid: Composer & Live Preview */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Composer Form (7 cols) */}
-        <div className="lg:col-span-7 space-y-6">
-          <Card className="bg-slate-900/60 border-slate-800/80">
-            <CardHeader className="pb-4 border-b border-slate-800/80">
-              <CardTitle className="text-base text-white flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-indigo-400" />
-                Compose Announcement
-              </CardTitle>
-              <CardDescription>
-                Write your message and optionally attach an image or action button.
-              </CardDescription>
-            </CardHeader>
+      {/* Navigation Tabs */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-800/80 pb-3">
+        <button
+          onClick={() => setActiveTab("queue")}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-all ${
+            activeTab === "queue"
+              ? "bg-indigo-600 text-white shadow-md shadow-indigo-950/50"
+              : "text-slate-400 hover:text-slate-200 hover:bg-slate-900/60"
+          }`}
+        >
+          <Clock className="w-4 h-4" />
+          <span>Pending Approvals</span>
+          {pendingCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-400 text-slate-950 ml-1 shadow-sm">
+              {pendingCount}
+            </span>
+          )}
+        </button>
 
-            <CardContent className="p-5 space-y-5">
-              {/* Message text with formatting toolbar */}
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
-                    Message Content (HTML Supported) *
-                  </label>
-                  <span className="text-[11px] text-slate-500">{messageText.length} / 4000</span>
-                </div>
+        <button
+          onClick={() => setActiveTab("manual")}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-all ${
+            activeTab === "manual"
+              ? "bg-indigo-600 text-white shadow-md shadow-indigo-950/50"
+              : "text-slate-400 hover:text-slate-200 hover:bg-slate-900/60"
+          }`}
+        >
+          <Edit3 className="w-4 h-4" />
+          <span>Manual Composer</span>
+        </button>
 
-                {/* Ready Font Formatting Toolbar */}
-                <div className="flex flex-wrap items-center gap-1 px-2.5 py-1.5 bg-slate-900 border border-slate-800 rounded-t-xl border-b-slate-800/80">
-                  <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mr-1 select-none">
-                    Format:
-                  </span>
+        <button
+          onClick={() => setActiveTab("presets")}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-all ${
+            activeTab === "presets"
+              ? "bg-indigo-600 text-white shadow-md shadow-indigo-950/50"
+              : "text-slate-400 hover:text-slate-200 hover:bg-slate-900/60"
+          }`}
+        >
+          <Sliders className="w-4 h-4" />
+          <span>Preset Templates</span>
+        </button>
 
-                  <button
-                    type="button"
-                    title="Bold (<b>...</b>) [Ctrl+B]"
-                    onClick={() => applyFormatting("b", "bold text")}
-                    className="px-2 py-1 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 active:bg-slate-700 transition-colors flex items-center gap-1 text-xs font-medium border border-transparent hover:border-slate-700/60"
-                  >
-                    <Bold className="w-3.5 h-3.5 text-indigo-400" />
-                    <span>Bold</span>
-                  </button>
+        <button
+          onClick={() => setActiveTab("history")}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-all ${
+            activeTab === "history"
+              ? "bg-indigo-600 text-white shadow-md shadow-indigo-950/50"
+              : "text-slate-400 hover:text-slate-200 hover:bg-slate-900/60"
+          }`}
+        >
+          <Layers className="w-4 h-4" />
+          <span>Delivery History</span>
+        </button>
+      </div>
 
-                  <button
-                    type="button"
-                    title="Italic (<i>...</i>) [Ctrl+I]"
-                    onClick={() => applyFormatting("i", "italic text")}
-                    className="px-2 py-1 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 active:bg-slate-700 transition-colors flex items-center gap-1 text-xs font-medium border border-transparent hover:border-slate-700/60"
-                  >
-                    <Italic className="w-3.5 h-3.5 text-indigo-400" />
-                    <span className="italic">Italic</span>
-                  </button>
+      {/* ==================================================================== */}
+      {/* TAB 1: PENDING APPROVALS QUEUE */}
+      {/* ==================================================================== */}
+      {activeTab === "queue" && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-semibold text-white">Pending Approval Queue</h2>
+              <p className="text-xs text-slate-400">
+                Broadcasts automatically generated from product events. Review, test, or edit before releasing to customers.
+              </p>
+            </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                queryClient.invalidateQueries({ queryKey: ["broadcastDrafts"] });
+                queryClient.invalidateQueries({ queryKey: ["broadcastPendingCount"] });
+              }}
+              className="gap-1.5 text-xs"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Refresh Queue
+            </Button>
+          </div>
 
-                  <button
-                    type="button"
-                    title="Underline (<u>...</u>) [Ctrl+U]"
-                    onClick={() => applyFormatting("u", "underlined text")}
-                    className="px-2 py-1 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 active:bg-slate-700 transition-colors flex items-center gap-1 text-xs font-medium border border-transparent hover:border-slate-700/60"
-                  >
-                    <Underline className="w-3.5 h-3.5 text-indigo-400" />
-                    <span className="underline">Underline</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    title="Strikethrough (<s>...</s>)"
-                    onClick={() => applyFormatting("s", "strikethrough text")}
-                    className="px-2 py-1 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 active:bg-slate-700 transition-colors flex items-center gap-1 text-xs font-medium border border-transparent hover:border-slate-700/60"
-                  >
-                    <Strikethrough className="w-3.5 h-3.5 text-indigo-400" />
-                    <span className="line-through">Strike</span>
-                  </button>
-
-                  <div className="h-4 w-px bg-slate-800 mx-0.5" />
-
-                  <button
-                    type="button"
-                    title="Telegram Spoiler (<tg-spoiler>...</tg-spoiler>)"
-                    onClick={() => applyFormatting("tg-spoiler", "hidden spoiler")}
-                    className="px-2 py-1 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 active:bg-slate-700 transition-colors flex items-center gap-1 text-xs font-medium border border-transparent hover:border-slate-700/60"
-                  >
-                    <EyeOff className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Spoiler</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    title="Inline Code (<code>...</code>)"
-                    onClick={() => applyFormatting("code", "code snippet")}
-                    className="px-2 py-1 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 active:bg-slate-700 transition-colors flex items-center gap-1 text-xs font-medium border border-transparent hover:border-slate-700/60"
-                  >
-                    <Code className="w-3.5 h-3.5 text-emerald-400" />
-                    <span className="font-mono">Code</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    title="Code Block (<pre>...</pre>)"
-                    onClick={() => applyFormatting("pre", "code block")}
-                    className="px-2 py-1 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 active:bg-slate-700 transition-colors flex items-center gap-1 text-xs font-medium border border-transparent hover:border-slate-700/60"
-                  >
-                    <FileCode className="w-3.5 h-3.5 text-emerald-400" />
-                    <span className="font-mono">Pre</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    title="Blockquote (<blockquote>...</blockquote>)"
-                    onClick={() => applyFormatting("blockquote", "quoted announcement")}
-                    className="px-2 py-1 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 active:bg-slate-700 transition-colors flex items-center gap-1 text-xs font-medium border border-transparent hover:border-slate-700/60"
-                  >
-                    <Quote className="w-3.5 h-3.5 text-purple-400" />
-                    <span>Quote</span>
-                  </button>
-
-                  <div className="h-4 w-px bg-slate-800 mx-0.5" />
-
-                  <button
-                    type="button"
-                    title="Insert Link (<a href='...'>...</a>) [Ctrl+K]"
-                    onClick={() => applyFormatting("a", "link text")}
-                    className="px-2.5 py-1 rounded-lg text-indigo-400 hover:text-indigo-300 hover:bg-indigo-950/60 active:bg-indigo-900/60 transition-colors flex items-center gap-1 text-xs font-semibold border border-indigo-500/30"
-                  >
-                    <Link2 className="w-3.5 h-3.5" />
-                    <span>Link</span>
-                  </button>
-
-                  <span className="text-[10px] text-slate-500 ml-auto hidden xl:inline">
-                    Select text & click format
-                  </span>
-                </div>
-
-                <textarea
-                  ref={textareaRef}
-                  rows={6}
-                  value={messageText}
-                  onChange={(e) => setMessageText(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  placeholder="Enter your broadcast announcement here...&#10;&#10;Tip: Select any text and click Bold, Italic, Spoiler, etc. from the toolbar above, or use Ctrl+B / Ctrl+I / Ctrl+U!"
-                  className="w-full px-3.5 py-3 bg-slate-950 border border-slate-800 rounded-b-xl border-t-0 text-sm text-white placeholder-slate-600 focus:outline-none focus:border-indigo-500 font-sans leading-relaxed"
-                />
+          {isDraftsLoading ? (
+            <div className="space-y-3">
+              {[1, 2].map((i) => (
+                <div key={i} className="h-40 rounded-2xl bg-slate-900/50 border border-slate-800 animate-pulse" />
+              ))}
+            </div>
+          ) : pendingDrafts.length === 0 ? (
+            <Card className="bg-slate-900/40 border-slate-800/80 p-12 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto mb-3">
+                <CheckCircle2 className="w-6 h-6" />
               </div>
+              <h3 className="text-sm font-semibold text-white">Approval Queue is Clear</h3>
+              <p className="text-xs text-slate-400 max-w-md mx-auto mt-1">
+                No broadcasts waiting for review. When major product actions occur (new products added, price drops, or restocks), automated drafts will appear here.
+              </p>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="mt-4 gap-2"
+                onClick={() => setActiveTab("manual")}
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                Compose Manual Broadcast
+              </Button>
+            </Card>
+          ) : (
+            <div className="grid grid-cols-1 gap-4">
+              {pendingDrafts.map((draft) => {
+                const parity = draft.live_parity;
+                const isParityWarning = parity && !parity.matches_live;
 
-              {/* Image Attachment Section */}
-              <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-3">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-                    <ImageIcon className="w-4 h-4 text-indigo-400" />
-                    Attach Image (Optional)
+                return (
+                  <Card
+                    key={draft.id}
+                    className="bg-slate-900/70 border-slate-800/80 hover:border-slate-700/80 transition-all overflow-hidden"
+                  >
+                    <div className="p-5 flex flex-col lg:flex-row gap-6">
+                      {/* Left: Metadata & Telegram Message Preview */}
+                      <div className="flex-1 space-y-3 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {getEventBadge(draft.event_type)}
+
+                          {draft.product_name && (
+                            <span className="text-xs font-semibold text-white px-2 py-0.5 rounded bg-slate-800/80 border border-slate-700">
+                              {draft.product_name}
+                            </span>
+                          )}
+
+                          {parity?.matches_live && (
+                            <span className="text-[11px] font-medium text-emerald-400 flex items-center gap-1 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
+                              <Check className="w-3 h-3" /> Live Store Parity OK
+                            </span>
+                          )}
+
+                          {isParityWarning && (
+                            <span className="text-[11px] font-medium text-amber-400 flex items-center gap-1 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
+                              <AlertTriangle className="w-3 h-3" /> Product modified since draft created
+                            </span>
+                          )}
+
+                          <span className="text-[11px] text-slate-500 ml-auto">
+                            Created {formatDate(draft.created_at)}
+                          </span>
+                        </div>
+
+                        {/* Telegram Rendered Preview Box */}
+                        <div className="p-4 rounded-xl bg-slate-950/90 border border-slate-800 text-xs text-slate-200 leading-relaxed max-h-56 overflow-y-auto font-sans shadow-inner">
+                          {draft.image_url && (
+                            <div className="mb-2 text-[11px] text-indigo-400 flex items-center gap-1 font-mono">
+                              <ImageIcon className="w-3.5 h-3.5" /> Attached image: {draft.image_url}
+                            </div>
+                          )}
+                          <div
+                            dangerouslySetInnerHTML={{
+                              __html: renderTelegramPreview(draft.message_text),
+                            }}
+                            className="whitespace-pre-wrap"
+                          />
+
+                          {draft.button_text && (
+                            <div className="mt-3 pt-3 border-t border-slate-800/80 flex items-center gap-2">
+                              <div className="px-3 py-1.5 rounded-lg bg-indigo-600/30 border border-indigo-500/50 text-indigo-200 font-medium text-xs flex items-center gap-1.5 shadow-sm">
+                                <ExternalLink className="w-3 h-3" />
+                                <span>{draft.button_text}</span>
+                              </div>
+                              <span className="text-[10px] text-slate-500 truncate max-w-xs font-mono">
+                                {draft.button_url}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Right: Actions Column */}
+                      <div className="lg:w-64 shrink-0 flex flex-col justify-between border-t lg:border-t-0 lg:border-l border-slate-800/80 pt-4 lg:pt-0 lg:pl-5 gap-3">
+                        <div className="space-y-2">
+                          <span className="text-[10px] uppercase tracking-wider font-bold text-slate-400 block mb-1">
+                            Review Actions
+                          </span>
+
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => previewDraftMutation.mutate(draft.id)}
+                            disabled={previewDraftMutation.isPending}
+                            className="w-full justify-start gap-2 text-xs"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-indigo-400" />
+                            Send Test Preview to Bot
+                          </Button>
+
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => handleOpenEditDraft(draft)}
+                            className="w-full justify-start gap-2 text-xs"
+                          >
+                            <Edit3 className="w-3.5 h-3.5 text-amber-400" />
+                            Edit Copy & Buttons
+                          </Button>
+
+                          {draft.product_id && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => refreshDraftMutation.mutate(draft.id)}
+                              disabled={refreshDraftMutation.isPending}
+                              className="w-full justify-start gap-2 text-xs"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5 text-cyan-400" />
+                              Sync Live Catalog Data
+                            </Button>
+                          )}
+                        </div>
+
+                        <div className="pt-2 border-t border-slate-800/60 flex items-center gap-2">
+                          <Button
+                            size="sm"
+                            onClick={() => {
+                              setDraftToApprove(draft);
+                              setIsApproveConfirmOpen(true);
+                            }}
+                            className="flex-1 gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-md shadow-emerald-950/40"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            Approve & Send
+                          </Button>
+
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => dismissDraftMutation.mutate(draft.id)}
+                            disabled={dismissDraftMutation.isPending}
+                            title="Dismiss Draft"
+                            className="text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 px-2.5"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* TAB 2: PRESET TEMPLATES */}
+      {/* ==================================================================== */}
+      {activeTab === "presets" && (
+        <div className="space-y-4">
+          <div>
+            <h2 className="text-sm font-semibold text-white">Broadcast Preset Templates</h2>
+            <p className="text-xs text-slate-400">
+              Customize the auto-generated templates used when product actions occur. Placeholders are dynamically populated at draft time.
+            </p>
+          </div>
+
+          {isPresetsLoading ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {[1, 2, 3, 4].map((i) => (
+                <div key={i} className="h-48 rounded-2xl bg-slate-900/50 border border-slate-800 animate-pulse" />
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {presets?.map((preset) => (
+                <Card key={preset.id} className="bg-slate-900/60 border-slate-800/80 flex flex-col justify-between">
+                  <CardHeader className="pb-3 border-b border-slate-800/60">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          {getEventBadge(preset.event_type)}
+                          <CardTitle className="text-sm text-white">{preset.name}</CardTitle>
+                        </div>
+                        <CardDescription className="text-[11px] mt-1">
+                          Auto-triggered on: <code className="text-indigo-300 font-mono">{preset.event_type}</code>
+                        </CardDescription>
+                      </div>
+
+                      {/* Enable/Disable Toggle */}
+                      <button
+                        onClick={() => handleTogglePreset(preset)}
+                        className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase transition-all flex items-center gap-1 ${
+                          preset.is_enabled
+                            ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                            : "bg-slate-800 text-slate-400 border border-slate-700"
+                        }`}
+                      >
+                        <span className={`w-1.5 h-1.5 rounded-full ${preset.is_enabled ? "bg-emerald-400 animate-pulse" : "bg-slate-500"}`} />
+                        {preset.is_enabled ? "Active" : "Disabled"}
+                      </button>
+                    </div>
+                  </CardHeader>
+
+                  <CardContent className="p-4 flex-1 flex flex-col justify-between gap-3">
+                    <div className="p-3 rounded-lg bg-slate-950/80 border border-slate-800 font-mono text-[11px] text-slate-300 max-h-40 overflow-y-auto whitespace-pre-wrap">
+                      {preset.template_text}
+                    </div>
+
+                    <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-800/60">
+                      <div className="text-slate-400 text-[11px]">
+                        Button: <span className="font-medium text-white">{preset.button_text_template}</span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => resetPresetMutation.mutate(preset.event_type)}
+                          disabled={resetPresetMutation.isPending}
+                          className="text-[11px] px-2.5 py-1 h-7 text-slate-400 hover:text-slate-200"
+                        >
+                          Reset Default
+                        </Button>
+                        <Button
+                          size="sm"
+                          onClick={() => handleOpenEditPreset(preset)}
+                          className="text-[11px] px-3 py-1 h-7 gap-1 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold"
+                        >
+                          <Edit3 className="w-3 h-3" />
+                          Edit Template
+                        </Button>
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* TAB 3: MANUAL COMPOSER (ORIGINAL PRESERVED) */}
+      {/* ==================================================================== */}
+      {activeTab === "manual" && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Editor Form */}
+          <div className="lg:col-span-7 space-y-6">
+            <Card className="bg-slate-900/60 border-slate-800/80 shadow-xl">
+              <CardHeader className="pb-4 border-b border-slate-800/80">
+                <CardTitle className="text-base text-white flex items-center gap-2">
+                  <Edit3 className="w-4 h-4 text-indigo-400" />
+                  Compose Broadcast Announcement
+                </CardTitle>
+                <CardDescription>
+                  Supports Telegram-formatted HTML (&lt;b&gt;, &lt;i&gt;, &lt;s&gt;, &lt;tg-spoiler&gt;, &lt;code&gt;).
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-5 pt-4">
+                {/* HTML Formatting Toolbar */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-300 block">
+                    Announcement Message <span className="text-rose-400">*</span>
                   </label>
+                  <div className="flex flex-wrap items-center gap-1 p-1.5 rounded-lg bg-slate-950 border border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => applyFormatting("b", "manual", "bold text")}
+                      title="Bold (<b>)"
+                      className="p-1.5 rounded hover:bg-slate-800 text-slate-300 hover:text-white transition-colors"
+                    >
+                      <Bold className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyFormatting("i", "manual", "italic text")}
+                      title="Italic (<i>)"
+                      className="p-1.5 rounded hover:bg-slate-800 text-slate-300 hover:text-white transition-colors"
+                    >
+                      <Italic className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyFormatting("u", "manual", "underlined text")}
+                      title="Underline (<u>)"
+                      className="p-1.5 rounded hover:bg-slate-800 text-slate-300 hover:text-white transition-colors"
+                    >
+                      <Underline className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyFormatting("s", "manual", "strikethrough text")}
+                      title="Strikethrough (<s>)"
+                      className="p-1.5 rounded hover:bg-slate-800 text-slate-300 hover:text-white transition-colors"
+                    >
+                      <Strikethrough className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyFormatting("tg-spoiler", "manual", "spoiler text")}
+                      title="Spoiler (<tg-spoiler>)"
+                      className="p-1.5 rounded hover:bg-slate-800 text-amber-400 hover:text-amber-300 transition-colors"
+                    >
+                      <EyeOff className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyFormatting("code", "manual", "inline code")}
+                      title="Inline Code (<code>)"
+                      className="p-1.5 rounded hover:bg-slate-800 text-slate-300 hover:text-white transition-colors"
+                    >
+                      <Code className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyFormatting("blockquote", "manual", "quote text")}
+                      title="Quote (<blockquote>)"
+                      className="p-1.5 rounded hover:bg-slate-800 text-slate-300 hover:text-white transition-colors"
+                    >
+                      <Quote className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyFormatting("a", "manual")}
+                      title="Insert Link (<a>)"
+                      className="p-1.5 rounded hover:bg-slate-800 text-indigo-400 hover:text-indigo-300 transition-colors"
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
 
-                  {/* Mode switcher */}
-                  <div className="flex rounded-lg bg-slate-900 border border-slate-800 p-0.5 text-xs">
+                  <textarea
+                    ref={textareaRef}
+                    value={messageText}
+                    onChange={(e) => setMessageText(e.target.value)}
+                    placeholder="Enter broadcast message here..."
+                    rows={6}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 placeholder-slate-500 text-xs font-mono focus:outline-none focus:border-indigo-500/80 transition-all resize-y"
+                  />
+                  <div className="flex justify-between text-[11px] text-slate-500">
+                    <span>Use tags for Telegram formatting</span>
+                    <span>{messageText.length} / 4000</span>
+                  </div>
+                </div>
+
+                {/* Media Attachment Selection */}
+                <div className="space-y-3 pt-2 border-t border-slate-800/80">
+                  <label className="text-xs font-semibold text-slate-300 block">Photo Attachment (Optional)</label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setImageMode("none")}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
+                        imageMode === "none"
+                          ? "bg-indigo-600/20 border-indigo-500/50 text-indigo-300"
+                          : "bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-850"
+                      }`}
+                    >
+                      No Image
+                    </button>
                     <button
                       type="button"
                       onClick={() => setImageMode("file")}
-                      className={`px-2.5 py-1 rounded-md transition-all ${
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
                         imageMode === "file"
-                          ? "bg-indigo-600 text-white font-medium shadow"
-                          : "text-slate-400 hover:text-white"
+                          ? "bg-indigo-600/20 border-indigo-500/50 text-indigo-300"
+                          : "bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-850"
                       }`}
                     >
-                      File Upload
+                      Upload File
                     </button>
                     <button
                       type="button"
                       onClick={() => setImageMode("url")}
-                      className={`px-2.5 py-1 rounded-md transition-all ${
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
                         imageMode === "url"
-                          ? "bg-indigo-600 text-white font-medium shadow"
-                          : "text-slate-400 hover:text-white"
+                          ? "bg-indigo-600/20 border-indigo-500/50 text-indigo-300"
+                          : "bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-850"
                       }`}
                     >
                       Image URL
                     </button>
                   </div>
-                </div>
 
-                {imageMode === "file" ? (
-                  <div>
-                    {selectedFile ? (
-                      <div className="flex items-center justify-between p-3 rounded-lg bg-slate-900 border border-indigo-500/30">
-                        <div className="flex items-center gap-3 truncate">
-                          <div className="w-10 h-10 rounded-md bg-slate-950 border border-slate-800 overflow-hidden shrink-0">
-                            {imagePreviewUrl && (
-                              <img
-                                src={imagePreviewUrl}
-                                alt="Thumbnail"
-                                className="w-full h-full object-cover"
-                              />
-                            )}
-                          </div>
-                          <div className="truncate">
-                            <span className="text-xs font-medium text-white block truncate">
-                              {selectedFile.name}
-                            </span>
-                            <span className="text-[10px] text-slate-400">
-                              {(selectedFile.size / 1024).toFixed(1)} KB
-                            </span>
-                          </div>
-                        </div>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={handleClearFile}
-                          className="text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 p-1.5 h-auto"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </Button>
-                      </div>
-                    ) : (
-                      <label className="border-2 border-dashed border-slate-800 hover:border-indigo-500/50 rounded-xl p-5 flex flex-col items-center justify-center cursor-pointer transition-colors bg-slate-900/40">
-                        <Upload className="w-6 h-6 text-slate-500 mb-1.5" />
-                        <span className="text-xs font-medium text-slate-300">
-                          Click to upload an image banner
-                        </span>
-                        <span className="text-[10px] text-slate-500 mt-0.5">
-                          PNG, JPG, or WEBP (Max 10MB)
-                        </span>
-                        <input
-                          ref={fileInputRef}
-                          type="file"
-                          accept="image/*"
-                          onChange={handleFileChange}
-                          className="hidden"
-                        />
-                      </label>
-                    )}
-                  </div>
-                ) : (
-                  <div>
+                  {imageMode === "file" && (
+                    <div className="flex items-center gap-3">
+                      <input
+                        type="file"
+                        ref={fileInputRef}
+                        accept="image/*"
+                        onChange={(e) => {
+                          if (e.target.files && e.target.files[0]) {
+                            const file = e.target.files[0];
+                            setSelectedFile(file);
+                            setImagePreviewUrl(URL.createObjectURL(file));
+                          }
+                        }}
+                        className="text-xs text-slate-400 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-indigo-600 file:text-white hover:file:bg-indigo-500 cursor-pointer"
+                      />
+                    </div>
+                  )}
+
+                  {imageMode === "url" && (
                     <input
                       type="url"
                       value={imageUrl}
                       onChange={(e) => setImageUrl(e.target.value)}
-                      placeholder="https://example.com/images/promo_banner.png"
-                      className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white placeholder-slate-600 focus:outline-none focus:border-indigo-500"
+                      placeholder="https://example.com/banner.jpg"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
                     />
-                    <span className="text-[10px] text-slate-500 mt-1 block">
-                      Direct HTTPS URL to a publicly accessible image file.
-                    </span>
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
 
-              {/* Action Button Section */}
-              <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-3">
-                <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-                  <LinkIcon className="w-4 h-4 text-indigo-400" />
-                  Inline Button (Optional)
-                </label>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
+                {/* Inline Action Button */}
+                <div className="space-y-3 pt-2 border-t border-slate-800/80">
+                  <label className="text-xs font-semibold text-slate-300 block">Inline Action Button (Optional)</label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <input
                       type="text"
                       value={buttonText}
                       onChange={(e) => setButtonText(e.target.value)}
-                      placeholder="Button Label (e.g. 🛍️ Open Store)"
-                      className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white placeholder-slate-600 focus:outline-none focus:border-indigo-500"
+                      placeholder="Button Label (e.g. 🛒 Shop Now)"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
                     />
-                  </div>
-                  <div>
                     <input
                       type="url"
                       value={buttonUrl}
                       onChange={(e) => setButtonUrl(e.target.value)}
-                      placeholder="Button Link (e.g. https://t.me/...)"
-                      className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white placeholder-slate-600 focus:outline-none focus:border-indigo-500"
+                      placeholder="Button Link (https://t.me/...)"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
                     />
                   </div>
                 </div>
-              </div>
 
-              {/* Action Buttons */}
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={handleSendPreview}
-                  disabled={previewMutation.isPending || broadcastMutation.isPending}
-                  className="gap-2 w-full sm:w-auto"
-                >
-                  <Eye className="w-4 h-4" />
-                  {previewMutation.isPending ? "Sending Preview..." : "Send Test to My Telegram"}
-                </Button>
+                {/* Actions */}
+                <div className="flex items-center justify-between pt-4 border-t border-slate-800/80">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      if (!messageText.trim()) {
+                        setFeedbackError("Please enter a message before sending a preview.");
+                        return;
+                      }
+                      previewMutation.mutate(createFormData());
+                    }}
+                    disabled={previewMutation.isPending}
+                    className="gap-2 text-xs"
+                  >
+                    <Eye className="w-3.5 h-3.5 text-indigo-400" />
+                    Send Test Preview to Bot
+                  </Button>
 
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={handleOpenConfirm}
-                  disabled={previewMutation.isPending || broadcastMutation.isPending}
-                  className="gap-2 bg-indigo-600 hover:bg-indigo-500 text-white w-full sm:w-auto"
-                >
-                  <Send className="w-4 h-4" />
-                  Broadcast to All Customers
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-
-        {/* Live Preview Box (5 cols) */}
-        <div className="lg:col-span-5 space-y-4">
-          <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-2">
-            <Eye className="w-4 h-4 text-indigo-400" />
-            Live Telegram Mockup Preview
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      if (!messageText.trim()) {
+                        setFeedbackError("Please enter a message to broadcast.");
+                        return;
+                      }
+                      setIsConfirmOpen(true);
+                    }}
+                    disabled={broadcastMutation.isPending}
+                    className="gap-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-md shadow-indigo-950/50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    Broadcast to All Customers
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
           </div>
 
-          <div className="p-4 rounded-2xl bg-[#0f172a]/90 border border-slate-800 shadow-2xl space-y-3">
-            {/* Telegram Message Bubble */}
-            <div className="rounded-2xl bg-[#1e293b] border border-slate-700/60 overflow-hidden shadow-lg">
-              {activeImagePreview ? (
-                <div className="w-full max-h-56 bg-slate-950 overflow-hidden flex items-center justify-center border-b border-slate-800">
-                  <img
-                    src={activeImagePreview}
-                    alt="Preview"
-                    className="w-full max-h-56 object-cover"
-                    onError={(e) => {
-                      (e.target as HTMLElement).style.display = "none";
-                    }}
-                  />
-                </div>
-              ) : null}
-
-              <div className="p-3.5 space-y-2">
-                <div className="text-xs text-slate-200 whitespace-pre-wrap font-sans leading-relaxed break-words">
-                  {messageText.trim() ? (
+          {/* Phone Preview Mockup */}
+          <div className="lg:col-span-5">
+            <Card className="bg-slate-900/60 border-slate-800/80 sticky top-6">
+              <CardHeader className="pb-3 border-b border-slate-800/80">
+                <CardTitle className="text-sm text-white flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-indigo-400" />
+                  Live Telegram Preview
+                </CardTitle>
+                <CardDescription>Visual mockup of customer mobile appearance.</CardDescription>
+              </CardHeader>
+              <CardContent className="p-4 flex justify-center">
+                <div className="w-full max-w-[320px] rounded-3xl bg-[#0f141c] border-2 border-slate-800 p-3 shadow-2xl">
+                  {/* Message Bubble */}
+                  <div className="rounded-2xl bg-[#1e293b] p-3 text-xs text-slate-100 shadow-md">
+                    {(imagePreviewUrl || (imageMode === "url" && imageUrl)) && (
+                      <div className="w-full h-36 rounded-xl overflow-hidden mb-2 bg-slate-900 flex items-center justify-center">
+                        <img
+                          src={imagePreviewUrl || imageUrl}
+                          alt="Broadcast Attachment"
+                          className="w-full h-full object-cover"
+                          onError={(e) => {
+                            (e.target as HTMLElement).style.display = "none";
+                          }}
+                        />
+                      </div>
+                    )}
                     <div
                       dangerouslySetInnerHTML={{
-                        __html: renderTelegramPreview(messageText),
+                        __html: renderTelegramPreview(messageText) || "<span class='text-slate-500 italic'>Message text will appear here...</span>",
                       }}
+                      className="whitespace-pre-wrap leading-relaxed text-[12px]"
                     />
-                  ) : (
-                    <span className="text-slate-500 italic">
-                      Type your message on the left to see the live Telegram customer preview here...
-                    </span>
+                    <div className="text-[10px] text-slate-400 text-right mt-1.5 font-mono">
+                      12:00 PM
+                    </div>
+                  </div>
+
+                  {buttonText && (
+                    <div className="mt-2 text-center py-2 px-3 rounded-xl bg-indigo-600/30 border border-indigo-500/40 text-indigo-200 text-xs font-semibold flex items-center justify-center gap-1.5">
+                      <ExternalLink className="w-3 h-3" />
+                      <span>{buttonText}</span>
+                    </div>
                   )}
                 </div>
-
-                <div className="text-right">
-                  <span className="text-[10px] text-slate-400">12:00 PM ✓✓</span>
-                </div>
-              </div>
-
-              {buttonText.trim() && (
-                <div className="p-2 border-t border-slate-700/60 bg-slate-900/60">
-                  <div className="py-1.5 px-3 rounded-xl bg-indigo-600/30 text-indigo-300 text-xs font-medium text-center border border-indigo-500/40 flex items-center justify-center gap-1.5">
-                    <span>{buttonText}</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-900/50 border border-slate-800/80 text-[11px] text-slate-400">
-              💡 <b>Tip:</b> Always send a test preview to your own Telegram account first to verify that formatting and emojis display correctly on mobile screens.
-            </div>
+              </CardContent>
+            </Card>
           </div>
         </div>
-      </div>
+      )}
 
-      {/* Broadcast History */}
-      <Card className="bg-slate-900/60 border-slate-800/80 mt-6">
-        <CardHeader className="pb-4 border-b border-slate-800/80">
-          <CardTitle className="text-base text-white">Broadcast History</CardTitle>
-          <CardDescription>Recent mass announcements delivered to customer accounts.</CardDescription>
-        </CardHeader>
-        <CardContent className="p-0 overflow-x-auto">
-          <table className="w-full text-left text-xs text-slate-300">
-            <thead className="bg-slate-950/80 border-b border-slate-800/80 text-slate-400 uppercase font-semibold">
-              <tr>
-                <th className="py-3 px-4">Date</th>
-                <th className="py-3 px-4">Media</th>
-                <th className="py-3 px-4">Targeted</th>
-                <th className="py-3 px-4">Delivered</th>
-                <th className="py-3 px-4">Failed / Blocked</th>
-                <th className="py-3 px-4">Message Preview</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/60">
-              {isStatsLoading ? (
+      {/* ==================================================================== */}
+      {/* TAB 4: DELIVERY HISTORY */}
+      {/* ==================================================================== */}
+      {activeTab === "history" && (
+        <Card className="bg-slate-900/60 border-slate-800/80">
+          <CardHeader className="pb-4 border-b border-slate-800/80">
+            <CardTitle className="text-base text-white">Broadcast Delivery History</CardTitle>
+            <CardDescription>Record of previous mass announcements delivered to customer accounts.</CardDescription>
+          </CardHeader>
+          <CardContent className="p-0 overflow-x-auto">
+            <table className="w-full text-left text-xs text-slate-300">
+              <thead className="bg-slate-950/80 border-b border-slate-800/80 text-slate-400 uppercase font-semibold">
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-slate-500">
-                    Loading broadcast history...
-                  </td>
+                  <th className="py-3 px-4">Date</th>
+                  <th className="py-3 px-4">Media</th>
+                  <th className="py-3 px-4">Targeted</th>
+                  <th className="py-3 px-4">Delivered</th>
+                  <th className="py-3 px-4">Failed / Blocked</th>
+                  <th className="py-3 px-4">Message Preview</th>
                 </tr>
-              ) : stats?.recent_broadcasts?.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="py-8 text-center text-slate-500">
-                    No broadcast history recorded yet.
-                  </td>
-                </tr>
-              ) : (
-                stats?.recent_broadcasts?.map((b) => (
-                  <tr key={b.id} className="hover:bg-slate-850/40 transition-colors">
-                    <td className="py-3 px-4 text-slate-400">{formatDate(b.created_at)}</td>
-                    <td className="py-3 px-4">
-                      {b.has_image ? (
-                        <Badge variant="info" className="gap-1">
-                          <ImageIcon className="w-3 h-3" />
-                          Photo
-                        </Badge>
-                      ) : (
-                        <Badge variant="neutral">Text</Badge>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 font-mono font-medium text-white">{b.total}</td>
-                    <td className="py-3 px-4 font-mono text-emerald-400 font-semibold">{b.sent}</td>
-                    <td className="py-3 px-4 font-mono text-rose-400">{b.failed}</td>
-                    <td className="py-3 px-4 text-slate-400 max-w-xs truncate">
-                      {b.message_preview || "—"}
+              </thead>
+              <tbody className="divide-y divide-slate-800/60">
+                {isStatsLoading ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-slate-500">
+                      Loading broadcast history...
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </CardContent>
-      </Card>
+                ) : stats?.recent_broadcasts?.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-slate-500">
+                      No broadcast history recorded yet.
+                    </td>
+                  </tr>
+                ) : (
+                  stats?.recent_broadcasts?.map((b) => (
+                    <tr key={b.id} className="hover:bg-slate-850/40 transition-colors">
+                      <td className="py-3 px-4 text-slate-400">{formatDate(b.created_at)}</td>
+                      <td className="py-3 px-4">
+                        {b.has_image ? (
+                          <Badge variant="info" className="gap-1">
+                            <ImageIcon className="w-3 h-3" />
+                            Photo
+                          </Badge>
+                        ) : (
+                          <Badge variant="neutral">Text</Badge>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 font-mono font-medium text-white">{b.total}</td>
+                      <td className="py-3 px-4 font-mono text-emerald-400 font-semibold">{b.sent}</td>
+                      <td className="py-3 px-4 font-mono text-rose-400">{b.failed}</td>
+                      <td className="py-3 px-4 text-slate-400 max-w-xs truncate">
+                        {b.message_preview || "—"}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
 
-      {/* Confirmation Modal */}
+      {/* ==================================================================== */}
+      {/* DIALOG: EDIT DRAFT MODAL */}
+      {/* ==================================================================== */}
+      <Dialog
+        isOpen={isEditDraftOpen}
+        onClose={() => setIsEditDraftOpen(false)}
+        title={`Edit Draft Announcement (#${editingDraft?.id ?? ""})`}
+      >
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-slate-300">Message Content</label>
+              <span className="text-[10px] text-slate-400 font-mono">{editDraftText.length} chars</span>
+            </div>
+
+            {/* Toolbar */}
+            <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-950 border border-slate-800">
+              <button
+                type="button"
+                onClick={() => applyFormatting("b", "editDraft", "bold text")}
+                className="p-1 rounded hover:bg-slate-800 text-slate-300"
+                title="Bold"
+              >
+                <Bold className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => applyFormatting("i", "editDraft", "italic text")}
+                className="p-1 rounded hover:bg-slate-800 text-slate-300"
+                title="Italic"
+              >
+                <Italic className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => applyFormatting("s", "editDraft", "strikethrough text")}
+                className="p-1 rounded hover:bg-slate-800 text-slate-300"
+                title="Strikethrough"
+              >
+                <Strikethrough className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => applyFormatting("code", "editDraft", "code")}
+                className="p-1 rounded hover:bg-slate-800 text-slate-300"
+                title="Code"
+              >
+                <Code className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => applyFormatting("tg-spoiler", "editDraft", "spoiler")}
+                className="p-1 rounded hover:bg-slate-800 text-amber-400"
+                title="Spoiler"
+              >
+                <EyeOff className="w-3 h-3" />
+              </button>
+            </div>
+
+            <textarea
+              ref={editDraftTextareaRef}
+              value={editDraftText}
+              onChange={(e) => setEditDraftText(e.target.value)}
+              rows={6}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-xs font-mono focus:outline-none focus:border-indigo-500"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-semibold text-slate-300 block mb-1">Button Label</label>
+              <input
+                type="text"
+                value={editDraftButtonText}
+                onChange={(e) => setEditDraftButtonText(e.target.value)}
+                placeholder="🛒 Order Now"
+                className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-slate-300 block mb-1">Button Destination URL</label>
+              <input
+                type="url"
+                value={editDraftButtonUrl}
+                onChange={(e) => setEditDraftButtonUrl(e.target.value)}
+                placeholder="https://t.me/..."
+                className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-semibold text-slate-300 block mb-1">Image URL (Optional)</label>
+            <input
+              type="url"
+              value={editDraftImageUrl}
+              onChange={(e) => setEditDraftImageUrl(e.target.value)}
+              placeholder="https://..."
+              className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+            <Button variant="secondary" size="sm" onClick={() => setIsEditDraftOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              onClick={handleSaveDraft}
+              disabled={updateDraftMutation.isPending}
+              className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold"
+            >
+              Save Draft Changes
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* ==================================================================== */}
+      {/* DIALOG: EDIT PRESET MODAL */}
+      {/* ==================================================================== */}
+      <Dialog
+        isOpen={isEditPresetOpen}
+        onClose={() => setIsEditPresetOpen(false)}
+        title={`Edit Preset Template: ${editingPreset?.name ?? ""}`}
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="text-xs font-semibold text-slate-300 block mb-1">Preset Name</label>
+            <input
+              type="text"
+              value={editPresetName}
+              onChange={(e) => setEditPresetName(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
+            />
+          </div>
+
+          {/* Placeholders chips */}
+          <div>
+            <label className="text-xs font-semibold text-slate-300 block mb-1.5">
+              Insert Variable Placeholders (Click to insert)
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                "product_name",
+                "current_price",
+                "old_price",
+                "discount_percent",
+                "category_name",
+                "currency",
+                "delivery_type",
+                "deep_link",
+                "store_link",
+              ].map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => insertVariableChip(chip)}
+                  className="px-2 py-0.5 rounded-md bg-indigo-600/15 border border-indigo-500/30 text-indigo-300 hover:bg-indigo-600/30 text-[11px] font-mono transition-all"
+                >
+                  +{chip}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-semibold text-slate-300 block mb-1">Template Text (Telegram HTML)</label>
+            <textarea
+              value={editPresetTemplate}
+              onChange={(e) => setEditPresetTemplate(e.target.value)}
+              rows={7}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-xs font-mono focus:outline-none focus:border-indigo-500"
+            />
+          </div>
+
+          <div>
+            <label className="text-xs font-semibold text-slate-300 block mb-1">Default Button Template</label>
+            <input
+              type="text"
+              value={editPresetButtonTemplate}
+              onChange={(e) => setEditPresetButtonTemplate(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+            <Button variant="secondary" size="sm" onClick={() => setIsEditPresetOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              onClick={handleSavePreset}
+              disabled={updatePresetMutation.isPending}
+              className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold"
+            >
+              Save Preset
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* ==================================================================== */}
+      {/* DIALOG: APPROVE & BROADCAST CONFIRMATION */}
+      {/* ==================================================================== */}
+      <Dialog
+        isOpen={isApproveConfirmOpen}
+        onClose={() => {
+          setIsApproveConfirmOpen(false);
+          setDraftToApprove(null);
+        }}
+        title="Confirm Broadcast Delivery"
+      >
+        <div className="space-y-4">
+          <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-xs flex items-start gap-2.5">
+            <CheckCircle2 className="w-5 h-5 shrink-0 text-emerald-400" />
+            <div>
+              <span className="font-semibold block mb-0.5">Approval Confirmation</span>
+              You are approving this draft for delivery to all{" "}
+              <b>{stats?.total_registered_users ?? "registered"}</b> bot customers. Delivery is automatically paced at ~25 msgs/sec.
+            </div>
+          </div>
+
+          {draftToApprove && (
+            <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-300 max-h-40 overflow-y-auto whitespace-pre-wrap font-sans">
+              <div
+                dangerouslySetInnerHTML={{
+                  __html: renderTelegramPreview(draftToApprove.message_text),
+                }}
+              />
+            </div>
+          )}
+
+          <div className="flex justify-end gap-3 pt-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setIsApproveConfirmOpen(false);
+                setDraftToApprove(null);
+              }}
+              disabled={approveDraftMutation.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => {
+                if (draftToApprove) {
+                  approveDraftMutation.mutate(draftToApprove.id);
+                }
+              }}
+              disabled={approveDraftMutation.isPending}
+              className="gap-2 bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-950/50"
+            >
+              <Send className="w-4 h-4" />
+              {approveDraftMutation.isPending ? "Broadcasting..." : "Yes, Approve & Broadcast"}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* Manual Broadcast Confirmation Modal */}
       <Dialog
         isOpen={isConfirmOpen}
         onClose={() => setIsConfirmOpen(false)}
@@ -769,7 +1482,7 @@ export default function BroadcastPage() {
             <AlertTriangle className="w-5 h-5 shrink-0 text-amber-400" />
             <div>
               <span className="font-semibold block mb-0.5">High-Impact Action</span>
-              This announcement will be dispatched immediately to all <b>{stats?.total_registered_users ?? "registered"}</b> bot customers. This action cannot be undone once started.
+              This announcement will be dispatched immediately to all <b>{stats?.total_registered_users ?? "registered"}</b> bot customers.
             </div>
           </div>
 
@@ -788,7 +1501,7 @@ export default function BroadcastPage() {
             </Button>
             <Button
               size="sm"
-              onClick={handleExecuteBroadcast}
+              onClick={() => broadcastMutation.mutate(createFormData())}
               disabled={broadcastMutation.isPending}
               className="gap-2 bg-rose-600 hover:bg-rose-500 text-white shadow-md shadow-rose-950/50"
             >

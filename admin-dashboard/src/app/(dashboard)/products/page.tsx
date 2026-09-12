@@ -91,6 +91,7 @@ export default function ProductsPage() {
   const [createCategoryId, setCreateCategoryId] = useState<number | undefined>(undefined);
   const [createProviderId, setCreateProviderId] = useState<number | undefined>(undefined);
   const [createDescription, setCreateDescription] = useState("");
+  const [createBroadcastImageUrl, setCreateBroadcastImageUrl] = useState("");
   const [createStoreVisible, setCreateStoreVisible] = useState(true);
   const [createIsActive, setCreateIsActive] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
@@ -199,6 +200,7 @@ export default function ProductsPage() {
     setCreateCategoryId(undefined);
     setCreateProviderId(undefined);
     setCreateDescription("");
+    setCreateBroadcastImageUrl("");
     setCreateStoreVisible(true);
     setCreateIsActive(true);
     setFormError(null);
@@ -235,6 +237,7 @@ export default function ProductsPage() {
       category_id: createCategoryId ? Number(createCategoryId) : undefined,
       provider_id: createProviderId ? Number(createProviderId) : undefined,
       description: createDescription.trim() ? createDescription.trim() : undefined,
+      broadcast_image_url: createBroadcastImageUrl.trim() ? createBroadcastImageUrl.trim() : undefined,
       store_visible: createStoreVisible,
       is_active: createIsActive,
       currency: "EGP",
@@ -1152,6 +1155,32 @@ export default function ProductsPage() {
               onChange={(e) => setCreateDescription(e.target.value)}
               className="w-full px-3 py-2 bg-[#0b0e17] border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 transition-colors"
             />
+          </div>
+
+          <div className="space-y-1.5">
+            <Input
+              label="Fixed Broadcast Image URL (Optional)"
+              type="url"
+              placeholder="https://example.com/product-banner.jpg"
+              value={createBroadcastImageUrl}
+              onChange={(e) => setCreateBroadcastImageUrl(e.target.value)}
+              helperText="Permanent photo attached to all automated Telegram broadcasts for this product."
+            />
+            {createBroadcastImageUrl && (
+              <div className="mt-2 flex items-center gap-3 p-2 rounded-xl bg-[#0b0e17] border border-slate-800">
+                <div className="w-10 h-10 rounded-lg overflow-hidden bg-slate-900 shrink-0">
+                  <img
+                    src={createBroadcastImageUrl}
+                    alt="Broadcast Preview"
+                    className="w-full h-full object-cover"
+                    onError={(e) => {
+                      (e.target as HTMLElement).style.display = "none";
+                    }}
+                  />
+                </div>
+                <span className="text-[11px] text-slate-400 font-mono truncate">{createBroadcastImageUrl}</span>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

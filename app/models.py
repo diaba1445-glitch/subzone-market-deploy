@@ -139,6 +139,13 @@ class Product(Base):
             return self.custom_name
         return self.name
 
+    @property
+    def broadcast_image_url(self) -> str | None:
+        """Fixed broadcast image URL stored in product_metadata, with image_url fallback."""
+        meta = self.product_metadata or {}
+        return meta.get("broadcast_image_url") or meta.get("image_url") or meta.get("banner_url")
+
+
 
 class ResourceProduct(Base):
     """Source product data synchronized from resource/supplier bots.
@@ -1011,6 +1018,61 @@ class PromoCodeUsage(Base):
     promocode: Mapped["PromoCode"] = relationship(back_populates="usages")
     user: Mapped["User"] = relationship()
     order: Mapped["Order | None"] = relationship(back_populates="promocode_usage")
+
+
+class BroadcastPreset(Base):
+    """Customizable broadcast template for automated major product actions."""
+
+    __tablename__ = "broadcast_presets"
+    __table_args__ = (
+        Index("ix_broadcast_presets_event_type", "event_type", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # event_type: NEW_PRODUCT | PRICE_DROP | BACK_IN_STOCK | PROMOTION
+    event_type: Mapped[str] = mapped_column(String(50), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    template_text: Mapped[str] = mapped_column(Text, nullable=False)
+    button_text_template: Mapped[str] = mapped_column(String(100), default="🛒 Order Now", nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class BroadcastDraft(Base):
+    """Pending or sent broadcast drafts waiting for or reviewed by an admin."""
+
+    __tablename__ = "broadcast_drafts"
+    __table_args__ = (
+        Index("ix_broadcast_drafts_status", "status"),
+        Index("ix_broadcast_drafts_product_id", "product_id"),
+        Index("ix_broadcast_drafts_event_type", "event_type"),
+        Index("ix_broadcast_drafts_created_at", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # event_type: NEW_PRODUCT | PRICE_DROP | BACK_IN_STOCK | PROMOTION | MANUAL
+    event_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"), nullable=True)
+    # status: PENDING_APPROVAL | APPROVED | SENT | SUPERSEDED | DISMISSED
+    status: Mapped[str] = mapped_column(String(30), default="PENDING_APPROVAL", server_default="PENDING_APPROVAL", nullable=False)
+
+    message_text: Mapped[str] = mapped_column(Text, nullable=False)
+    image_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    button_text: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    button_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    snapshot_data: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    sent_stats: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+
+    product: Mapped["Product | None"] = relationship(foreign_keys=[product_id])
+    reviewer: Mapped["AdminUser | None"] = relationship(foreign_keys=[reviewed_by])
+
 
 
 
