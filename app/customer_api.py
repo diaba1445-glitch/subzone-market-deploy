@@ -44,6 +44,30 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/market", tags=["Customer Market"])
 
 
+def clean_telegram_markup(text: str | None) -> str | None:
+    """Sanitize Telegram formatting tags (<tg-emoji>, <b>, <u>, <blockquote>, etc.) from descriptions."""
+    if not text:
+        return text
+    # 1. Replace <tg-emoji emoji-id="...">EMOJI</tg-emoji> with just the inner emoji
+    cleaned = re.sub(r"<tg-emoji[^>]*>(.*?)</tg-emoji>", r"\1", text, flags=re.IGNORECASE | re.DOTALL)
+    # 2. Remove standalone or unclosed tg-emoji tags
+    cleaned = re.sub(r"</?tg-emoji[^>]*>", "", cleaned, flags=re.IGNORECASE)
+    # 3. Strip HTML tags like <b>, </b>, <u>, </blockquote>, <pre>, <code>, etc.
+    cleaned = re.sub(r"</?(?:b|u|i|strong|em|code|pre|s|strike|blockquote)[^>]*>", "", cleaned, flags=re.IGNORECASE)
+    # 4. Convert <br> to newline
+    cleaned = re.sub(r"<br\s*/?>", "\n", cleaned, flags=re.IGNORECASE)
+    # 5. Unescape standard HTML entities
+    cleaned = (
+        cleaned.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", '"')
+        .replace("&#39;", "'")
+    )
+    return cleaned.strip()
+
+
+
 # ---------------------------------------------------------------------------
 # Pydantic Schemas
 # ---------------------------------------------------------------------------
@@ -396,7 +420,7 @@ def get_market_products(
                 supplier_product_id=p.supplier_product_id,
                 name=p.name,
                 display_name=p.display_name,
-                description=p.description,
+                description=clean_telegram_markup(p.description),
                 price=effective_price,
                 currency=p.currency,
                 category_id=p.category_id,
@@ -460,7 +484,7 @@ def get_market_product_details(
         supplier_product_id=product.supplier_product_id,
         name=product.name,
         display_name=product.display_name,
-        description=product.description,
+        description=clean_telegram_markup(product.description),
         price=effective_price,
         currency=product.currency,
         category_id=product.category_id,

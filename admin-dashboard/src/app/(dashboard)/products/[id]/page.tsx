@@ -187,15 +187,15 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
             />
           </div>
 
-          {/* Fixed Broadcast Image URL */}
+          {/* Product Card & Broadcast Image URL */}
           <div className="space-y-1.5">
             <Input
-              label="Fixed Broadcast Image URL (Optional)"
+              label="Product Card & Broadcast Image URL (Optional)"
               type="url"
-              placeholder="https://example.com/product-banner.jpg"
+              placeholder="https://example.com/product-cover.jpg"
               value={broadcastImageUrl}
               onChange={(e) => setBroadcastImageUrl(e.target.value)}
-              helperText="Permanent photo attached to all automated Telegram broadcasts (Price Drops, Restocks, Launches) for this product."
+              helperText="Cover photo displayed on Telegram Mini App product cards, details drawer, and automated broadcasts. Direct image URL (e.g. Imgur, Cloudinary, CDN)."
             />
             {broadcastImageUrl && (
               <div className="mt-2 flex items-center gap-3 p-2 rounded-xl bg-slate-950 border border-slate-800">

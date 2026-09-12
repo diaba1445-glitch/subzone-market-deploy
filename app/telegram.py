@@ -353,7 +353,7 @@ def configure_bot_commands(settings: Settings, client: TelegramClient | None = N
             tg_client.set_chat_menu_button(
                 menu_button={
                     "type": "web_app",
-                    "text": "🛍️ المتجر",
+                    "text": "app",
                     "web_app": {"url": miniapp_url},
                 }
             )

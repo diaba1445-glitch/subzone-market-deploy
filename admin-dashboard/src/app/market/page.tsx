@@ -6,6 +6,7 @@ import { MarketCategory, MarketProduct } from "@/types/market";
 import { useTelegram } from "@/context/TelegramContext";
 import { ProductDrawer } from "@/components/market/ProductDrawer";
 import { CheckoutModal } from "@/components/market/CheckoutModal";
+import { getProductCoverUrl } from "@/lib/marketImages";
 import {
   Search,
   Sparkles,
@@ -18,6 +19,8 @@ import {
   ArrowRight,
   ArrowLeft,
   ShoppingBag,
+  ShoppingCart,
+  Check,
 } from "lucide-react";
 import clsx from "clsx";
 
@@ -76,6 +79,12 @@ export default function MarketHomePage() {
     });
   }, [products, selectedCategory, searchQuery]);
 
+  // Featured Hero "Today's Pick" (First product or top deal)
+  const featuredProduct = useMemo(() => {
+    if (products.length === 0) return null;
+    return products[0];
+  }, [products]);
+
   const handleOpenProduct = (product: MarketProduct) => {
     haptic.selection();
     setDrawerProduct(product);
@@ -99,51 +108,49 @@ export default function MarketHomePage() {
 
   return (
     <div className="space-y-4">
-      {/* Top Welcome & Brand Banner */}
-      <header className="relative overflow-hidden rounded-2xl p-4 bg-gradient-to-br from-[#121829] via-[#0d1322] to-[#090e18] border border-slate-800/80 shadow-xl">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 to-purple-600 flex items-center justify-center text-white shadow-md shadow-indigo-500/25">
-              <Sparkles className="w-5 h-5 animate-pulse" />
-            </div>
-            <div>
-              <h1 className="font-extrabold text-base tracking-tight text-white flex items-center gap-1.5">
-                <span>SUBZONE</span>
-                <span className="text-[10px] uppercase font-bold tracking-widest px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-400 border border-indigo-500/30">
-                  MARKET
-                </span>
-              </h1>
-              <p className="text-xs text-slate-400">
-                {user?.first_name ? `${user.first_name} 👋` : t("market_subtitle")}
-              </p>
-            </div>
+      {/* Top Header */}
+      <header className="flex items-center justify-between py-1">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-600 via-purple-600 to-pink-500 flex items-center justify-center text-white shadow-md shadow-indigo-500/20">
+            <Sparkles className="w-4 h-4" />
           </div>
-          <div className="hidden sm:flex items-center gap-1 text-[11px] text-emerald-400 bg-emerald-500/10 px-2 py-1 rounded-full border border-emerald-500/20">
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>Verified Store</span>
+          <div>
+            <h1 className="font-extrabold text-sm tracking-tight text-white flex items-center gap-1.5">
+              <span>SUBZONE</span>
+              <span className="text-[9px] uppercase font-bold tracking-widest px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                STORE
+              </span>
+            </h1>
+            <p className="text-[11px] text-slate-400">
+              {user?.first_name ? `${user.first_name} 👋` : t("market_subtitle")}
+            </p>
           </div>
         </div>
-
-        {/* Search Bar */}
-        <div className="mt-3.5 relative">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={t("search_placeholder")}
-            className="w-full pl-10 pr-4 py-2.5 bg-slate-950/70 border border-slate-800/90 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all shadow-inner"
-          />
-          {searchQuery && (
-            <button
-              onClick={() => setSearchQuery("")}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-500 hover:text-white"
-            >
-              ✕
-            </button>
-          )}
+        <div className="flex items-center gap-1 text-[11px] text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
+          <ShieldCheck className="w-3.5 h-3.5" />
+          <span>{isRTL ? "متجر معتمد" : "Verified"}</span>
         </div>
       </header>
+
+      {/* Search Input */}
+      <div className="relative">
+        <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+        <input
+          type="text"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder={t("search_placeholder")}
+          className="w-full pl-10 pr-4 py-2.5 bg-[#0e1320] border border-slate-800/90 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all shadow-inner"
+        />
+        {searchQuery && (
+          <button
+            onClick={() => setSearchQuery("")}
+            className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-500 hover:text-white"
+          >
+            ✕
+          </button>
+        )}
+      </div>
 
       {/* Category Pills Bar */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar text-xs font-medium">
@@ -156,7 +163,7 @@ export default function MarketHomePage() {
             "px-3.5 py-1.5 rounded-xl whitespace-nowrap transition-all flex items-center gap-1.5",
             selectedCategory === null
               ? "bg-indigo-600 text-white font-semibold shadow-md shadow-indigo-600/30"
-              : "bg-slate-900/80 text-slate-400 border border-slate-800 hover:text-slate-200"
+              : "bg-[#0e1320] text-slate-400 border border-slate-800 hover:text-slate-200"
           )}
         >
           <span>{t("all_categories")}</span>
@@ -175,7 +182,7 @@ export default function MarketHomePage() {
               "px-3.5 py-1.5 rounded-xl whitespace-nowrap transition-all flex items-center gap-1.5",
               selectedCategory === cat.id
                 ? "bg-indigo-600 text-white font-semibold shadow-md shadow-indigo-600/30"
-                : "bg-slate-900/80 text-slate-400 border border-slate-800 hover:text-slate-200"
+                : "bg-[#0e1320] text-slate-400 border border-slate-800 hover:text-slate-200"
             )}
           >
             <span>{cat.name}</span>
@@ -188,11 +195,67 @@ export default function MarketHomePage() {
         ))}
       </div>
 
-      {/* Products Grid */}
+      {/* TODAY'S PICK HERO BANNER (matching Verifier Bot reference screenshot) */}
+      {!searchQuery && selectedCategory === null && featuredProduct && (
+        <div
+          onClick={() => handleOpenProduct(featuredProduct)}
+          className="group relative cursor-pointer overflow-hidden rounded-2xl border border-slate-700/60 shadow-2xl p-4 bg-gradient-to-r from-[#182033] via-[#101726] to-[#0a0f1d] hover:border-indigo-500/50 transition-all active:scale-[0.99]"
+        >
+          <div className="relative z-10 flex flex-col justify-between h-36">
+            <div className="space-y-1">
+              <span className="text-[10px] font-mono uppercase tracking-widest text-cyan-400 font-bold flex items-center gap-1">
+                <Sparkles className="w-3 h-3" />
+                TODAY&apos;S PICK
+              </span>
+              <h2 className="text-lg font-black text-white leading-tight line-clamp-2 max-w-[85%] group-hover:text-indigo-200 transition-colors">
+                {featuredProduct.display_name}
+              </h2>
+            </div>
+
+            <div className="flex items-center justify-between pt-2">
+              <span className="text-xs text-slate-300 font-medium">
+                {featuredProduct.duration || "Instant Activation"}
+              </span>
+              <button
+                type="button"
+                className="px-4 py-1.5 rounded-full bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs shadow-lg shadow-blue-600/30 flex items-center gap-1.5"
+              >
+                <span>{isRTL ? "طلب الآن" : "Buy now"}</span>
+                <span>•</span>
+                <span>
+                  {parseFloat(featuredProduct.price).toFixed(0)} {t("currency_egp")}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Background image overlay */}
+          <div className="absolute inset-0 z-0 opacity-20 group-hover:opacity-30 transition-opacity">
+            <img
+              src={getProductCoverUrl(featuredProduct)}
+              alt="Featured"
+              className="w-full h-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#0a0f1d] via-[#101726]/80 to-transparent" />
+          </div>
+        </div>
+      )}
+
+      {/* "All products" Styled Header (matching reference screenshot) */}
+      <div className="pt-2 flex items-center justify-between">
+        <h2 className="text-xl font-serif italic text-white/90 tracking-wide">
+          {isRTL ? "جميع المنتجات" : "All products"}
+        </h2>
+        <span className="text-xs text-slate-500 font-mono">
+          {filteredProducts.length} items
+        </span>
+      </div>
+
+      {/* 2-COLUMN PRODUCT CARDS GRID (matching Verifier Bot reference screenshot) */}
       {loading ? (
         <div className="py-20 flex flex-col items-center justify-center text-center space-y-3">
           <Loader2 className="w-8 h-8 text-indigo-400 animate-spin" />
-          <p className="text-xs text-slate-400">Loading catalog...</p>
+          <p className="text-xs text-slate-400">Loading subscriptions...</p>
         </div>
       ) : filteredProducts.length === 0 ? (
         <div className="py-16 bg-slate-900/40 rounded-2xl border border-slate-800/80 flex flex-col items-center justify-center text-center p-6 space-y-3">
@@ -205,82 +268,93 @@ export default function MarketHomePage() {
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
           {filteredProducts.map((p) => {
+            const coverImg = getProductCoverUrl(p);
             const isInvite = p.is_team_invite;
+            const categoryTag = (p.category_name || "DIGITAL").toUpperCase();
+            const durationTag = p.duration ? ` • ${p.duration.toUpperCase()}` : "";
+
             return (
               <div
                 key={p.id}
                 onClick={() => handleOpenProduct(p)}
-                className="group relative cursor-pointer overflow-hidden rounded-2xl bg-gradient-to-b from-[#0e1322] to-[#0a0e19] border border-slate-800/80 hover:border-indigo-500/40 p-4 transition-all duration-200 hover:shadow-xl hover:shadow-indigo-500/10 active:scale-[0.99] flex flex-col justify-between"
+                className="group relative cursor-pointer overflow-hidden rounded-2xl bg-[#0e1320] border border-slate-800/90 hover:border-indigo-500/50 transition-all duration-200 hover:shadow-xl hover:shadow-indigo-500/10 active:scale-[0.98] flex flex-col justify-between"
               >
-                {/* Top badges */}
-                <div className="flex items-start justify-between gap-2 mb-2.5">
-                  <div className="w-10 h-10 rounded-xl bg-indigo-500/10 border border-indigo-500/30 flex items-center justify-center text-indigo-400 font-extrabold text-sm group-hover:scale-105 transition-transform">
-                    {p.display_name.slice(0, 2).toUpperCase()}
+                {/* Top Image Container (matching reference screenshot) */}
+                <div className="relative w-full h-32 sm:h-36 overflow-hidden bg-slate-950/80 rounded-t-2xl">
+                  <img
+                    src={coverImg}
+                    alt={p.display_name}
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    loading="lazy"
+                    onError={(e) => {
+                      (e.target as HTMLElement).style.display = "none";
+                    }}
+                  />
+                  {/* Subtle dark vignette at the bottom */}
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#0e1320] via-transparent to-black/30" />
+
+                  {/* Top-left Badges (NEW / OFFICIAL) */}
+                  <div className="absolute top-2 left-2 flex items-center gap-1 z-10">
+                    <span className="bg-red-600 text-white font-black text-[9px] px-1.5 py-0.5 rounded shadow-sm">
+                      NEW
+                    </span>
+                    <span className="bg-emerald-600/95 backdrop-blur-sm text-white font-bold text-[9px] px-1.5 py-0.5 rounded shadow-sm flex items-center gap-0.5">
+                      <Check className="w-2.5 h-2.5" />
+                      OFFICIAL
+                    </span>
                   </div>
-                  <div className="flex flex-col items-end gap-1">
+
+                  {/* Delivery Pill overlay top-right */}
+                  <div className="absolute top-2 right-2 z-10">
                     <span
                       className={clsx(
-                        "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border",
+                        "text-[9px] px-1.5 py-0.5 rounded-full font-semibold backdrop-blur-md shadow-sm",
                         isInvite
-                          ? "bg-amber-500/10 text-amber-300 border-amber-500/20"
-                          : "bg-emerald-500/10 text-emerald-300 border-emerald-500/20"
+                          ? "bg-amber-500/80 text-white"
+                          : "bg-indigo-600/80 text-white"
                       )}
                     >
-                      {isInvite ? (
-                        <>
-                          <Users className="w-3 h-3" />
-                          {t("team_invite")}
-                        </>
-                      ) : (
-                        <>
-                          <Zap className="w-3 h-3" />
-                          {t("instant_delivery")}
-                        </>
-                      )}
+                      {isInvite ? "Invite" : "Instant"}
                     </span>
-                    {p.duration && (
-                      <span className="text-[10px] text-slate-400 flex items-center gap-1 font-mono">
-                        <Clock className="w-2.5 h-2.5 text-slate-500" />
-                        {p.duration}
-                      </span>
-                    )}
                   </div>
                 </div>
 
-                {/* Info */}
-                <div className="space-y-1 mb-4">
-                  <h3 className="font-bold text-sm text-white group-hover:text-indigo-300 transition-colors line-clamp-1">
-                    {p.display_name}
-                  </h3>
-                  {p.description && (
-                    <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
-                      {p.description}
+                {/* Card Body */}
+                <div className="p-3 flex-1 flex flex-col justify-between space-y-2">
+                  <div className="space-y-1">
+                    {/* Category • Duration Header */}
+                    <p className="text-[9px] font-mono tracking-wider text-slate-400 uppercase truncate">
+                      {categoryTag}
+                      {durationTag}
                     </p>
-                  )}
-                </div>
 
-                {/* Price & Action Row */}
-                <div className="pt-2.5 border-t border-slate-800/80 flex items-center justify-between">
-                  <div>
-                    <span className="text-[10px] uppercase text-slate-500 block leading-none mb-0.5">
-                      {t("currency_egp")}
-                    </span>
-                    <span className="font-extrabold text-indigo-400 text-base">
-                      {parseFloat(p.price).toFixed(0)}{" "}
-                      <span className="text-xs font-normal text-slate-400">
-                        {t("currency_egp")}
-                      </span>
-                    </span>
+                    {/* Product Title */}
+                    <h3 className="font-bold text-xs sm:text-sm text-white group-hover:text-indigo-300 transition-colors line-clamp-2 leading-snug">
+                      {p.display_name}
+                    </h3>
                   </div>
-                  <button
-                    type="button"
-                    className="px-3.5 py-1.5 rounded-xl bg-indigo-600/90 group-hover:bg-indigo-500 text-white text-xs font-bold shadow-md shadow-indigo-600/20 flex items-center gap-1 transition-all"
-                  >
-                    <span>{t("buy_now")}</span>
-                    <NextArrow className="w-3 h-3" />
-                  </button>
+
+                  {/* Price & Stock Row */}
+                  <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between">
+                    <div>
+                      <span className="font-black text-indigo-400 text-sm sm:text-base font-mono">
+                        {parseFloat(p.price).toFixed(0)}{" "}
+                        <span className="text-[10px] font-normal text-slate-400">
+                          {t("currency_egp")}
+                        </span>
+                      </span>
+                    </div>
+
+                    {/* Stock status indicator */}
+                    <div className="flex items-center gap-1">
+                      <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded-md border border-emerald-500/20 font-medium">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                        <span>{p.in_stock ? "In Stock" : "Limited"}</span>
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </div>
             );

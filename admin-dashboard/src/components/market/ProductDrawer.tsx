@@ -4,6 +4,8 @@ import React, { useState, useEffect } from "react";
 import { MarketProduct, MarketProductDetail } from "@/types/market";
 import { getMarketProductDetails, validatePromocode } from "@/lib/api/market";
 import { useTelegram } from "@/context/TelegramContext";
+import { ProductDescription } from "./ProductDescription";
+import { getProductCoverUrl } from "@/lib/marketImages";
 import {
   X,
   Zap,
@@ -175,6 +177,27 @@ export function ProductDrawer({
 
         {/* Scrollable Body */}
         <div className="p-4 overflow-y-auto space-y-4 text-sm">
+          {/* Top Banner Cover Image */}
+          <div className="relative w-full h-36 rounded-2xl overflow-hidden bg-slate-900 border border-slate-800/80 shadow-inner">
+            <img
+              src={getProductCoverUrl(product)}
+              alt={product.display_name}
+              className="w-full h-full object-cover"
+              onError={(e) => {
+                (e.target as HTMLElement).style.display = "none";
+              }}
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#0d121f] via-[#0d121f]/30 to-transparent" />
+            <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between">
+              <span className="text-[11px] font-mono uppercase tracking-wider text-slate-300 bg-black/60 backdrop-blur-md px-2.5 py-1 rounded-lg border border-white/10">
+                {product.category_name || "Digital Product"}
+              </span>
+              <span className="text-xs font-bold text-white bg-indigo-600/90 backdrop-blur-md px-2.5 py-1 rounded-lg shadow-sm">
+                {parseFloat(product.price).toFixed(0)} {t("currency_egp")}
+              </span>
+            </div>
+          </div>
+
           {/* Badges Bar */}
           <div className="flex flex-wrap items-center gap-2">
             {product.duration && (
@@ -209,11 +232,9 @@ export function ProductDrawer({
             </span>
           </div>
 
-          {/* Description */}
+          {/* Structured & Clean Product Description */}
           {product.description && (
-            <div className="bg-slate-900/60 p-3 rounded-xl border border-slate-800/70 text-slate-300 text-xs leading-relaxed">
-              {product.description}
-            </div>
+            <ProductDescription rawDescription={product.description} />
           )}
 
           {/* Required Inputs for Team Invite */}
