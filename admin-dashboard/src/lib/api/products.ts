@@ -44,6 +44,7 @@ export interface CreateProductPayload {
   duration?: string | null;
   delivery_type?: string | null;
   broadcast_image_url?: string | null;
+  is_featured?: boolean;
 }
 
 export async function createProduct(payload: CreateProductPayload): Promise<AdminProductDetail> {
@@ -62,6 +63,7 @@ export interface UpdateProductPayload {
   display_order?: number;
   description?: string | null;
   broadcast_image_url?: string | null;
+  is_featured?: boolean;
 }
 
 export async function updateProduct(id: number, payload: UpdateProductPayload): Promise<AdminProductDetail> {

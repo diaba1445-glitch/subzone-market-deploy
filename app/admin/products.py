@@ -351,8 +351,10 @@ def create_product(
         display_order=max_order + 10,
         is_active=body.is_active,
         duration=body.duration,
-        delivery_type=body.delivery_type,
-        product_metadata={"broadcast_image_url": body.broadcast_image_url.strip()} if body.broadcast_image_url and body.broadcast_image_url.strip() else {},
+        product_metadata={
+            **({"broadcast_image_url": body.broadcast_image_url.strip()} if body.broadcast_image_url and body.broadcast_image_url.strip() else {}),
+            **({"is_featured": True} if body.is_featured else {}),
+        },
     )
     db.add(product)
     db.commit()
@@ -553,6 +555,19 @@ def update_product(
                 meta.pop("broadcast_image_url", None)
             product.product_metadata = meta
             changes["broadcast_image_url"] = {"from": old_url, "to": clean_url}
+
+    # Today's Pick / Featured Slider toggle
+    if body.is_featured is not None:
+        meta = dict(product.product_metadata or {})
+        old_featured = bool(meta.get("is_featured") or meta.get("todays_pick"))
+        if body.is_featured != old_featured:
+            if body.is_featured:
+                meta["is_featured"] = True
+            else:
+                meta.pop("is_featured", None)
+                meta.pop("todays_pick", None)
+            product.product_metadata = meta
+            changes["is_featured"] = {"from": old_featured, "to": body.is_featured}
 
     db.commit()
     db.refresh(product)

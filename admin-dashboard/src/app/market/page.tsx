@@ -21,8 +21,10 @@ import {
   ShoppingBag,
   ShoppingCart,
   Check,
+  Wallet,
 } from "lucide-react";
 import clsx from "clsx";
+import { PaymentGuideModal } from "@/components/market/PaymentGuideModal";
 
 export default function MarketHomePage() {
   const { t, user, isRTL, haptic } = useTelegram();
@@ -36,6 +38,7 @@ export default function MarketHomePage() {
   // Drawer and Checkout Modal states
   const [drawerProduct, setDrawerProduct] = useState<MarketProduct | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [isPaymentGuideOpen, setIsPaymentGuideOpen] = useState(false);
   const [checkoutPlan, setCheckoutPlan] = useState<{
     product: MarketProduct;
     quantity: number;
@@ -79,11 +82,47 @@ export default function MarketHomePage() {
     });
   }, [products, selectedCategory, searchQuery]);
 
-  // Featured Hero "Today's Pick" (First product or top deal)
-  const featuredProduct = useMemo(() => {
-    if (products.length === 0) return null;
-    return products[0];
+  // Featured Hero "Today's Pick" (Admin-selected products with fallback to top products)
+  const featuredProducts = useMemo(() => {
+    const explicit = products.filter((p) => p.is_featured);
+    if (explicit.length > 0) return explicit;
+    return products.slice(0, 4);
   }, [products]);
+
+  const [currentSlide, setCurrentSlide] = useState(0);
+  const [isPaused, setIsPaused] = useState(false);
+  const touchStartXRef = React.useRef<number | null>(null);
+
+  // Auto-slide every 4.2 seconds
+  useEffect(() => {
+    if (featuredProducts.length <= 1 || isPaused) return;
+    const interval = setInterval(() => {
+      setCurrentSlide((prev) => (prev + 1) % featuredProducts.length);
+    }, 4200);
+    return () => clearInterval(interval);
+  }, [featuredProducts.length, isPaused]);
+
+  // Touch swipe gesture support for mobile
+  const handleTouchStart = (e: React.TouchEvent) => {
+    touchStartXRef.current = e.touches[0].clientX;
+    setIsPaused(true);
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (touchStartXRef.current !== null) {
+      const diff = touchStartXRef.current - e.changedTouches[0].clientX;
+      if (Math.abs(diff) > 40) {
+        haptic.selection();
+        if (diff > 0) {
+          setCurrentSlide((prev) => (prev + 1) % featuredProducts.length);
+        } else {
+          setCurrentSlide((prev) => (prev - 1 + featuredProducts.length) % featuredProducts.length);
+        }
+      }
+    }
+    touchStartXRef.current = null;
+    setIsPaused(false);
+  };
 
   const handleOpenProduct = (product: MarketProduct) => {
     haptic.selection();
@@ -126,9 +165,22 @@ export default function MarketHomePage() {
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-1 text-[11px] text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
-          <ShieldCheck className="w-3.5 h-3.5" />
-          <span>{isRTL ? "متجر معتمد" : "Verified"}</span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              haptic.impact("light");
+              setIsPaymentGuideOpen(true);
+            }}
+            className="flex items-center gap-1 text-[11px] text-primary bg-primary/10 hover:bg-primary/20 px-2.5 py-1 rounded-full border border-primary/30 transition-colors"
+          >
+            <Wallet className="w-3.5 h-3.5" />
+            <span>{isRTL ? "دليل الدفع" : "Payment"}</span>
+          </button>
+          <div className="flex items-center gap-1 text-[11px] text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>{isRTL ? "معتمد" : "Verified"}</span>
+          </div>
         </div>
       </header>
 
@@ -195,49 +247,119 @@ export default function MarketHomePage() {
         ))}
       </div>
 
-      {/* TODAY'S PICK HERO BANNER (matching Verifier Bot reference screenshot) */}
-      {!searchQuery && selectedCategory === null && featuredProduct && (
+      {/* TODAY'S PICK AUTO-SLIDING HERO BANNER (matching Verifier Bot reference screenshot) */}
+      {!searchQuery && selectedCategory === null && featuredProducts.length > 0 && (
         <div
-          onClick={() => handleOpenProduct(featuredProduct)}
-          className="group relative cursor-pointer overflow-hidden rounded-2xl border border-slate-700/60 shadow-2xl p-4 bg-gradient-to-r from-[#182033] via-[#101726] to-[#0a0f1d] hover:border-indigo-500/50 transition-all active:scale-[0.99]"
+          className="relative w-full h-44 overflow-hidden rounded-2xl border border-slate-700/60 shadow-2xl bg-[#0e1320]"
+          onMouseEnter={() => setIsPaused(true)}
+          onMouseLeave={() => setIsPaused(false)}
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
         >
-          <div className="relative z-10 flex flex-col justify-between h-36">
-            <div className="space-y-1">
-              <span className="text-[10px] font-mono uppercase tracking-widest text-cyan-400 font-bold flex items-center gap-1">
-                <Sparkles className="w-3 h-3" />
-                TODAY&apos;S PICK
-              </span>
-              <h2 className="text-lg font-black text-white leading-tight line-clamp-2 max-w-[85%] group-hover:text-indigo-200 transition-colors">
-                {featuredProduct.display_name}
-              </h2>
-            </div>
-
-            <div className="flex items-center justify-between pt-2">
-              <span className="text-xs text-slate-300 font-medium">
-                {featuredProduct.duration || "Instant Activation"}
-              </span>
-              <button
-                type="button"
-                className="px-4 py-1.5 rounded-full bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs shadow-lg shadow-blue-600/30 flex items-center gap-1.5"
+          {featuredProducts.map((prod, index) => {
+            const isCurrent = index === currentSlide;
+            return (
+              <div
+                key={prod.id}
+                onClick={() => handleOpenProduct(prod)}
+                className={clsx(
+                  "absolute inset-0 transition-all duration-700 ease-in-out cursor-pointer p-4 flex flex-col justify-between select-none",
+                  isCurrent
+                    ? "opacity-100 translate-x-0 z-10 pointer-events-auto"
+                    : index < currentSlide
+                    ? "opacity-0 -translate-x-full z-0 pointer-events-none"
+                    : "opacity-0 translate-x-full z-0 pointer-events-none"
+                )}
               >
-                <span>{isRTL ? "طلب الآن" : "Buy now"}</span>
-                <span>•</span>
-                <span>
-                  {parseFloat(featuredProduct.price).toFixed(0)} {t("currency_egp")}
-                </span>
-              </button>
-            </div>
-          </div>
+                {/* Top Row: Label + Pagination Dots (---) */}
+                <div className="relative z-10 flex items-center justify-between">
+                  <span className="text-[10px] font-mono uppercase tracking-widest text-cyan-400 font-bold flex items-center gap-1 bg-black/50 backdrop-blur-md px-2 py-0.5 rounded-md border border-cyan-500/20">
+                    <Sparkles className="w-3 h-3 text-cyan-400" />
+                    TODAY&apos;S PICK
+                  </span>
 
-          {/* Background image overlay */}
-          <div className="absolute inset-0 z-0 opacity-20 group-hover:opacity-30 transition-opacity">
-            <img
-              src={getProductCoverUrl(featuredProduct)}
-              alt="Featured"
-              className="w-full h-full object-cover"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#0a0f1d] via-[#101726]/80 to-transparent" />
-          </div>
+                  {/* Pagination Dots like Verifier Bot (---) */}
+                  <div className="flex items-center gap-1.5 bg-black/50 backdrop-blur-md px-2 py-1 rounded-full border border-white/10">
+                    {featuredProducts.map((_, dotIdx) => (
+                      <button
+                        key={dotIdx}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          haptic.selection();
+                          setCurrentSlide(dotIdx);
+                        }}
+                        className={clsx(
+                          "transition-all duration-300 rounded-full h-1.5",
+                          dotIdx === currentSlide
+                            ? "w-6 bg-blue-500 shadow-sm shadow-blue-500/50"
+                            : "w-1.5 bg-white/30 hover:bg-white/50"
+                        )}
+                        aria-label={`Slide ${dotIdx + 1}`}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                {/* Middle: Product Title & Duration */}
+                <div className="relative z-10 space-y-1 my-auto">
+                  <h2 className="text-base sm:text-lg font-black text-white leading-snug line-clamp-2 max-w-[85%] drop-shadow-md">
+                    {prod.display_name}
+                  </h2>
+                  <p className="text-[11px] text-slate-300 font-medium">
+                    {prod.duration || (prod.is_team_invite ? "Team Invite Link" : "Instant Activation")}
+                  </p>
+                </div>
+
+                {/* Bottom Row: Stock count + Buy Button */}
+                <div className="relative z-10 flex items-center justify-between pt-1">
+                  <div className="flex items-center gap-1.5">
+                    {prod.in_stock && prod.available_quantity > 0 ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400 font-semibold bg-black/60 backdrop-blur-md px-2.5 py-0.5 rounded-lg border border-emerald-500/30">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                        <span>
+                          {prod.available_quantity} {isRTL ? "متبقي" : "left"}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-rose-400 font-semibold bg-black/60 backdrop-blur-md px-2.5 py-0.5 rounded-lg border border-rose-500/30">
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
+                        <span>{isRTL ? "نفد المخزون" : "Sold out"}</span>
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleOpenProduct(prod);
+                    }}
+                    className="px-4 py-1.5 rounded-full bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-bold text-xs shadow-lg shadow-blue-600/40 flex items-center gap-1.5 transition-all"
+                  >
+                    <span>{isRTL ? "طلب الآن" : "Buy now"}</span>
+                    <span>•</span>
+                    <span>
+                      {parseFloat(prod.price).toFixed(0)} {t("currency_egp")}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Background image overlay */}
+                <div className="absolute inset-0 z-0">
+                  <img
+                    src={getProductCoverUrl(prod)}
+                    alt={prod.display_name}
+                    className="w-full h-full object-cover"
+                    onError={(e) => {
+                      (e.target as HTMLElement).style.display = "none";
+                    }}
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#0e1320] via-[#0e1320]/80 to-[#0e1320]/45" />
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -347,12 +469,21 @@ export default function MarketHomePage() {
                       </span>
                     </div>
 
-                    {/* Stock status indicator */}
+                    {/* Stock status indicator - matching Verifier Bot style */}
                     <div className="flex items-center gap-1">
-                      <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded-md border border-emerald-500/20 font-medium">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                        <span>{p.in_stock ? "In Stock" : "Limited"}</span>
-                      </span>
+                      {p.in_stock && p.available_quantity > 0 ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-500/25 font-semibold">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                          <span>
+                            {p.available_quantity} {isRTL ? "متبقي" : "left"}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-[10px] text-rose-400 bg-rose-500/10 px-2 py-0.5 rounded-md border border-rose-500/25 font-medium">
+                          <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
+                          <span>{isRTL ? "نفد" : "Sold out"}</span>
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -375,6 +506,12 @@ export default function MarketHomePage() {
         isOpen={isCheckoutOpen}
         onClose={() => setIsCheckoutOpen(false)}
         plan={checkoutPlan}
+      />
+
+      {/* Egyptian Wallets Payment Guide Modal */}
+      <PaymentGuideModal
+        isOpen={isPaymentGuideOpen}
+        onClose={() => setIsPaymentGuideOpen(false)}
       />
     </div>
   );

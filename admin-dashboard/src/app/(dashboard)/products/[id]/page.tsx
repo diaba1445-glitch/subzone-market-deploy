@@ -27,6 +27,7 @@ import {
   ExternalLink,
   ShieldAlert,
   Info,
+  Sparkles,
 } from "lucide-react";
 
 interface ProductEditFormProps {
@@ -47,6 +48,9 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
   );
   const [storeVisible, setStoreVisible] = useState(product.store_visible);
   const [isActive, setIsActive] = useState(product.is_active);
+  const [isFeatured, setIsFeatured] = useState<boolean>(
+    Boolean(product.is_featured || (product.product_metadata as any)?.is_featured || (product.product_metadata as any)?.todays_pick)
+  );
 
   const [formError, setFormError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -79,6 +83,7 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
       broadcast_image_url: broadcastImageUrl.trim() ? broadcastImageUrl.trim() : null,
       store_visible: storeVisible,
       is_active: isActive,
+      is_featured: isFeatured,
     });
   };
 
@@ -257,6 +262,34 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
                   aria-hidden="true"
                   className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
                     isActive ? "translate-x-5" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between p-3 rounded-xl bg-slate-950/50 border border-slate-800 sm:col-span-2">
+              <div>
+                <span className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>Today&apos;s Pick (Mini App Hero Slider)</span>
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  Feature this product in the top auto-sliding carousel on the customer Telegram Mini App
+                </span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={isFeatured}
+                onClick={() => setIsFeatured(!isFeatured)}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                  isFeatured ? "bg-amber-500" : "bg-slate-700"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                    isFeatured ? "translate-x-5" : "translate-x-0"
                   }`}
                 />
               </button>

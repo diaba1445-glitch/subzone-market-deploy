@@ -230,6 +230,30 @@ export function ProductDrawer({
               <ShieldCheck className="w-3.5 h-3.5" />
               100% Guaranteed
             </span>
+            <span
+              className={clsx(
+                "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border",
+                product.in_stock && product.available_quantity > 0
+                  ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/20"
+                  : "bg-rose-500/10 text-rose-300 border-rose-500/20"
+              )}
+            >
+              <span
+                className={clsx(
+                  "w-1.5 h-1.5 rounded-full",
+                  product.in_stock && product.available_quantity > 0
+                    ? "bg-emerald-400 animate-pulse"
+                    : "bg-rose-400"
+                )}
+              />
+              <span>
+                {product.in_stock && product.available_quantity > 0
+                  ? `${product.available_quantity} ${isRTL ? "متبقي" : "left"}`
+                  : isRTL
+                  ? "نفد المخزون"
+                  : "Out of stock"}
+              </span>
+            </span>
           </div>
 
           {/* Structured & Clean Product Description */}

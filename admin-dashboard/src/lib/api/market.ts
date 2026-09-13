@@ -5,6 +5,12 @@ import {
   MarketCheckoutResult,
   MarketConfig,
   MarketCustomerProfile,
+  MarketGiveaway,
+  MarketGiveawayDetail,
+  GiveawayPickResult,
+  PromoRedeemResult,
+  LuckyBoxesInfo,
+  OpenLuckyBoxResult,
   MarketOrderDetail,
   MarketOrderSummary,
   MarketProduct,
@@ -144,4 +150,43 @@ export async function cancelCustomerOrder(orderId: number): Promise<{ ok: boolea
 
 export async function getCustomerAccount(): Promise<MarketAccountInfo> {
   return request<MarketAccountInfo>("/account");
+}
+
+export async function getMarketGiveaways(): Promise<MarketGiveaway[]> {
+  return request<MarketGiveaway[]>("/giveaways");
+}
+
+export async function getMarketGiveawayDetail(giveawayId: number): Promise<MarketGiveawayDetail> {
+  return request<MarketGiveawayDetail>(`/giveaways/${giveawayId}`);
+}
+
+export async function pickGiveawayTicket(
+  giveawayId: number,
+  ticketNumber: number
+): Promise<GiveawayPickResult> {
+  return request<GiveawayPickResult>(`/giveaways/${giveawayId}/pick`, {
+    method: "POST",
+    body: JSON.stringify({ ticket_number: ticketNumber }),
+  });
+}
+
+export async function redeemStandalonePromoCode(code: string): Promise<PromoRedeemResult> {
+  return request<PromoRedeemResult>("/promocodes/redeem", {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
+}
+
+export async function getLuckyBoxes(): Promise<LuckyBoxesInfo> {
+  return request<LuckyBoxesInfo>("/referrals/boxes");
+}
+
+export async function openLuckyBox(
+  tier: "SILVER" | "GOLD",
+  boxNumber: number
+): Promise<OpenLuckyBoxResult> {
+  return request<OpenLuckyBoxResult>("/referrals/boxes/open", {
+    method: "POST",
+    body: JSON.stringify({ tier, box_number: boxNumber }),
+  });
 }

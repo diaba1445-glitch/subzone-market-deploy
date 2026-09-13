@@ -208,6 +208,7 @@ class AdminProductListItem(BaseModel):
     duration: str | None = None
     delivery_type: str | None = None
     broadcast_image_url: str | None = None
+    is_featured: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -248,6 +249,7 @@ class AdminProductCreateRequest(BaseModel):
     duration: str | None = Field(default=None, max_length=120)
     delivery_type: str | None = Field(default=None, max_length=120)
     broadcast_image_url: str | None = Field(default=None, max_length=500)
+    is_featured: bool = False
 
 
 class AdminProductUpdateRequest(BaseModel):
@@ -263,6 +265,7 @@ class AdminProductUpdateRequest(BaseModel):
     is_active: bool | None = None
     display_order: int | None = None
     broadcast_image_url: str | None = Field(default=None, max_length=500)
+    is_featured: bool | None = None
 
 
 

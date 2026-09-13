@@ -145,6 +145,12 @@ class Product(Base):
         meta = self.product_metadata or {}
         return meta.get("broadcast_image_url") or meta.get("image_url") or meta.get("banner_url")
 
+    @property
+    def is_featured(self) -> bool:
+        """Whether this product is featured in the Mini App Today's Pick slider."""
+        meta = self.product_metadata or {}
+        return bool(meta.get("is_featured") or meta.get("todays_pick"))
+
 
 
 class ResourceProduct(Base):

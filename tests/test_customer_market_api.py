@@ -391,3 +391,132 @@ def test_market_checkout_and_orders(client, market_db: Session, monkeypatch):
     assert acc["orders_count"] == 1
     assert acc["referral_code"] != ""
     assert "ref_" in acc["referral_link"]
+    assert "available_silver_boxes" in acc
+    assert "available_gold_boxes" in acc
+
+
+def test_market_giveaways_and_pick_endpoints(client, market_db: Session):
+    test_client, settings = client
+    init_data = _build_valid_init_data(settings.telegram_bot_token, user_id=1234567)
+    auth_resp = test_client.post("/api/v1/market/auth/telegram", json={"init_data": init_data})
+    token = auth_resp.json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    from app.services.giveaway_service import GiveawayService
+
+    # Create & activate a giveaway
+    user = market_db.scalar(select(User).where(User.telegram_user_id == 1234567))
+    gw_svc = GiveawayService(market_db, settings)
+    gw = gw_svc.create_giveaway(
+        name="Summer ChatGPT Plus Giveaway",
+        description="Free ChatGPT Plus for 1 lucky winner",
+        product_id=1,
+        ticket_count=10,
+        winner_count=1,
+        created_by=user.id,
+    )
+    gw_svc.activate_giveaway(gw.id)
+    market_db.commit()
+
+    # 1. List giveaways
+    gw_list_resp = test_client.get("/api/v1/market/giveaways", headers=headers)
+    assert gw_list_resp.status_code == 200
+    giveaways = gw_list_resp.json()
+    assert len(giveaways) >= 1
+    target_gw = next(g for g in giveaways if g["id"] == gw.id)
+    assert target_gw["name"] == "Summer ChatGPT Plus Giveaway"
+    assert target_gw["ticket_count"] == 10
+    assert target_gw["win_probability_percent"] == 10.0
+
+    # 2. Get giveaway detail
+    detail_resp = test_client.get(f"/api/v1/market/giveaways/{gw.id}", headers=headers)
+    assert detail_resp.status_code == 200
+    detail = detail_resp.json()
+    assert detail["id"] == gw.id
+    assert "claimed_ticket_numbers" in detail
+
+    # 3. Pick lucky ticket
+    pick_resp = test_client.post(
+        f"/api/v1/market/giveaways/{gw.id}/pick",
+        headers=headers,
+        json={"ticket_number": 3},
+    )
+    assert pick_resp.status_code == 200
+    pick_data = pick_resp.json()
+    assert pick_data["ticket_number"] == 3
+    assert pick_data["type"] in ["WIN", "LOSS"]
+
+
+def test_market_standalone_promocode_redeem(client, market_db: Session):
+    test_client, settings = client
+    init_data = _build_valid_init_data(settings.telegram_bot_token, user_id=4567890)
+    auth_resp = test_client.post("/api/v1/market/auth/telegram", json={"init_data": init_data})
+    token = auth_resp.json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    from app.services.promocode_service import PromoCodeService
+
+    promo_svc = PromoCodeService(market_db)
+    promo_svc.create_promocode(
+        code="SUBZFREE2026",
+        reward_type="MESSAGE",
+        reward_message="🎉 Congratulations! Welcome to SubZone VIP.",
+        max_uses=10,
+        max_uses_per_user=1,
+    )
+    market_db.commit()
+
+    redeem_resp = test_client.post(
+        "/api/v1/market/promocodes/redeem",
+        headers=headers,
+        json={"code": "SUBZFREE2026"},
+    )
+    assert redeem_resp.status_code == 200
+    data = redeem_resp.json()
+    assert data["ok"] is True
+    assert "SubZone VIP" in data["message"]
+
+
+def test_market_referral_boxes_endpoints(client, market_db: Session):
+    test_client, settings = client
+    init_data = _build_valid_init_data(settings.telegram_bot_token, user_id=77881122)
+    auth_resp = test_client.post("/api/v1/market/auth/telegram", json={"init_data": init_data})
+    token = auth_resp.json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # 1. Get lucky boxes info
+    boxes_resp = test_client.get("/api/v1/market/referrals/boxes", headers=headers)
+    assert boxes_resp.status_code == 200
+    data = boxes_resp.json()
+    assert "available_silver" in data
+    assert "available_gold" in data
+
+    # 2. Try to open box without available chances -> returns 400 Bad Request
+    open_fail_resp = test_client.post(
+        "/api/v1/market/referrals/boxes/open",
+        headers=headers,
+        json={"tier": "SILVER", "box_number": 1},
+    )
+    assert open_fail_resp.status_code == 400
+
+    # 3. Seed an available chance and open it
+    user = market_db.scalar(select(User).where(User.telegram_user_id == 77881122))
+    from app.models import ReferralChance
+    chance = ReferralChance(
+        user_id=user.id,
+        tier="SILVER",
+        status="AVAILABLE",
+    )
+    market_db.add(chance)
+    market_db.commit()
+
+    open_ok_resp = test_client.post(
+        "/api/v1/market/referrals/boxes/open",
+        headers=headers,
+        json={"tier": "SILVER", "box_number": 2},
+    )
+    assert open_ok_resp.status_code == 200
+    open_data = open_ok_resp.json()
+    assert open_data["ok"] is True
+    assert open_data["tier"] == "SILVER"
+    assert open_data["box_number"] == 2

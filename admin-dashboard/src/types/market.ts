@@ -23,6 +23,7 @@ export interface MarketProduct {
   platform_key: string | null;
   custom_emoji_id: string | null;
   is_team_invite: boolean;
+  is_featured?: boolean;
 }
 
 export interface MarketProductDetail extends MarketProduct {
@@ -128,6 +129,8 @@ export interface MarketAccountInfo {
   referral_link: string;
   referrals_count: number;
   referral_reward_balance: string;
+  available_silver_boxes: number;
+  available_gold_boxes: number;
 }
 
 export interface MarketWalletConfig {
@@ -144,6 +147,62 @@ export interface MarketConfig {
   currency: string;
   bot_username: string;
   support_username: string;
+  support_url: string;
   miniapp_url: string;
   wallets: MarketWalletConfig[];
+}
+
+export interface MarketGiveaway {
+  id: number;
+  name: string;
+  description: string | null;
+  prize_product_id: number | null;
+  prize_name: string;
+  prize_image_url: string | null;
+  ticket_count: number;
+  winner_count: number;
+  win_probability_percent: number;
+  status: string;
+  starts_at: string | null;
+  ends_at: string | null;
+  is_winner: boolean;
+  is_cooldown: boolean;
+  remaining_cooldown_seconds: number;
+  available_chances: number;
+}
+
+export interface MarketGiveawayDetail extends MarketGiveaway {
+  claimed_ticket_numbers: number[];
+}
+
+export interface GiveawayPickResult {
+  type: "WIN" | "LOSS" | "COOLDOWN_ACTIVE" | "ALREADY_CLAIMED" | "ALREADY_WON" | "EXPIRED_OR_ENDED";
+  message: string;
+  ticket_number: number;
+  remaining_cooldown_seconds: number;
+  remaining_chances: number;
+  prize_name?: string | null;
+  winner_order_id?: number | null;
+}
+
+export interface PromoRedeemResult {
+  ok: boolean;
+  message: string;
+  reward_type?: string | null;
+  reward_details: Record<string, any>;
+}
+
+export interface LuckyBoxesInfo {
+  available_silver: number;
+  available_gold: number;
+  friends_joined: number;
+  friends_purchased: number;
+}
+
+export interface OpenLuckyBoxResult {
+  ok: boolean;
+  result: "WIN" | "LOSS";
+  tier: "SILVER" | "GOLD";
+  box_number: number;
+  reward_details: string;
 }

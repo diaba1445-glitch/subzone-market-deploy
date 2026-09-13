@@ -48,6 +48,7 @@ import {
   Zap,
   AlertCircle,
   Wallet,
+  Sparkles,
 } from "lucide-react";
 
 export default function ProductsPage() {
@@ -731,6 +732,12 @@ export default function ProductsPage() {
                               className="font-medium text-slate-100 hover:text-indigo-400 transition-colors flex items-center gap-1.5"
                             >
                               <span>{p.custom_name || p.name}</span>
+                              {p.is_featured && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold" title="Featured in Mini App Today's Pick slider">
+                                  <Sparkles className="w-2.5 h-2.5 text-amber-400" />
+                                  <span>Today&apos;s Pick</span>
+                                </span>
+                              )}
                             </Link>
                             {p.custom_name && (
                               <span className="text-[11px] text-slate-500 block truncate max-w-xs">

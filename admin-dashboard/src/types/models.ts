@@ -50,6 +50,7 @@ export interface AdminProductListItem {
   is_active: boolean;
   has_price_override?: boolean;
   broadcast_image_url?: string | null;
+  is_featured?: boolean;
 }
 
 export interface AdminProductDetail {
@@ -71,6 +72,7 @@ export interface AdminProductDetail {
   duration?: string | null;
   delivery_type?: string | null;
   broadcast_image_url?: string | null;
+  is_featured?: boolean;
   product_metadata: Record<string, unknown>;
   pricing_breakdown?: ProductPriceBreakdown | null;
   created_at?: string;

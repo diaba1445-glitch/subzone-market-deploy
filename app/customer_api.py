@@ -21,7 +21,18 @@ from sqlalchemy.orm import Session
 
 from .config import Settings, get_settings
 from .db import get_db
-from .models import Category, Order, Payment, Product, PromoCode, User
+from .models import (
+    Category,
+    Giveaway,
+    GiveawayTicket,
+    GiveawayWinner,
+    Order,
+    Payment,
+    Product,
+    PromoCode,
+    ReferralChance,
+    User,
+)
 from .pricing import money
 from .providers.payment_gateway import Sha7nawyPaymentProvider
 from .services.capacity import SupplierCapacityService
@@ -33,6 +44,7 @@ from .services.customer_auth import (
     get_token_secret,
     validate_telegram_init_data,
 )
+from .services.giveaway_service import AttemptResultType, GiveawayService
 from .services.orders import CheckoutError, OrderService
 from .services.promocode_service import PromoCodeService
 from .services.referral_service import ReferralService
@@ -118,6 +130,7 @@ class MarketProductItemResponse(BaseModel):
     platform_key: str | None = None
     custom_emoji_id: str | None = None
     is_team_invite: bool = False
+    is_featured: bool = False
 
 
 class MarketProductDetailResponse(MarketProductItemResponse):
@@ -216,6 +229,8 @@ class MarketAccountResponse(BaseModel):
     referral_link: str = ""
     referrals_count: int = 0
     referral_reward_balance: Decimal = Decimal("0.00")
+    available_silver_boxes: int = 0
+    available_gold_boxes: int = 0
 
 
 class MarketConfigResponse(BaseModel):
@@ -224,8 +239,77 @@ class MarketConfigResponse(BaseModel):
     currency: str = "EGP"
     bot_username: str
     support_username: str
+    support_url: str = ""
     miniapp_url: str
     wallets: list[dict[str, str]]
+
+
+class MarketGiveawaySummary(BaseModel):
+    id: int
+    name: str
+    description: str | None = None
+    prize_product_id: int | None = None
+    prize_name: str
+    prize_image_url: str | None = None
+    ticket_count: int
+    winner_count: int
+    win_probability_percent: float
+    status: str
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    is_winner: bool = False
+    is_cooldown: bool = False
+    remaining_cooldown_seconds: int = 0
+    available_chances: int = 0
+
+
+class MarketGiveawayDetailResponse(MarketGiveawaySummary):
+    claimed_ticket_numbers: list[int] = []
+
+
+class GiveawayPickRequest(BaseModel):
+    ticket_number: int = Field(..., ge=1, le=100)
+
+
+class GiveawayPickResponse(BaseModel):
+    type: str  # WIN, LOSS, COOLDOWN_ACTIVE, ALREADY_CLAIMED, ALREADY_WON, EXPIRED_OR_ENDED
+    message: str
+    ticket_number: int
+    remaining_cooldown_seconds: int = 0
+    remaining_chances: int = 0
+    prize_name: str | None = None
+    winner_order_id: int | None = None
+
+
+class PromoRedeemRequest(BaseModel):
+    code: str = Field(..., min_length=1, max_length=64)
+
+
+class PromoRedeemResponse(BaseModel):
+    ok: bool
+    message: str
+    reward_type: str | None = None
+    reward_details: dict[str, Any] = {}
+
+
+class LuckyBoxesResponse(BaseModel):
+    available_silver: int = 0
+    available_gold: int = 0
+    friends_joined: int = 0
+    friends_purchased: int = 0
+
+
+class OpenLuckyBoxRequest(BaseModel):
+    tier: str = Field(..., pattern="^(SILVER|GOLD)$")
+    box_number: int = Field(..., ge=1, le=3)
+
+
+class OpenLuckyBoxResponse(BaseModel):
+    ok: bool
+    result: str  # "WIN" | "LOSS"
+    tier: str
+    box_number: int
+    reward_details: str
 
 
 # ---------------------------------------------------------------------------
@@ -307,12 +391,15 @@ def get_market_config(settings: Settings = Depends(get_settings)) -> MarketConfi
             "badge": "ET",
         },
     ]
+    support_handle = (settings.support_username or "").strip().lstrip("@")
+    support_url = f"https://t.me/{support_handle}" if support_handle else ""
     return MarketConfigResponse(
         app_name=settings.app_name,
         app_version=settings.app_version,
         currency="EGP",
         bot_username=settings.telegram_bot_token.split(":")[0] if settings.telegram_bot_token else "SubZoneBot",
-        support_username=settings.support_username.lstrip("@"),
+        support_username=support_handle,
+        support_url=support_url,
         miniapp_url=settings.get_effective_miniapp_url(),
         wallets=wallets,
     )
@@ -400,11 +487,18 @@ def get_market_products(
     for p in products:
         cap = capacities.get(p.id)
         in_stock = cap.is_purchasable if cap else p.availability
-        avail_qty = cap.available_quantity if cap else 99
+        avail_qty = cap.available_quantity if cap else 10
         effective_price = resolve_final_price(p)
 
         meta = p.product_metadata or {}
         supplier_raw = meta.get("supplier_raw") or {}
+        meta_stock = meta.get("supplier_stock") if meta.get("supplier_stock") is not None else supplier_raw.get("stock")
+        if meta_stock is not None:
+            try:
+                avail_qty = int(meta_stock)
+            except (ValueError, TypeError):
+                pass
+
         is_team_invite = (
             str(supplier_raw.get("reseller_product_type") or "").lower() == "team_invite"
             or str(p.delivery_type or "").lower() == "team_invite"
@@ -433,6 +527,7 @@ def get_market_products(
                 platform_key=platform_key,
                 custom_emoji_id=custom_emoji_id,
                 is_team_invite=is_team_invite,
+                is_featured=p.is_featured,
             )
         )
 
@@ -497,6 +592,7 @@ def get_market_product_details(
         platform_key=normalize_platform_name(product.display_name),
         custom_emoji_id=get_product_custom_emoji_id(product.display_name),
         is_team_invite=is_team_invite,
+        is_featured=product.is_featured,
         instructions=instructions,
         required_inputs=required_inputs,
     )
@@ -770,4 +866,239 @@ def get_customer_account(
         referral_link=ref_link,
         referrals_count=dash["friends_joined"],
         referral_reward_balance=Decimal(str(dash["friends_purchased"])),
+        available_silver_boxes=dash["available_silver"],
+        available_gold_boxes=dash["available_gold"],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Giveaways & Lucky Numbers Endpoints
+# ---------------------------------------------------------------------------
+
+
+@router.get("/giveaways", response_model=list[MarketGiveawaySummary])
+def get_market_giveaways(
+    customer: User = Depends(get_optional_customer),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> list[MarketGiveawaySummary]:
+    """List active giveaway campaigns and customer participation/cooldown status."""
+    gw_svc = GiveawayService(db, settings)
+    active_gws = gw_svc.get_active_giveaways()
+    ref_svc = ReferralService(db, settings)
+
+    results = []
+    for gw in active_gws:
+        prob = (gw.winner_count / gw.ticket_count) * 100 if gw.ticket_count > 0 else 0.0
+        prize_name = gw.product.display_name if gw.product else gw.name
+        prize_img = gw.product.broadcast_image_url if gw.product else None
+
+        is_winner = False
+        is_cooldown = False
+        rem_cooldown = 0
+        avail_chances = 0
+
+        if customer:
+            participant = gw_svc.get_user_participation(gw.id, customer.id)
+            if participant and participant.is_winner:
+                is_winner = True
+            rem_cooldown = gw_svc.get_remaining_cooldown(gw.id, customer.id)
+            if rem_cooldown > 0:
+                is_cooldown = True
+            avail_chances = ref_svc.get_available_giveaway_chances_count(customer.id, gw.id)
+
+        results.append(
+            MarketGiveawaySummary(
+                id=gw.id,
+                name=gw.name,
+                description=clean_telegram_markup(gw.description),
+                prize_product_id=gw.product_id,
+                prize_name=prize_name,
+                prize_image_url=prize_img,
+                ticket_count=gw.ticket_count,
+                winner_count=gw.winner_count,
+                win_probability_percent=round(prob, 1),
+                status=gw.status,
+                starts_at=gw.starts_at,
+                ends_at=gw.ends_at,
+                is_winner=is_winner,
+                is_cooldown=is_cooldown,
+                remaining_cooldown_seconds=rem_cooldown,
+                available_chances=avail_chances,
+            )
+        )
+    return results
+
+
+@router.get("/giveaways/{giveaway_id}", response_model=MarketGiveawayDetailResponse)
+def get_market_giveaway_detail(
+    giveaway_id: int,
+    customer: User = Depends(get_optional_customer),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> MarketGiveawayDetailResponse:
+    """Detailed view of a giveaway campaign including claimed ticket numbers."""
+    gw_svc = GiveawayService(db, settings)
+    gw = gw_svc.get_giveaway(giveaway_id)
+    if not gw or gw.status != "ACTIVE":
+        raise HTTPException(status_code=404, detail="Giveaway not found or not active")
+
+    prob = (gw.winner_count / gw.ticket_count) * 100 if gw.ticket_count > 0 else 0.0
+    prize_name = gw.product.display_name if gw.product else gw.name
+    prize_img = gw.product.broadcast_image_url if gw.product else None
+
+    # Get claimed ticket numbers
+    claimed_tickets = list(
+        db.scalars(
+            select(GiveawayTicket.number).where(
+                GiveawayTicket.giveaway_id == gw.id,
+                GiveawayTicket.claimed_by_user_id.isnot(None),
+            )
+        )
+    )
+
+    is_winner = False
+    is_cooldown = False
+    rem_cooldown = 0
+    avail_chances = 0
+
+    if customer:
+        ref_svc = ReferralService(db, settings)
+        participant = gw_svc.get_user_participation(gw.id, customer.id)
+        if participant and participant.is_winner:
+            is_winner = True
+        rem_cooldown = gw_svc.get_remaining_cooldown(gw.id, customer.id)
+        if rem_cooldown > 0:
+            is_cooldown = True
+        avail_chances = ref_svc.get_available_giveaway_chances_count(customer.id, gw.id)
+
+    return MarketGiveawayDetailResponse(
+        id=gw.id,
+        name=gw.name,
+        description=clean_telegram_markup(gw.description),
+        prize_product_id=gw.product_id,
+        prize_name=prize_name,
+        prize_image_url=prize_img,
+        ticket_count=gw.ticket_count,
+        winner_count=gw.winner_count,
+        win_probability_percent=round(prob, 1),
+        status=gw.status,
+        starts_at=gw.starts_at,
+        ends_at=gw.ends_at,
+        is_winner=is_winner,
+        is_cooldown=is_cooldown,
+        remaining_cooldown_seconds=rem_cooldown,
+        available_chances=avail_chances,
+        claimed_ticket_numbers=claimed_tickets,
+    )
+
+
+@router.post("/giveaways/{giveaway_id}/pick", response_model=GiveawayPickResponse)
+def pick_giveaway_ticket(
+    giveaway_id: int,
+    body: GiveawayPickRequest,
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> GiveawayPickResponse:
+    """Submit a lucky ticket number attempt for an active giveaway."""
+    gw_svc = GiveawayService(db, settings)
+    result = gw_svc.process_ticket_attempt(giveaway_id, customer.id, body.ticket_number)
+
+    prize_name = None
+    winner_order_id = None
+    if result.type == AttemptResultType.WIN:
+        gw = gw_svc.get_giveaway(giveaway_id)
+        prize_name = gw.product.display_name if gw and gw.product else (gw.name if gw else "Prize")
+        winner_order_id = result.winner_id
+
+    ref_svc = ReferralService(db, settings)
+    rem_chances = ref_svc.get_available_giveaway_chances_count(customer.id, giveaway_id)
+
+    return GiveawayPickResponse(
+        type=result.type.value,
+        message=result.message,
+        ticket_number=body.ticket_number,
+        remaining_cooldown_seconds=result.remaining_cooldown_seconds,
+        remaining_chances=rem_chances,
+        prize_name=prize_name,
+        winner_order_id=winner_order_id,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Standalone Promo & Gift Code Redemption
+# ---------------------------------------------------------------------------
+
+
+@router.post("/promocodes/redeem", response_model=PromoRedeemResponse)
+def redeem_standalone_promocode(
+    body: PromoRedeemRequest,
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> PromoRedeemResponse:
+    """Directly redeem a promo code / gift voucher for free products, tickets, or balance."""
+    promosvc = PromoCodeService(db, settings)
+    ok, msg, details = promosvc.redeem_promo_code(body.code, customer.id)
+    rew_type = details.get("reward_type")
+    return PromoRedeemResponse(
+        ok=ok,
+        message=msg,
+        reward_type=rew_type,
+        reward_details=details,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Lucky Mystery Boxes (Referral Rewards)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/referrals/boxes", response_model=LuckyBoxesResponse)
+def get_lucky_boxes(
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> LuckyBoxesResponse:
+    """Retrieve available Silver & Gold mystery boxes count for customer."""
+    ref_svc = ReferralService(db, settings)
+    dash = ref_svc.get_user_dashboard(customer.telegram_user_id)
+    return LuckyBoxesResponse(
+        available_silver=dash["available_silver"],
+        available_gold=dash["available_gold"],
+        friends_joined=dash["friends_joined"],
+        friends_purchased=dash["friends_purchased"],
+    )
+
+
+@router.post("/referrals/boxes/open", response_model=OpenLuckyBoxResponse)
+def open_lucky_box(
+    body: OpenLuckyBoxRequest,
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> OpenLuckyBoxResponse:
+    """Open a mystery lucky box (Box 1, 2, or 3) from customer's Silver or Gold boxes."""
+    chance = db.scalar(
+        select(ReferralChance)
+        .where(
+            ReferralChance.user_id == customer.id,
+            ReferralChance.tier == body.tier,
+            ReferralChance.status == "AVAILABLE",
+        )
+        .order_by(ReferralChance.id.asc())
+    )
+    if not chance:
+        raise HTTPException(status_code=400, detail=f"No available {body.tier.lower()} boxes to open.")
+
+    ref_svc = ReferralService(db, settings)
+    res = ref_svc.claim_chance(user_id=customer.id, chance_id=chance.id, chosen_box=body.box_number)
+
+    return OpenLuckyBoxResponse(
+        ok=True,
+        result=res["result"],
+        tier=res["tier"],
+        box_number=body.box_number,
+        reward_details=res["reward_details"],
     )
