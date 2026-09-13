@@ -498,13 +498,6 @@ def get_market_products(
                 in_stock = avail_qty > 0
             except (ValueError, TypeError):
                 pass
-        else:
-            meta_stock = meta.get("supplier_stock") if meta.get("supplier_stock") is not None else supplier_raw.get("stock")
-            if meta_stock is not None:
-                try:
-                    avail_qty = int(meta_stock)
-                except (ValueError, TypeError):
-                    pass
 
         is_team_invite = (
             str(supplier_raw.get("reseller_product_type") or "").lower() == "team_invite"
@@ -566,13 +559,6 @@ def get_market_product_details(
             in_stock = avail_qty > 0
         except (ValueError, TypeError):
             pass
-    else:
-        meta_stock = meta.get("supplier_stock") if meta.get("supplier_stock") is not None else supplier_raw.get("stock")
-        if meta_stock is not None:
-            try:
-                avail_qty = int(meta_stock)
-            except (ValueError, TypeError):
-                pass
 
     is_team_invite = (
         str(supplier_raw.get("reseller_product_type") or "").lower() == "team_invite"

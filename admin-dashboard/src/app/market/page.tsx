@@ -484,7 +484,9 @@ export default function MarketHomePage() {
                       ) : (
                         <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-500/20 font-medium">
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                          <span>{isRTL ? "متوفر" : "In stock"}</span>
+                          <span>
+                            {p.available_quantity} {isRTL ? "متوفر" : "in stock"}
+                          </span>
                         </span>
                       )}
                     </div>

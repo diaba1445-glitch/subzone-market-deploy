@@ -250,9 +250,7 @@ export function ProductDrawer({
                 {product.in_stock && product.available_quantity > 0
                   ? product.available_quantity <= 10
                     ? `${product.available_quantity} ${isRTL ? "متبقي" : "left"}`
-                    : isRTL
-                    ? "متوفر"
-                    : "In stock"
+                    : `${product.available_quantity} ${isRTL ? "متوفر" : "in stock"}`
                   : isRTL
                   ? "نفد المخزون"
                   : "Out of stock"}
@@ -322,9 +320,10 @@ export function ProductDrawer({
                 type="button"
                 onClick={() => {
                   haptic.impact("light");
-                  setQuantity((q) => Math.min(10, q + 1));
+                  const maxQty = Math.min(10, Math.max(1, product.available_quantity || 1));
+                  setQuantity((q) => Math.min(maxQty, q + 1));
                 }}
-                disabled={quantity >= 10}
+                disabled={quantity >= Math.min(10, Math.max(1, product.available_quantity || 1))}
                 className="w-8 h-8 rounded-lg bg-slate-800 text-slate-200 flex items-center justify-center disabled:opacity-30 disabled:cursor-not-allowed hover:bg-slate-700 active:scale-95 transition-all"
               >
                 <Plus className="w-4 h-4" />
@@ -409,10 +408,17 @@ export function ProductDrawer({
         <div className="p-4 border-t border-slate-800/80 bg-[#101727]/90 safe-area-bottom">
           <button
             type="button"
+            disabled={!product.in_stock || product.available_quantity <= 0}
             onClick={handleProceed}
-            className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-indigo-600 via-indigo-500 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-bold text-sm shadow-lg shadow-indigo-500/25 active:scale-[0.99] transition-all flex items-center justify-center gap-2"
+            className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-indigo-600 via-indigo-500 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-bold text-sm shadow-lg shadow-indigo-500/25 active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            <span>{t("proceed_to_payment")}</span>
+            <span>
+              {!product.in_stock || product.available_quantity <= 0
+                ? isRTL
+                  ? "نفد المخزون"
+                  : "Out of stock"
+                : t("proceed_to_payment")}
+            </span>
             <NextArrow className="w-4 h-4" />
           </button>
         </div>
