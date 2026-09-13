@@ -73,6 +73,7 @@ export interface AdminProductDetail {
   delivery_type?: string | null;
   broadcast_image_url?: string | null;
   is_featured?: boolean;
+  stock_override?: number | null;
   product_metadata: Record<string, unknown>;
   pricing_breakdown?: ProductPriceBreakdown | null;
   created_at?: string;

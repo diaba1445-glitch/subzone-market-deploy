@@ -51,6 +51,13 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
   const [isFeatured, setIsFeatured] = useState<boolean>(
     Boolean(product.is_featured || (product.product_metadata as any)?.is_featured || (product.product_metadata as any)?.todays_pick)
   );
+  const [stockOverride, setStockOverride] = useState<string>(
+    product.stock_override !== undefined && product.stock_override !== null
+      ? String(product.stock_override)
+      : (product.product_metadata as any)?.stock_override !== undefined && (product.product_metadata as any)?.stock_override !== null
+      ? String((product.product_metadata as any)?.stock_override)
+      : ""
+  );
 
   const [formError, setFormError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -74,6 +81,7 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
   const handleUpdateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+    const parsedStock = stockOverride.trim() !== "" ? parseInt(stockOverride.trim(), 10) : -1;
     updateMutation.mutate({
       custom_name: resetCustomName ? undefined : customName.trim() ? customName.trim() : undefined,
       reset_custom_name: resetCustomName,
@@ -84,6 +92,7 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
       store_visible: storeVisible,
       is_active: isActive,
       is_featured: isFeatured,
+      stock_override: isNaN(parsedStock) ? undefined : parsedStock,
     });
   };
 
@@ -265,6 +274,18 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
                   }`}
                 />
               </button>
+            </div>
+
+            <div className="space-y-1 sm:col-span-2">
+              <Input
+                label="Manual Stock Count Override (Leave blank for automatic)"
+                type="number"
+                min="0"
+                placeholder="e.g. 5 (Leave blank to use supplier automatic stock)"
+                value={stockOverride}
+                onChange={(e) => setStockOverride(e.target.value)}
+                helperText="Overrides the displayed inventory count in the Mini App (e.g. set to 5 to show '● 5 left'). If blank, uses automated supplier capacity."
+              />
             </div>
 
             <div className="flex items-center justify-between p-3 rounded-xl bg-slate-950/50 border border-slate-800 sm:col-span-2">

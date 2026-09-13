@@ -37,3 +37,12 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: #374163;
 }
+
+/* Telegram Mobile Safe Areas */
+.safe-area-bottom {
+  padding-bottom: max(14px, env(safe-area-inset-bottom, 14px));
+}
+
+.safe-area-top {
+  padding-top: max(12px, env(safe-area-inset-top, 12px));
+}

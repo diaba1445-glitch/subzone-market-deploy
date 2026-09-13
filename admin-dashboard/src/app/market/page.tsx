@@ -27,7 +27,7 @@ import clsx from "clsx";
 import { PaymentGuideModal } from "@/components/market/PaymentGuideModal";
 
 export default function MarketHomePage() {
-  const { t, user, isRTL, haptic } = useTelegram();
+  const { t, user, isRTL, haptic, lang, setLang } = useTelegram();
 
   const [categories, setCategories] = useState<MarketCategory[]>([]);
   const [products, setProducts] = useState<MarketProduct[]>([]);
@@ -165,7 +165,18 @@ export default function MarketHomePage() {
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              haptic.selection();
+              setLang(lang === "ar" ? "en" : "ar");
+            }}
+            className="px-2.5 py-1 rounded-full text-[11px] font-mono font-bold bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white border border-white/10 transition-colors uppercase shadow-sm"
+            title="Switch Language"
+          >
+            {lang === "ar" ? "EN" : "عربي"}
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -311,31 +322,15 @@ export default function MarketHomePage() {
                   </p>
                 </div>
 
-                {/* Bottom Row: Stock count + Buy Button */}
-                <div className="relative z-10 flex items-center justify-between pt-1">
-                  <div className="flex items-center gap-1.5">
-                    {prod.in_stock && prod.available_quantity > 0 ? (
-                      <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400 font-semibold bg-black/60 backdrop-blur-md px-2.5 py-0.5 rounded-lg border border-emerald-500/30">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                        <span>
-                          {prod.available_quantity} {isRTL ? "متبقي" : "left"}
-                        </span>
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-[11px] text-rose-400 font-semibold bg-black/60 backdrop-blur-md px-2.5 py-0.5 rounded-lg border border-rose-500/30">
-                        <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
-                        <span>{isRTL ? "نفد المخزون" : "Sold out"}</span>
-                      </span>
-                    )}
-                  </div>
-
+                {/* Bottom Row: Clean Buy Button matching Verifier Bot style */}
+                <div className="relative z-10 flex items-center justify-end pt-1">
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleOpenProduct(prod);
                     }}
-                    className="px-4 py-1.5 rounded-full bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-bold text-xs shadow-lg shadow-blue-600/40 flex items-center gap-1.5 transition-all"
+                    className="px-5 py-2 rounded-full bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-bold text-xs shadow-lg shadow-blue-600/40 flex items-center gap-1.5 transition-all"
                   >
                     <span>{isRTL ? "طلب الآن" : "Buy now"}</span>
                     <span>•</span>
@@ -417,22 +412,25 @@ export default function MarketHomePage() {
                   {/* Subtle dark vignette at the bottom */}
                   <div className="absolute inset-0 bg-gradient-to-t from-[#0e1320] via-transparent to-black/30" />
 
-                  {/* Top-left Badges (NEW / OFFICIAL) */}
-                  <div className="absolute top-2 left-2 flex items-center gap-1 z-10">
-                    <span className="bg-red-600 text-white font-black text-[9px] px-1.5 py-0.5 rounded shadow-sm">
-                      NEW
-                    </span>
-                    <span className="bg-emerald-600/95 backdrop-blur-sm text-white font-bold text-[9px] px-1.5 py-0.5 rounded shadow-sm flex items-center gap-0.5">
-                      <Check className="w-2.5 h-2.5" />
-                      OFFICIAL
-                    </span>
+                  {/* Top-left Badge (at most ONE badge to avoid collision) */}
+                  <div className="absolute top-2.5 left-2.5 z-10">
+                    {p.is_featured ? (
+                      <span className="bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 font-black text-[9px] px-2 py-0.5 rounded shadow-sm flex items-center gap-0.5">
+                        ★ HOT
+                      </span>
+                    ) : (
+                      <span className="bg-emerald-600/90 backdrop-blur-sm text-white font-bold text-[9px] px-2 py-0.5 rounded shadow-sm flex items-center gap-0.5">
+                        <Check className="w-2.5 h-2.5" />
+                        OFFICIAL
+                      </span>
+                    )}
                   </div>
 
                   {/* Delivery Pill overlay top-right */}
-                  <div className="absolute top-2 right-2 z-10">
+                  <div className="absolute top-2.5 right-2.5 z-10">
                     <span
                       className={clsx(
-                        "text-[9px] px-1.5 py-0.5 rounded-full font-semibold backdrop-blur-md shadow-sm",
+                        "text-[9px] px-2 py-0.5 rounded-full font-bold backdrop-blur-md shadow-sm",
                         isInvite
                           ? "bg-amber-500/80 text-white"
                           : "bg-indigo-600/80 text-white"
@@ -452,15 +450,15 @@ export default function MarketHomePage() {
                       {durationTag}
                     </p>
 
-                    {/* Product Title */}
-                    <h3 className="font-bold text-xs sm:text-sm text-white group-hover:text-indigo-300 transition-colors line-clamp-2 leading-snug">
+                    {/* Product Title with fixed min-height for uniform alignment */}
+                    <h3 className="font-bold text-xs sm:text-sm text-white group-hover:text-indigo-300 transition-colors line-clamp-2 leading-snug min-h-[2.25rem]">
                       {p.display_name}
                     </h3>
                   </div>
 
                   {/* Price & Stock Row */}
-                  <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between">
-                    <div>
+                  <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-1.5">
+                    <div className="shrink-0">
                       <span className="font-black text-indigo-400 text-sm sm:text-base font-mono">
                         {parseFloat(p.price).toFixed(0)}{" "}
                         <span className="text-[10px] font-normal text-slate-400">
@@ -469,19 +467,24 @@ export default function MarketHomePage() {
                       </span>
                     </div>
 
-                    {/* Stock status indicator - matching Verifier Bot style */}
-                    <div className="flex items-center gap-1">
-                      {p.in_stock && p.available_quantity > 0 ? (
-                        <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-500/25 font-semibold">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    {/* Stock status indicator - professional e-commerce thresholds */}
+                    <div className="shrink-0">
+                      {!p.in_stock || p.available_quantity <= 0 ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] text-rose-400 bg-rose-500/10 px-2 py-0.5 rounded-md border border-rose-500/20 font-medium">
+                          <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
+                          <span>{isRTL ? "نفد" : "Sold out"}</span>
+                        </span>
+                      ) : p.available_quantity <= 10 ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] text-amber-300 bg-amber-500/10 px-2 py-0.5 rounded-md border border-amber-500/25 font-semibold">
+                          <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
                           <span>
                             {p.available_quantity} {isRTL ? "متبقي" : "left"}
                           </span>
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 text-[10px] text-rose-400 bg-rose-500/10 px-2 py-0.5 rounded-md border border-rose-500/25 font-medium">
-                          <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
-                          <span>{isRTL ? "نفد" : "Sold out"}</span>
+                        <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-500/20 font-medium">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                          <span>{isRTL ? "متوفر" : "In stock"}</span>
                         </span>
                       )}
                     </div>

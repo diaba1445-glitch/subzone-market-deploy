@@ -354,6 +354,7 @@ def create_product(
         product_metadata={
             **({"broadcast_image_url": body.broadcast_image_url.strip()} if body.broadcast_image_url and body.broadcast_image_url.strip() else {}),
             **({"is_featured": True} if body.is_featured else {}),
+            **({"stock_override": body.stock_override} if body.stock_override is not None and body.stock_override >= 0 else {}),
         },
     )
     db.add(product)
@@ -568,6 +569,20 @@ def update_product(
                 meta.pop("todays_pick", None)
             product.product_metadata = meta
             changes["is_featured"] = {"from": old_featured, "to": body.is_featured}
+
+    # Manual Stock Override
+    if body.stock_override is not None:
+        meta = dict(product.product_metadata or {})
+        old_stock = meta.get("stock_override")
+        if body.stock_override < 0:
+            meta.pop("stock_override", None)
+            new_stock = None
+        else:
+            meta["stock_override"] = body.stock_override
+            new_stock = body.stock_override
+        if old_stock != new_stock:
+            product.product_metadata = meta
+            changes["stock_override"] = {"from": old_stock, "to": new_stock}
 
     db.commit()
     db.refresh(product)

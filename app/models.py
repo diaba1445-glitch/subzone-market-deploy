@@ -151,6 +151,18 @@ class Product(Base):
         meta = self.product_metadata or {}
         return bool(meta.get("is_featured") or meta.get("todays_pick"))
 
+    @property
+    def stock_override(self) -> int | None:
+        """Manual stock override for Mini App display (None = automatic capacity)."""
+        meta = self.product_metadata or {}
+        val = meta.get("stock_override")
+        if val is not None:
+            try:
+                return int(val)
+            except (ValueError, TypeError):
+                pass
+        return None
+
 
 
 class ResourceProduct(Base):

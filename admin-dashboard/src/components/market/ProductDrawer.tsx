@@ -248,7 +248,11 @@ export function ProductDrawer({
               />
               <span>
                 {product.in_stock && product.available_quantity > 0
-                  ? `${product.available_quantity} ${isRTL ? "متبقي" : "left"}`
+                  ? product.available_quantity <= 10
+                    ? `${product.available_quantity} ${isRTL ? "متبقي" : "left"}`
+                    : isRTL
+                    ? "متوفر"
+                    : "In stock"
                   : isRTL
                   ? "نفد المخزون"
                   : "Out of stock"}

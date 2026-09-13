@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { X, Wallet, HelpCircle, CheckCircle, ExternalLink, ShieldCheck, ArrowRight, ArrowLeft } from "lucide-react";
+import { X, Wallet, HelpCircle, ExternalLink, ShieldCheck, ArrowRight, ArrowLeft } from "lucide-react";
 import { useTelegram } from "@/context/TelegramContext";
 
 interface PaymentGuideModalProps {
@@ -27,17 +27,17 @@ export function PaymentGuideModal({
     ? [
         {
           num: "1",
-          title: "اختر اشتراكك والكمية",
-          desc: "تصفح باقات الذكاء الاصطناعي والتصميم واختر المدة المناسبة لك.",
+          title: "اختر اشتراكك والمدة",
+          desc: "تصفح باقات الذكاء الاصطناعي والتصميم واختر الباقة والمدة المناسبة لك.",
         },
         {
           num: "2",
           title: "أدخل رقم محفظتك الإلكترونية",
-          desc: "اكتب رقم محفظتك (فودافون كاش، أورنج، اتصالات، أو وي كاش) المكون من 11 رقماً.",
+          desc: "اكتب رقم محفظتك المكون من 11 رقماً (فودافون كاش، أورنج كاش، أو اتصالات كاش).",
         },
         {
           num: "3",
-          title: "تحويل المبلغ المحدد",
+          title: "تحويل المبلغ المحدد للمحفظة",
           desc: "ستظهر لك شاشة الدفع بالرقم المطلوب التحويل إليه والمبلغ الدقيق. قم بالتحويل من محفظتك.",
         },
         {
@@ -55,12 +55,12 @@ export function PaymentGuideModal({
         {
           num: "2",
           title: "Enter Wallet Phone Number",
-          desc: "Provide your 11-digit wallet number (Vodafone, Orange, Etisalat, or WE Cash).",
+          desc: "Provide your 11-digit wallet number (Vodafone Cash, Orange Cash, or Etisalat Cash).",
         },
         {
           num: "3",
           title: "Transfer the Exact Amount",
-          desc: "Transfer the specified order amount to the provided merchant number via your wallet app.",
+          desc: "Transfer the specified order amount to the provided merchant number via your mobile wallet.",
         },
         {
           num: "4",
@@ -69,11 +69,9 @@ export function PaymentGuideModal({
         },
       ];
 
-  const ArrowIcon = isRTL ? ArrowLeft : ArrowRight;
-
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-fadeIn"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fadeIn"
       dir={isRTL ? "rtl" : "ltr"}
     >
       <div className="relative w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl bg-slate-900 border border-white/10 p-6 shadow-2xl text-white">
@@ -90,8 +88,8 @@ export function PaymentGuideModal({
         </button>
 
         {/* Header */}
-        <div className="flex items-center gap-3 mb-6">
-          <div className="w-12 h-12 rounded-2xl bg-primary/20 border border-primary/30 flex items-center justify-center text-primary">
+        <div className="flex items-center gap-3 mb-5">
+          <div className="w-12 h-12 rounded-2xl bg-primary/20 border border-primary/30 flex items-center justify-center text-primary shrink-0">
             <Wallet className="w-6 h-6" />
           </div>
           <div>
@@ -104,33 +102,32 @@ export function PaymentGuideModal({
           </div>
         </div>
 
-        {/* Supported Wallets Badges */}
-        <div className="mb-6">
-          <p className="text-xs font-semibold text-slate-400 mb-2">
-            {isRTL ? "المحافظ المدعومة:" : "Supported Wallets:"}
+        {/* Supported Wallets: strictly the 3 genuine Egyptian Mobile Wallets */}
+        <div className="mb-5">
+          <p className="text-xs font-semibold text-slate-400 mb-2.5">
+            {isRTL ? "المحافظ المعتمدة للدفع:" : "Supported Mobile Wallets:"}
           </p>
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <div className="flex items-center gap-2 p-2.5 rounded-xl bg-red-500/10 border border-red-500/20 text-red-200">
-              <span className="w-2 h-2 rounded-full bg-red-500" />
-              <span className="font-medium">Vodafone Cash</span>
+          <div className="grid grid-cols-3 gap-2 text-xs">
+            <div className="flex flex-col items-center text-center p-2.5 rounded-2xl bg-red-500/10 border border-red-500/20 text-red-200">
+              <span className="w-2.5 h-2.5 rounded-full bg-red-500 mb-1.5 shadow-sm shadow-red-500/50" />
+              <span className="font-bold text-[11px] leading-tight">Vodafone Cash</span>
+              <span className="text-[10px] text-red-300/80 mt-0.5 font-arabic">فودافون كاش</span>
             </div>
-            <div className="flex items-center gap-2 p-2.5 rounded-xl bg-orange-500/10 border border-orange-500/20 text-orange-200">
-              <span className="w-2 h-2 rounded-full bg-orange-500" />
-              <span className="font-medium">Orange Cash</span>
+            <div className="flex flex-col items-center text-center p-2.5 rounded-2xl bg-orange-500/10 border border-orange-500/20 text-orange-200">
+              <span className="w-2.5 h-2.5 rounded-full bg-orange-500 mb-1.5 shadow-sm shadow-orange-500/50" />
+              <span className="font-bold text-[11px] leading-tight">Orange Cash</span>
+              <span className="text-[10px] text-orange-300/80 mt-0.5 font-arabic">أورنج كاش</span>
             </div>
-            <div className="flex items-center gap-2 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-200">
-              <span className="w-2 h-2 rounded-full bg-emerald-500" />
-              <span className="font-medium">Etisalat Cash</span>
-            </div>
-            <div className="flex items-center gap-2 p-2.5 rounded-xl bg-purple-500/10 border border-purple-500/20 text-purple-200">
-              <span className="w-2 h-2 rounded-full bg-purple-500" />
-              <span className="font-medium">WE Pay / InstaPay</span>
+            <div className="flex flex-col items-center text-center p-2.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-200">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 mb-1.5 shadow-sm shadow-emerald-500/50" />
+              <span className="font-bold text-[11px] leading-tight">Etisalat Cash</span>
+              <span className="text-[10px] text-emerald-300/80 mt-0.5 font-arabic">اتصالات كاش</span>
             </div>
           </div>
         </div>
 
         {/* Steps */}
-        <div className="space-y-3 mb-6">
+        <div className="space-y-2.5 mb-5">
           <p className="text-xs font-semibold text-slate-400">
             {isRTL ? "خطوات الشراء والتفعيل:" : "Order & Delivery Steps:"}
           </p>
@@ -155,9 +152,9 @@ export function PaymentGuideModal({
         </div>
 
         {/* Safe Guarantee Callout */}
-        <div className="flex items-center gap-2.5 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-xs mb-6">
+        <div className="flex items-center gap-2.5 p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-xs mb-5">
           <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-400" />
-          <span>
+          <span className="leading-relaxed">
             {isRTL
               ? "ضمان استرداد كامل وتسليم فوري خلال دقائق مع متابعة مباشرة."
               : "100% money-back guarantee with instant delivery & active order tracking."}

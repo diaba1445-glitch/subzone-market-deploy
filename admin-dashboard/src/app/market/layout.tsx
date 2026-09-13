@@ -39,8 +39,8 @@ function MarketBottomNav() {
   ];
 
   return (
-    <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[#0c101a]/95 backdrop-blur-xl border-t border-slate-800/80 px-2 py-1.5 safe-area-bottom">
-      <div className="max-w-md mx-auto flex items-center justify-around">
+    <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[#0c101a]/95 backdrop-blur-xl border-t border-slate-800/80 px-3 py-2 safe-area-bottom">
+      <div className="max-w-md mx-auto grid grid-cols-4 gap-1">
         {navItems.map((item) => {
           const Icon = item.icon;
           return (
@@ -49,39 +49,24 @@ function MarketBottomNav() {
               href={item.href}
               onClick={() => haptic.selection()}
               className={clsx(
-                "flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all duration-200",
+                "flex flex-col items-center justify-center py-1.5 px-2 rounded-2xl transition-all duration-200",
                 item.active
-                  ? "text-primary font-bold scale-105"
+                  ? "text-primary font-bold scale-[1.03]"
                   : "text-slate-400 hover:text-slate-200"
               )}
             >
               <div
                 className={clsx(
-                  "p-1.5 rounded-lg mb-0.5 transition-colors",
+                  "p-1.5 rounded-xl mb-0.5 transition-colors",
                   item.active ? "bg-primary/20 text-primary shadow-sm shadow-primary/20" : ""
                 )}
               >
                 <Icon className="w-5 h-5" />
               </div>
-              <span className="text-[10px] tracking-tight">{item.label}</span>
+              <span className="text-[11px] tracking-tight truncate max-w-full">{item.label}</span>
             </Link>
           );
         })}
-
-        {/* Quick Language Toggle */}
-        <button
-          onClick={() => {
-            haptic.impact("light");
-            setLang(lang === "ar" ? "en" : "ar");
-          }}
-          className="flex flex-col items-center justify-center py-1 px-2 rounded-xl text-slate-400 hover:text-slate-200 transition-colors"
-          title="Switch Language"
-        >
-          <div className="p-1.5 rounded-lg mb-0.5">
-            <Globe className="w-5 h-5" />
-          </div>
-          <span className="text-[10px] font-mono uppercase">{lang === "ar" ? "EN" : "عربي"}</span>
-        </button>
       </div>
     </nav>
   );
