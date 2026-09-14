@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { getOrders } from "@/lib/api/orders";
 import { getProducts } from "@/lib/api/products";
@@ -26,17 +27,46 @@ import {
 } from "lucide-react";
 
 export default function OrdersPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="space-y-4 p-4">
+          <Skeleton className="h-12 w-full rounded-xl bg-slate-900/80" />
+          <Skeleton className="h-64 w-full rounded-xl bg-slate-900/80" />
+        </div>
+      }
+    >
+      <OrdersContent />
+    </Suspense>
+  );
+}
+
+function OrdersContent() {
+  const searchParams = useSearchParams();
+  const initialStatus = searchParams?.get("status") || "";
+  const initialSearch = searchParams?.get("search") || "";
+
   // Pagination and filter state
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
-  const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<string>("");
+  const [search, setSearch] = useState(initialSearch);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialSearch);
+  const [statusFilter, setStatusFilter] = useState<string>(initialStatus);
   const [productIdFilter, setProductIdFilter] = useState<number | undefined>(undefined);
   const [dateFrom, setDateFrom] = useState<string>("");
   const [dateTo, setDateTo] = useState<string>("");
   const [sortBy, setSortBy] = useState<string>("created_at");
   const [sortDir, setSortDir] = useState<string>("desc");
+
+  // Reactively sync URL query parameters if navigated while component is mounted
+  useEffect(() => {
+    const nextStatus = searchParams?.get("status") ?? "";
+    const nextSearch = searchParams?.get("search") ?? "";
+    setStatusFilter(nextStatus);
+    setSearch(nextSearch);
+    setDebouncedSearch(nextSearch);
+    setPage(1);
+  }, [searchParams]);
 
   // Debounce search input
   useEffect(() => {
