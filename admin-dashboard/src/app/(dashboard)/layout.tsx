@@ -38,7 +38,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     return (
       <div className="min-h-screen flex bg-[#090d16]">
         {/* Sidebar skeleton */}
-        <div className="w-64 border-r border-slate-850 p-4 space-y-4 hidden md:block">
+        <div className="w-64 border-r border-slate-850 p-4 space-y-4 hidden md:block sticky top-0 h-screen">
           <div className="flex items-center gap-3 mb-6">
             <Skeleton className="w-8 h-8 rounded-lg" />
             <Skeleton className="w-28 h-5" />
@@ -77,7 +77,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   return (
     <div className="min-h-screen flex bg-[#090d16]">
       {/* Desktop Sidebar */}
-      <div className="hidden md:flex shrink-0">
+      <div className="hidden md:flex shrink-0 sticky top-0 h-screen z-20">
         <AdminSidebar />
       </div>
 
