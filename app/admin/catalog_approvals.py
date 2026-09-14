@@ -37,6 +37,8 @@ def _enrich_change_response(ch: CatalogChange) -> CatalogChangeResponse:
         prod_name = ch.product.display_name
     elif ch.proposed_data and isinstance(ch.proposed_data, dict):
         prod_name = ch.proposed_data.get("name")
+
+    applied_ov = ch.proposed_data.get("applied_overrides") if isinstance(ch.proposed_data, dict) else None
     
     return CatalogChangeResponse(
         id=ch.id,
@@ -54,6 +56,7 @@ def _enrich_change_response(ch: CatalogChange) -> CatalogChangeResponse:
         reviewed_at=ch.reviewed_at,
         reviewed_by=ch.reviewed_by,
         review_note=ch.review_note,
+        applied_overrides=applied_ov,
     )
 
 
@@ -101,9 +104,11 @@ def approve_catalog_change(
     service = CatalogApprovalService(db)
     note = body.note if body else None
     try:
-        approved = service.approve_change(change_id=change_id, admin_id=admin.id, note=note)
+        approved = service.approve_change(change_id=change_id, admin_id=admin.id, note=note, overrides=body)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    applied_ov = approved.proposed_data.get("applied_overrides") if isinstance(approved.proposed_data, dict) else None
 
     log_admin_audit(
         db=db,
@@ -116,6 +121,7 @@ def approve_catalog_change(
             "product_id": approved.product_id,
             "provider_id": approved.provider_id,
             "supplier_product_id": approved.supplier_product_id,
+            "applied_overrides": applied_ov,
             "note": note,
         },
         ip_address=_get_client_ip(request),

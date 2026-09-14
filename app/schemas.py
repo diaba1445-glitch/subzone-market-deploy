@@ -62,7 +62,17 @@ class OrderResponse(BaseModel):
 
 
 class CatalogChangeActionRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     note: str | None = None
+    customer_price: Decimal | None = Field(default=None, gt=0)
+    custom_name: str | None = None
+    name: str | None = None
+    category_id: int | None = None
+    store_visible: bool | None = None
+    description: str | None = None
+    duration: str | None = None
+    delivery_type: str | None = None
 
 
 class CatalogChangeResponse(BaseModel):
@@ -83,6 +93,7 @@ class CatalogChangeResponse(BaseModel):
     reviewed_at: datetime | None = None
     reviewed_by: int | None = None
     review_note: str | None = None
+    applied_overrides: dict | None = None
 
 
 class CatalogApprovalsCountResponse(BaseModel):

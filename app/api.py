@@ -254,7 +254,7 @@ def admin_approve_catalog_change(
     service = CatalogApprovalService(db)
     note = action.note if action else None
     try:
-        return service.approve_change(change_id=change_id, admin_id=None, note=note)
+        return service.approve_change(change_id=change_id, admin_id=None, note=note, overrides=action)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

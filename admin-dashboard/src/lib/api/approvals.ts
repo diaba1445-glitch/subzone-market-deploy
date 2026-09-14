@@ -34,15 +34,28 @@ export async function getPendingApprovalsCount(
   );
 }
 
+export interface ApproveCatalogChangePayload {
+  note?: string;
+  customer_price?: number;
+  custom_name?: string;
+  name?: string;
+  category_id?: number;
+  store_visible?: boolean;
+  description?: string;
+  duration?: string;
+  delivery_type?: string;
+}
+
 export async function approveCatalogChange(
   changeId: number,
-  note?: string
+  payload?: string | ApproveCatalogChangePayload
 ): Promise<CatalogChange> {
+  const body = typeof payload === "string" ? { note: payload } : (payload || {});
   return apiClient<CatalogChange>(
     `/api/v1/admin/catalog/changes/${changeId}/approve`,
     {
       method: "POST",
-      body: note ? { note } : {},
+      body,
     }
   );
 }
@@ -63,8 +76,8 @@ export async function rejectCatalogChange(
 export async function batchApproveCatalogChanges(
   changeIds: number[],
   note?: string
-): Promise<{ approved_count: number; approved_ids: number[]; errors: any[] }> {
-  return apiClient<{ approved_count: number; approved_ids: number[]; errors: any[] }>(
+): Promise<{ approved_count: number; approved_ids: number[]; errors: unknown[] }> {
+  return apiClient<{ approved_count: number; approved_ids: number[]; errors: unknown[] }>(
     "/api/v1/admin/catalog/changes/batch-approve",
     {
       method: "POST",

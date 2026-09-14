@@ -453,6 +453,7 @@ export interface CatalogChange {
   reviewed_at?: string | null;
   reviewed_by?: number | null;
   review_note?: string | null;
+  applied_overrides?: Record<string, unknown> | null;
 }
 
 export interface CatalogApprovalsCountResponse {

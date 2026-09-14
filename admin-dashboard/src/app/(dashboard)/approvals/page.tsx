@@ -7,9 +7,11 @@ import {
   approveCatalogChange,
   rejectCatalogChange,
   batchApproveCatalogChanges,
+  ApproveCatalogChangePayload,
 } from "@/lib/api/approvals";
 import { getProviders } from "@/lib/api/providers";
-import { CatalogChange, Provider } from "@/types/models";
+import { getCategories } from "@/lib/api/categories";
+import { CatalogChange } from "@/types/models";
 import { ApiError } from "@/lib/api/client";
 import { formatMoney } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
@@ -38,7 +40,6 @@ import {
   DollarSign,
   Clock,
   Truck,
-  Info,
   Tag,
   Eye,
   Sliders,
@@ -69,11 +70,22 @@ export default function ApprovalsPage() {
 
   // Modals state
   const [approvingChange, setApprovingChange] = useState<CatalogChange | null>(null);
+  const [conditionedChange, setConditionedChange] = useState<CatalogChange | null>(null);
   const [rejectingChange, setRejectingChange] = useState<CatalogChange | null>(null);
   const [isBatchApproveOpen, setIsBatchApproveOpen] = useState(false);
   const [actionNote, setActionNote] = useState("");
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Conditioned Approval Form State
+  const [condPrice, setCondPrice] = useState<string>("");
+  const [condCustomName, setCondCustomName] = useState<string>("");
+  const [condCategoryId, setCondCategoryId] = useState<number | undefined>(undefined);
+  const [condStoreVisible, setCondStoreVisible] = useState<boolean>(true);
+  const [condDescription, setCondDescription] = useState<string>("");
+  const [condDuration, setCondDuration] = useState<string>("");
+  const [condDeliveryType, setCondDeliveryType] = useState<string>("Instant");
+  const [condNote, setCondNote] = useState<string>("");
 
   // Expandable proposal details state
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
@@ -96,6 +108,12 @@ export default function ApprovalsPage() {
     queryFn: getProviders,
   });
 
+  // 1b. Fetch Categories for Conditioned Approval
+  const { data: categories = [] } = useQuery({
+    queryKey: ["categories"],
+    queryFn: getCategories,
+  });
+
   // 2. Fetch Pending Catalog Changes
   const {
     data: changes = [],
@@ -115,15 +133,16 @@ export default function ApprovalsPage() {
       }),
   });
 
-  // 3. Approve Mutation
+  // 3. Approve Mutation (Normal & Conditioned)
   const approveMutation = useMutation({
-    mutationFn: ({ id, note }: { id: number; note?: string }) =>
-      approveCatalogChange(id, note),
+    mutationFn: ({ id, payload }: { id: number; payload?: string | ApproveCatalogChangePayload }) =>
+      approveCatalogChange(id, payload),
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["catalogChanges"] });
       queryClient.invalidateQueries({ queryKey: ["approvalsCount"] });
       queryClient.invalidateQueries({ queryKey: ["products"] });
       setApprovingChange(null);
+      setConditionedChange(null);
       setActionNote("");
       setSuccessMessage(`Approved proposal for "${data.product_name || data.supplier_product_id}".`);
       setTimeout(() => setSuccessMessage(null), 4000);
@@ -176,6 +195,28 @@ export default function ApprovalsPage() {
     setApprovingChange(ch);
   };
 
+  const handleOpenConditionedApprove = (ch: CatalogChange) => {
+    setConditionedChange(ch);
+    const prop = ch.proposed_data || {};
+    const curr = ch.current_data || {};
+    const defaultPrice = prop.customer_price ?? prop.suggested_price ?? curr.customer_price ?? "";
+    setCondPrice(defaultPrice !== "" ? String(defaultPrice) : "");
+    setCondCustomName(prop.name || ch.product_name || "");
+
+    const catName = String(prop.category_name || "Digital Products").toLowerCase();
+    const matchedCat = categories.find(
+      (c) => c.name.toLowerCase() === catName || c.slug.toLowerCase() === catName
+    );
+    setCondCategoryId(matchedCat ? matchedCat.id : (categories[0]?.id || undefined));
+
+    const isInvite = Boolean(prop.hidden_from_store) || String(prop.product_type || "").toLowerCase() === "team_invite";
+    setCondStoreVisible(!isInvite);
+    setCondDescription(cleanTelegramHtml(prop.description || curr.description || ""));
+    setCondDuration(prop.duration || curr.duration || "");
+    setCondDeliveryType(prop.delivery_type || curr.delivery_type || "Instant");
+    setCondNote("");
+  };
+
   const handleOpenReject = (ch: CatalogChange) => {
     setActionNote("");
     setRejectingChange(ch);
@@ -183,7 +224,35 @@ export default function ApprovalsPage() {
 
   const handleConfirmApprove = () => {
     if (!approvingChange) return;
-    approveMutation.mutate({ id: approvingChange.id, note: actionNote.trim() || undefined });
+    approveMutation.mutate({ id: approvingChange.id, payload: actionNote.trim() || undefined });
+  };
+
+  const handleConfirmConditionedApprove = () => {
+    if (!conditionedChange) return;
+    const priceNum = parseFloat(condPrice);
+    if (isNaN(priceNum) || priceNum <= 0) {
+      setErrorMessage("Please enter a valid customer price greater than 0.");
+      return;
+    }
+    const supCost = parseFloat(
+      String(conditionedChange.proposed_data?.supplier_cost ?? conditionedChange.current_data?.supplier_cost ?? 0)
+    ) || 0;
+    if (priceNum < supCost) {
+      setErrorMessage(`Customer price (${formatMoney(priceNum, "EGP")}) cannot be lower than supplier cost (${formatMoney(supCost, "EGP")}).`);
+      return;
+    }
+
+    const payload: ApproveCatalogChangePayload = {
+      customer_price: priceNum,
+      custom_name: condCustomName.trim() || undefined,
+      category_id: condCategoryId,
+      store_visible: condStoreVisible,
+      description: condDescription.trim() || undefined,
+      duration: condDuration.trim() || undefined,
+      delivery_type: condDeliveryType.trim() || undefined,
+      note: condNote.trim() || undefined,
+    };
+    approveMutation.mutate({ id: conditionedChange.id, payload });
   };
 
   const handleConfirmReject = () => {
@@ -638,6 +707,16 @@ export default function ApprovalsPage() {
                       </Button>
 
                       <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleOpenConditionedApprove(ch)}
+                        className="gap-1.5 text-indigo-300 hover:text-indigo-200 hover:bg-indigo-950/40 border-indigo-800/60 bg-[#090d16]"
+                      >
+                        <Sliders className="w-3.5 h-3.5 text-indigo-400" />
+                        <span>Conditioned Approval</span>
+                      </Button>
+
+                      <Button
                         size="sm"
                         onClick={() => handleOpenApprove(ch)}
                         className="gap-1.5 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white shadow-md shadow-indigo-950/50"
@@ -926,7 +1005,7 @@ export default function ApprovalsPage() {
             </p>
           </div>
 
-          <div>
+            <div>
             <label className="block text-xs font-medium text-slate-300 mb-1.5">
               Review Note (Optional)
             </label>
@@ -937,6 +1016,20 @@ export default function ApprovalsPage() {
               onChange={(e) => setActionNote(e.target.value)}
               className="w-full px-3 py-2 bg-[#090d16] border border-slate-800 rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
             />
+          </div>
+
+          <div className="pt-1 text-center">
+            <button
+              type="button"
+              onClick={() => {
+                const ch = approvingChange;
+                setApprovingChange(null);
+                if (ch) handleOpenConditionedApprove(ch);
+              }}
+              className="text-xs text-indigo-400 hover:text-indigo-300 underline font-medium"
+            >
+              Need to customize selling price, title, or category? Switch to Conditioned Approval
+            </button>
           </div>
         </div>
       </Dialog>
@@ -1038,6 +1131,238 @@ export default function ApprovalsPage() {
           </div>
         </div>
       </Dialog>
+
+      {/* Conditioned Approval Modal */}
+      {(() => {
+        const condSupplierCost = conditionedChange
+          ? parseFloat(String(conditionedChange.proposed_data?.supplier_cost ?? conditionedChange.current_data?.supplier_cost ?? 0)) || 0
+          : 0;
+        const condPriceNum = parseFloat(condPrice) || 0;
+        const condProfit = condPriceNum - condSupplierCost;
+        const condMarginPct = condPriceNum > 0 ? (condProfit / condPriceNum) * 100 : 0;
+        const isCondBelowCost = condPriceNum > 0 && condPriceNum < condSupplierCost;
+        const isCondZero = !condPrice || condPriceNum <= 0;
+        const isCondTightMargin = !isCondBelowCost && condPriceNum > 0 && condMarginPct < 15;
+
+        return (
+          <Dialog
+            isOpen={!!conditionedChange}
+            onClose={() => setConditionedChange(null)}
+            title="Conditioned Catalog Approval"
+            description={`Customize variables and publish "${conditionedChange?.product_name || conditionedChange?.supplier_product_id}" to the store.`}
+            footer={
+              <>
+                <Button
+                  variant="outline"
+                  onClick={() => setConditionedChange(null)}
+                  disabled={approveMutation.isPending}
+                  className="border-slate-800 bg-[#0d111a]"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  onClick={handleConfirmConditionedApprove}
+                  loading={approveMutation.isPending}
+                  disabled={isCondBelowCost || isCondZero || approveMutation.isPending}
+                  className="bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white shadow-md shadow-indigo-950/50 disabled:opacity-50"
+                >
+                  Confirm & Publish to Store
+                </Button>
+              </>
+            }
+          >
+            <div className="space-y-4 max-h-[70vh] overflow-y-auto pr-1">
+              {/* Financial Section: Procurement Cost & Selling Price */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {/* Read-Only Supplier Cost */}
+                <div className="p-3 rounded-xl bg-[#090d16] border border-slate-800/80 space-y-1">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                    <Percent className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Supplier Procurement Cost</span>
+                  </span>
+                  <div className="text-base font-bold font-mono text-slate-200">
+                    {formatMoney(condSupplierCost, conditionedChange?.proposed_data?.currency || "EGP")}
+                  </div>
+                  <span className="text-[11px] text-slate-500 block">
+                    Authoritative base cost from provider
+                  </span>
+                </div>
+
+                {/* Editable Customer Selling Price */}
+                <div className="p-3 rounded-xl bg-[#090d16] border border-indigo-900/40 space-y-1">
+                  <label className="text-[10px] font-semibold uppercase tracking-wider text-indigo-400 flex items-center gap-1.5">
+                    <DollarSign className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>Customer Selling Price (EGP)</span>
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={condPrice}
+                    onChange={(e) => setCondPrice(e.target.value)}
+                    placeholder="e.g., 85.00"
+                    className="w-full px-2.5 py-1 bg-[#050811] border border-indigo-800/80 rounded-lg text-sm font-bold font-mono text-white focus:outline-none focus:border-indigo-400"
+                  />
+                  <span className="text-[11px] text-slate-400 block">
+                    Sets permanent selling price override
+                  </span>
+                </div>
+              </div>
+
+              {/* Live Profit Margin Feedback Card */}
+              {isCondBelowCost ? (
+                <div className="p-3 rounded-xl bg-red-950/40 border border-red-800/80 flex items-start gap-2.5 text-xs text-red-200 animate-in fade-in duration-150">
+                  <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-bold text-red-300 block">Below Procurement Cost!</span>
+                    <span>
+                      Customer price ({formatMoney(condPriceNum, "EGP")}) is below supplier procurement cost ({formatMoney(condSupplierCost, "EGP")}).
+                      Net Loss: <span className="font-mono font-bold text-red-300">{formatMoney(condProfit, "EGP")}</span> ({condMarginPct.toFixed(1)}%).
+                      Publishing is disabled until price is profitable.
+                    </span>
+                  </div>
+                </div>
+              ) : isCondTightMargin ? (
+                <div className="p-3 rounded-xl bg-amber-950/30 border border-amber-800/70 flex items-start gap-2.5 text-xs text-amber-200 animate-in fade-in duration-150">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-bold text-amber-300 block">Tight Margin Alert</span>
+                    <span>
+                      Unit Profit: <span className="font-mono font-bold text-amber-300">+{formatMoney(condProfit, "EGP")}</span> ({condMarginPct.toFixed(1)}% margin).
+                      Ensure this covers payment gateway fees.
+                    </span>
+                  </div>
+                </div>
+              ) : condPriceNum > 0 ? (
+                <div className="p-3 rounded-xl bg-emerald-950/20 border border-emerald-800/60 flex items-center justify-between text-xs text-emerald-200 animate-in fade-in duration-150">
+                  <div className="flex items-center gap-2">
+                    <TrendingUp className="w-4 h-4 text-emerald-400" />
+                    <div>
+                      <span className="font-bold text-emerald-300 block">Profitable Pricing Structure</span>
+                      <span className="text-[11px] text-emerald-400/80">Est. Unit Profit: +{formatMoney(condProfit, "EGP")}</span>
+                    </div>
+                  </div>
+                  <Badge variant="success" className="bg-emerald-900/60 text-emerald-300 border-emerald-700/60 font-mono text-xs">
+                    +{condMarginPct.toFixed(1)}% Margin
+                  </Badge>
+                </div>
+              ) : null}
+
+              {/* Display Title / Custom Name */}
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Display Title / Custom Name
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g., Adobe Express Premium 1-Month"
+                  value={condCustomName}
+                  onChange={(e) => setCondCustomName(e.target.value)}
+                  className="w-full px-3 py-2 bg-[#090d16] border border-slate-800 rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                />
+                <span className="text-[11px] text-slate-500 mt-1 block">
+                  Customer-facing presentation name (overrides supplier default name in the store).
+                </span>
+              </div>
+
+              {/* Category Selection */}
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Store Category
+                </label>
+                <select
+                  value={condCategoryId ?? ""}
+                  onChange={(e) => setCondCategoryId(e.target.value ? Number(e.target.value) : undefined)}
+                  className="w-full px-3 py-2 bg-[#090d16] border border-slate-800 rounded-xl text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
+                >
+                  <option value="">Default (Auto-assign / Create if needed)</option>
+                  {categories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name} {!cat.is_active ? "(Inactive)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Storefront Visibility Toggle */}
+              <label className="flex items-center gap-3 p-3 rounded-xl bg-[#090d16] border border-slate-800/80 cursor-pointer hover:border-slate-700 transition-colors">
+                <input
+                  type="checkbox"
+                  checked={condStoreVisible}
+                  onChange={(e) => setCondStoreVisible(e.target.checked)}
+                  className="rounded border-slate-700 text-indigo-600 focus:ring-indigo-500 w-4 h-4 cursor-pointer"
+                />
+                <div className="text-xs">
+                  <span className="font-semibold text-slate-200 block">
+                    {condStoreVisible ? "Visible in Storefront (Published)" : "Hidden Draft / Staging"}
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    {condStoreVisible
+                      ? "Product will immediately be browsable and purchasable by customers in the store."
+                      : "Product will be approved and saved, but kept hidden from customers until enabled manually."}
+                  </span>
+                </div>
+              </label>
+
+              {/* Duration and Delivery Type */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Duration
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g., 1 Month, 1 Year"
+                    value={condDuration}
+                    onChange={(e) => setCondDuration(e.target.value)}
+                    className="w-full px-3 py-2 bg-[#090d16] border border-slate-800 rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Delivery Type
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g., Instant, Manual"
+                    value={condDeliveryType}
+                    onChange={(e) => setCondDeliveryType(e.target.value)}
+                    className="w-full px-3 py-2 bg-[#090d16] border border-slate-800 rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+
+              {/* Sanitized Description */}
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Product Description
+                </label>
+                <textarea
+                  rows={3}
+                  placeholder="Product description for store detail view..."
+                  value={condDescription}
+                  onChange={(e) => setCondDescription(e.target.value)}
+                  className="w-full px-3 py-2 bg-[#090d16] border border-slate-800 rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 resize-y"
+                />
+              </div>
+
+              {/* Review Note */}
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Approval Note (Optional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g., Adjusted margin and category before publication"
+                  value={condNote}
+                  onChange={(e) => setCondNote(e.target.value)}
+                  className="w-full px-3 py-2 bg-[#090d16] border border-slate-800 rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+            </div>
+          </Dialog>
+        );
+      })()}
     </div>
   );
 }
