@@ -1109,3 +1109,43 @@ def open_lucky_box(
         box_number=body.box_number,
         reward_details=res["reward_details"],
     )
+
+
+@router.get("/campaigns/active")
+def get_active_campaign(
+    customer: User | None = Depends(get_optional_customer),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """Return current active promotional campaign with user ticket stats and won prizes."""
+    from .services.campaign_service import CampaignService
+    camp_svc = CampaignService(db, settings)
+    data = camp_svc.get_active_campaign_for_customer(customer.id if customer else None)
+
+    won_prizes: list[dict[str, Any]] = []
+    if customer:
+        from .models import CampaignPrize, CampaignWinner
+        recent_wins = list(
+            db.scalars(
+                select(CampaignWinner)
+                .where(CampaignWinner.user_id == customer.id)
+                .order_by(CampaignWinner.created_at.desc())
+                .limit(5)
+            )
+        )
+        for win in recent_wins:
+            prize = db.get(CampaignPrize, win.prize_id) if win.prize_id else None
+            won_prizes.append({
+                "winner_id": win.id,
+                "campaign_id": win.campaign_id,
+                "prize_title": prize.prize_title if prize else "Special Prize",
+                "prize_image_url": prize.prize_image_url if prize else None,
+                "claim_reference": win.claim_reference,
+                "fulfillment_status": win.fulfillment_status,
+                "claimed_at": win.claimed_at,
+            })
+
+    return {
+        "campaign": data,
+        "won_prizes": won_prizes,
+    }

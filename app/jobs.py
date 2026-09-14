@@ -164,6 +164,27 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
         finally:
             db.close()
 
+        # ---- Campaign Lifecycle Synchronization ----
+        db = SessionLocal()
+        try:
+            from .services.campaign_service import CampaignService
+            CampaignService(db, settings).sync_campaign_lifecycle()
+        except Exception:
+            logger.exception("campaign_lifecycle_sync_job_failed")
+        finally:
+            db.close()
+
+        # ---- Campaign Winner Notification Delivery Worker ----
+        if sender:
+            db = SessionLocal()
+            try:
+                from .services.campaign_service import deliver_pending_campaign_winner_notifications
+                await deliver_pending_campaign_winner_notifications(db, sender, settings)
+            except Exception:
+                logger.exception("campaign_winner_notification_worker_failed")
+            finally:
+                db.close()
+
         # ---- Purchase notification delivery worker ----
         # Delivers any PENDING/FAILED/stale-SENDING purchase notifications to the
         # SubZone Support Telegram group.  Runs in its own session so it is fully

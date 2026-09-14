@@ -1,8 +1,20 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
-import { getCustomerAccount, getMarketConfig, getLuckyBoxes, openLuckyBox } from "@/lib/api/market";
-import { MarketAccountInfo, MarketConfig, LuckyBoxesInfo, OpenLuckyBoxResult } from "@/types/market";
+import Link from "next/link";
+import {
+  getCustomerAccount,
+  getMarketConfig,
+  getLuckyBoxes,
+  openLuckyBox,
+} from "@/lib/api/market";
+import { getCustomerActiveCampaign } from "@/lib/api/campaigns";
+import {
+  MarketAccountInfo,
+  MarketConfig,
+  LuckyBoxesInfo,
+  OpenLuckyBoxResult,
+} from "@/types/market";
 import { useTelegram } from "@/context/TelegramContext";
 import {
   User,
@@ -22,6 +34,11 @@ import {
   Tag,
   HelpCircle,
   Award,
+  ChevronRight,
+  ChevronLeft,
+  ExternalLink,
+  Coins,
+  Users,
 } from "lucide-react";
 import clsx from "clsx";
 import { PromoRedeemModal } from "@/components/market/PromoRedeemModal";
@@ -33,8 +50,13 @@ export default function MarketAccountPage() {
   const [account, setAccount] = useState<MarketAccountInfo | null>(null);
   const [config, setConfig] = useState<MarketConfig | null>(null);
   const [luckyBoxes, setLuckyBoxes] = useState<LuckyBoxesInfo | null>(null);
+  const [activeCampaign, setActiveCampaign] = useState<any | null>(null);
+  const [wonPrizes, setWonPrizes] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
+
+  // Active Tab: "rewards" (default) or "account"
+  const [activeTab, setActiveTab] = useState<"rewards" | "account">("rewards");
 
   // Modals state
   const [isPromoModalOpen, setIsPromoModalOpen] = useState(false);
@@ -47,14 +69,19 @@ export default function MarketAccountPage() {
 
   const loadData = useCallback(async () => {
     try {
-      const [acc, cfg, boxes] = await Promise.all([
+      const [acc, cfg, boxes, campRes] = await Promise.all([
         getCustomerAccount(),
         getMarketConfig(),
         getLuckyBoxes().catch(() => null),
+        getCustomerActiveCampaign().catch(() => null),
       ]);
       setAccount(acc);
       setConfig(cfg);
       if (boxes) setLuckyBoxes(boxes);
+      if (campRes) {
+        setActiveCampaign(campRes.campaign || null);
+        setWonPrizes(campRes.won_prizes || []);
+      }
     } catch (err) {
       console.error("Failed to load account info:", err);
     } finally {
@@ -131,341 +158,722 @@ export default function MarketAccountPage() {
 
   const silverCount = luckyBoxes?.available_silver ?? account?.available_silver_boxes ?? 0;
   const goldCount = luckyBoxes?.available_gold ?? account?.available_gold_boxes ?? 0;
+  const totalBoxes = silverCount + goldCount;
+  const friendsCount = luckyBoxes?.friends_joined ?? account?.referrals_count ?? 0;
+  const completedOrders = account?.completed_orders_count ?? 0;
+  const totalOrders = account?.orders_count ?? 0;
+
+  const supportUrl =
+    config?.support_url || `https://t.me/${config?.support_username || "SubZone_Support"}`;
+
+  const ChevronIcon = isRTL ? ChevronLeft : ChevronRight;
 
   return (
     <div className="space-y-4 pb-20" dir={isRTL ? "rtl" : "ltr"}>
-      {/* Profile Header */}
-      <div className="p-4 rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900/90 to-slate-950 border border-white/10 shadow-xl">
-        <div className="flex items-center gap-3">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-primary via-indigo-600 to-purple-600 flex items-center justify-center text-white font-extrabold text-lg shadow-lg shadow-primary/20">
-            {displayName.slice(0, 1).toUpperCase()}
-          </div>
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-1.5">
-              <h1 className="font-extrabold text-base text-white">{displayName}</h1>
+      {/* 1. Compact Premium Hero Header */}
+      <div className="p-4 rounded-3xl bg-gradient-to-br from-slate-900/95 via-slate-900/80 to-slate-950 border border-white/10 shadow-xl relative overflow-hidden">
+        {/* Subtle Ambient Glow */}
+        <div className="absolute top-0 right-0 w-36 h-36 bg-primary/15 rounded-full blur-2xl pointer-events-none" />
+
+        {/* Top Profile Bar with Language & Support Shortcuts */}
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            {/* Avatar with glowing ring */}
+            <div className="relative shrink-0">
+              <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-primary via-indigo-600 to-purple-600 flex items-center justify-center text-white font-extrabold text-lg shadow-lg shadow-primary/25 ring-2 ring-primary/30">
+                {displayName.slice(0, 1).toUpperCase()}
+              </div>
               {user?.is_premium && (
-                <span className="text-[10px] bg-amber-500/20 text-amber-300 px-1.5 py-0.2 rounded border border-amber-500/30 font-semibold">
-                  ★ Premium
+                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-500 text-[9px] text-slate-950 font-bold flex items-center justify-center ring-2 ring-slate-900">
+                  ★
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-400 font-mono">
-              {account?.username ? `@${account.username}` : `ID: ${user?.id || account?.telegram_user_id}`}
-            </p>
-          </div>
-        </div>
 
-        {/* Stats Grid */}
-        <div className="grid grid-cols-2 gap-2 mt-4 pt-4 border-t border-white/5">
-          <div className="p-3 bg-slate-950/60 rounded-2xl border border-white/5 text-center">
-            <span className="text-[11px] text-slate-400 block mb-0.5">{t("total_orders")}</span>
-            <span className="font-extrabold text-base text-white">
-              {account?.orders_count ?? 0}
-            </span>
-          </div>
-          <div className="p-3 bg-slate-950/60 rounded-2xl border border-white/5 text-center">
-            <span className="text-[11px] text-emerald-400 block mb-0.5">
-              {isRTL ? "الطلبات المكتملة" : "Completed"}
-            </span>
-            <span className="font-extrabold text-base text-emerald-400">
-              {account?.completed_orders_count ?? 0}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Quick Actions Bar (Redeem Voucher & Payment Guide) */}
-      <div className="grid grid-cols-2 gap-2.5">
-        <button
-          onClick={() => {
-            haptic.impact("light");
-            setIsPromoModalOpen(true);
-          }}
-          className="p-3.5 rounded-2xl bg-gradient-to-r from-amber-500/10 to-orange-500/10 hover:from-amber-500/20 hover:to-orange-500/20 border border-amber-500/20 text-start flex items-center gap-2.5 transition active:scale-[0.98]"
-        >
-          <div className="w-9 h-9 rounded-xl bg-amber-500/20 flex items-center justify-center text-amber-400 shrink-0">
-            <Tag className="w-5 h-5" />
-          </div>
-          <div>
-            <span className="font-bold text-xs text-white block">
-              {isRTL ? "استرداد كود" : "Redeem Code"}
-            </span>
-            <span className="text-[10px] text-slate-400 block">
-              {isRTL ? "هدايا ورصيد مجاني" : "Gifts & Vouchers"}
-            </span>
-          </div>
-        </button>
-
-        <button
-          onClick={() => {
-            haptic.impact("light");
-            setIsPaymentGuideOpen(true);
-          }}
-          className="p-3.5 rounded-2xl bg-gradient-to-r from-primary/10 to-indigo-500/10 hover:from-primary/20 hover:to-indigo-500/20 border border-primary/20 text-start flex items-center gap-2.5 transition active:scale-[0.98]"
-        >
-          <div className="w-9 h-9 rounded-xl bg-primary/20 flex items-center justify-center text-primary shrink-0">
-            <Wallet className="w-5 h-5" />
-          </div>
-          <div>
-            <span className="font-bold text-xs text-white block">
-              {isRTL ? "دليل المحافظ" : "Payment Guide"}
-            </span>
-            <span className="text-[10px] text-slate-400 block">
-              {isRTL ? "فودافون كاش والمزيد" : "Vodafone Cash & Info"}
-            </span>
-          </div>
-        </button>
-      </div>
-
-      {/* Lucky Mystery Boxes Section */}
-      <div className="p-4 rounded-3xl bg-slate-900/80 border border-white/10 shadow-xl space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-white font-bold text-sm">
-            <Gift className="w-4 h-4 text-amber-400" />
-            <span>{t("lucky_box_title")}</span>
-          </div>
-          <span className="text-[11px] text-slate-400">
-            {silverCount + goldCount} {isRTL ? "صندوق متاح" : "boxes available"}
-          </span>
-        </div>
-
-        <p className="text-xs text-slate-300 leading-relaxed">
-          {isRTL
-            ? "افتح صناديق الحظ الفضية والذهبية التي تحصل عليها عند دعوة أصدقائك أو إتمام الطلبات!"
-            : "Unlock Silver & Gold mystery boxes earned from referring friends or making purchases!"}
-        </p>
-
-        {/* Available Boxes Cards */}
-        <div className="grid grid-cols-2 gap-2.5 pt-1">
-          {/* Silver Box Card */}
-          <div
-            onClick={() => {
-              if (silverCount > 0) {
-                haptic.selection();
-                setSelectedBoxTier("SILVER");
-                setBoxResult(null);
-              }
-            }}
-            className={`p-3 rounded-2xl border text-center transition ${
-              silverCount > 0
-                ? "bg-slate-800/80 border-slate-600 hover:border-slate-400 cursor-pointer active:scale-95 shadow-md shadow-slate-500/10"
-                : "bg-slate-950/40 border-white/5 opacity-60"
-            }`}
-          >
-            <div className="w-10 h-10 mx-auto rounded-xl bg-slate-700/50 flex items-center justify-center text-slate-200 mb-2">
-              <Package className="w-6 h-6" />
-            </div>
-            <span className="font-bold text-xs text-slate-200 block">{t("silver_box")}</span>
-            <span className="text-xs font-mono font-bold text-slate-400 block mt-0.5">
-              {silverCount} {isRTL ? "متاح" : "left"}
-            </span>
-            {silverCount > 0 && (
-              <span className="inline-block mt-2 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-900">
-                {t("open_box")}
-              </span>
-            )}
-          </div>
-
-          {/* Gold Box Card */}
-          <div
-            onClick={() => {
-              if (goldCount > 0) {
-                haptic.selection();
-                setSelectedBoxTier("GOLD");
-                setBoxResult(null);
-              }
-            }}
-            className={`p-3 rounded-2xl border text-center transition ${
-              goldCount > 0
-                ? "bg-gradient-to-b from-amber-500/15 to-orange-500/15 border-amber-500/40 hover:border-amber-400 cursor-pointer active:scale-95 shadow-lg shadow-amber-500/10"
-                : "bg-slate-950/40 border-white/5 opacity-60"
-            }`}
-          >
-            <div className="w-10 h-10 mx-auto rounded-xl bg-amber-500/20 flex items-center justify-center text-amber-400 mb-2">
-              <Trophy className="w-6 h-6" />
-            </div>
-            <span className="font-bold text-xs text-amber-200 block">{t("gold_box")}</span>
-            <span className="text-xs font-mono font-bold text-amber-400 block mt-0.5">
-              {goldCount} {isRTL ? "متاح" : "left"}
-            </span>
-            {goldCount > 0 && (
-              <span className="inline-block mt-2 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-400 text-slate-950">
-                {t("open_box")}
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Interactive 3-Box Picker Modal / Drawer when a tier is selected */}
-        {selectedBoxTier && (
-          <div className="mt-3 p-4 rounded-2xl bg-slate-950/90 border border-white/10 space-y-3 animate-scaleIn">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4" />
-                {t("choose_box_prompt")} ({selectedBoxTier === "GOLD" ? t("gold_box") : t("silver_box")})
-              </span>
-              <button
-                onClick={() => setSelectedBoxTier(null)}
-                className="text-[11px] text-slate-400 hover:text-white"
-              >
-                {isRTL ? "إلغاء" : "Cancel"}
-              </button>
-            </div>
-
-            {/* 3 Mystery Boxes Grid */}
-            <div className="grid grid-cols-3 gap-2.5 pt-1">
-              {[1, 2, 3].map((boxNum) => {
-                const isOpening = openingBoxNumber === boxNum;
-                return (
-                  <button
-                    key={boxNum}
-                    onClick={() => handleOpenBox(selectedBoxTier, boxNum)}
-                    disabled={openingBoxNumber !== null}
-                    className="p-3.5 rounded-xl bg-gradient-to-b from-slate-800 to-slate-900 hover:from-amber-500/20 hover:to-orange-500/20 border border-white/10 hover:border-amber-400/60 active:scale-95 transition flex flex-col items-center gap-2 group disabled:opacity-50"
-                  >
-                    {isOpening ? (
-                      <Loader2 className="w-7 h-7 text-amber-400 animate-spin" />
-                    ) : (
-                      <Gift className="w-7 h-7 text-amber-400 group-hover:scale-110 transition-transform" />
-                    )}
-                    <span className="font-bold text-xs text-white">
-                      {t("box_num")} {boxNum}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Box Open Result Banner */}
-            {boxResult && (
-              <div
-                className={`p-3 rounded-xl border text-xs text-center space-y-1 animate-fadeIn ${
-                  boxResult.result === "WIN"
-                    ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
-                    : "bg-slate-900 border-amber-500/20 text-amber-300"
-                }`}
-              >
-                <div className="font-bold">
-                  {boxResult.result === "WIN" ? t("congrats_win") : t("try_again_luck")}
-                </div>
-                <div className="text-slate-300 text-[11px]">
-                  {boxResult.reward_details}
-                </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <h1 className="font-extrabold text-sm text-white truncate max-w-[140px] sm:max-w-[200px]">
+                  {displayName}
+                </h1>
+                {user?.is_premium && (
+                  <span className="text-[9px] bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded-md border border-amber-500/30 font-semibold shrink-0">
+                    Premium
+                  </span>
+                )}
               </div>
-            )}
+              <p className="text-[11px] text-slate-400 font-mono truncate">
+                {account?.username ? `@${account.username}` : `ID: ${user?.id || account?.telegram_user_id}`}
+              </p>
+            </div>
           </div>
-        )}
-      </div>
 
-      {/* Referral Hub Card */}
-      <div className="p-4 rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900/90 to-slate-950 border border-indigo-500/30 shadow-xl space-y-3.5">
-        <div className="flex items-center gap-2 text-indigo-400 font-bold text-sm">
-          <Award className="w-4 h-4" />
-          <span>{t("referral_title")}</span>
-        </div>
-
-        <p className="text-xs text-slate-300 leading-relaxed">
-          {t("referral_desc")}
-        </p>
-
-        {/* Referral Stats */}
-        <div className="grid grid-cols-2 gap-2">
-          <div className="p-2.5 rounded-2xl bg-slate-950/60 border border-white/5 text-center">
-            <span className="text-[10px] text-slate-400 block">{t("friends_joined")}</span>
-            <span className="font-extrabold text-indigo-300 text-sm">
-              {luckyBoxes?.friends_joined ?? account?.referrals_count ?? 0}
-            </span>
-          </div>
-          <div className="p-2.5 rounded-2xl bg-slate-950/60 border border-white/5 text-center">
-            <span className="text-[10px] text-slate-400 block">{t("friends_purchased")}</span>
-            <span className="font-extrabold text-emerald-400 text-sm">
-              {luckyBoxes?.friends_purchased ?? account?.referral_reward_balance ?? 0}
-            </span>
-          </div>
-        </div>
-
-        {/* Link Box */}
-        {referralLink && (
-          <div className="space-y-2 pt-1">
-            <span className="text-[11px] font-medium text-slate-400 block">
-              {t("your_link")}:
-            </span>
-            <div className="flex items-center gap-2 p-2.5 bg-slate-950/90 rounded-2xl border border-white/10 font-mono text-xs text-slate-300 select-all overflow-hidden">
-              <span className="truncate flex-1">{referralLink}</span>
+          {/* Quick Header Utilities (Language switcher + Support button) */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Compact Language Toggle */}
+            <div className="flex items-center p-0.5 bg-slate-950/80 rounded-xl border border-white/10 text-[11px]">
               <button
-                onClick={handleCopyLink}
-                className="px-2.5 py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-sans font-semibold flex items-center gap-1 shrink-0 transition-colors"
+                onClick={() => {
+                  haptic.selection();
+                  setLang(lang === "ar" ? "en" : "ar");
+                }}
+                className="px-2 py-1 rounded-lg font-bold text-slate-300 hover:text-white flex items-center gap-1 transition-colors"
+                title="Change Language"
               >
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copied ? t("copied") : t("copy_link")}</span>
+                <Globe className="w-3 h-3 text-indigo-400" />
+                <span>{lang === "ar" ? "EN" : "عربي"}</span>
               </button>
             </div>
 
-            <button
-              onClick={handleShareTelegram}
-              className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs shadow-md shadow-blue-600/20 active:scale-[0.99] transition-all flex items-center justify-center gap-1.5"
-            >
-              <Share2 className="w-3.5 h-3.5" />
-              <span>{t("share_telegram")}</span>
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Settings & Support Card */}
-      <div className="p-4 rounded-3xl bg-slate-900/50 border border-white/10 space-y-3">
-        {/* Language selector */}
-        <div className="flex items-center justify-between py-1">
-          <div className="flex items-center gap-2 text-xs text-slate-300">
-            <Globe className="w-4 h-4 text-indigo-400" />
-            <span>Language / اللغة</span>
-          </div>
-          <div className="flex items-center gap-1 p-1 bg-slate-950 rounded-xl border border-white/10 text-xs">
+            {/* Support Quick Shortcut */}
             <button
               onClick={() => {
-                haptic.selection();
-                setLang("ar");
+                haptic.impact("light");
+                openTelegramLink(supportUrl);
               }}
-              className={clsx(
-                "px-2.5 py-1 rounded-lg transition-colors font-medium",
-                lang === "ar" ? "bg-primary text-primary-foreground" : "text-slate-400 hover:text-white"
-              )}
+              className="p-2 rounded-xl bg-slate-950/80 hover:bg-slate-800 border border-white/10 text-slate-300 hover:text-primary transition-colors"
+              title={t("support_btn")}
+              aria-label={t("support_btn")}
             >
-              عربي
-            </button>
-            <button
-              onClick={() => {
-                haptic.selection();
-                setLang("en");
-              }}
-              className={clsx(
-                "px-2.5 py-1 rounded-lg transition-colors font-medium",
-                lang === "en" ? "bg-primary text-primary-foreground" : "text-slate-400 hover:text-white"
-              )}
-            >
-              English
+              <Headphones className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
 
-        {/* Support Link */}
-        <div className="pt-2 border-t border-white/5 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xs text-slate-300">
-            <Headphones className="w-4 h-4 text-primary" />
-            <span>{t("need_help")}</span>
-          </div>
+        {/* Trio Metrics Strip */}
+        <div className="grid grid-cols-3 gap-2 mt-3.5 pt-3.5 border-t border-white/5">
+          {/* Boxes Metric */}
           <button
             onClick={() => {
-              haptic.impact("light");
-              const supportUrl = config?.support_url || `https://t.me/${config?.support_username || "SubZone_Support"}`;
-              openTelegramLink(supportUrl);
+              haptic.selection();
+              setActiveTab("rewards");
             }}
-            className="px-3 py-1.5 rounded-xl bg-primary/20 border border-primary/30 text-primary text-xs font-semibold hover:bg-primary/30 transition-colors"
+            className="p-2.5 rounded-2xl bg-slate-950/50 hover:bg-slate-950/80 border border-white/5 text-center transition active:scale-[0.97]"
           >
-            {t("support_btn")}
+            <span className="text-[10px] text-slate-400 block mb-0.5 font-medium flex items-center justify-center gap-1">
+              <Gift className="w-3 h-3 text-amber-400" />
+              <span>{t("stat_boxes")}</span>
+            </span>
+            <span
+              className={clsx(
+                "font-extrabold text-sm block",
+                totalBoxes > 0 ? "text-amber-400 animate-pulse" : "text-white"
+              )}
+            >
+              {totalBoxes}
+            </span>
+          </button>
+
+          {/* Referrals Metric */}
+          <button
+            onClick={() => {
+              haptic.selection();
+              setActiveTab("rewards");
+            }}
+            className="p-2.5 rounded-2xl bg-slate-950/50 hover:bg-slate-950/80 border border-white/5 text-center transition active:scale-[0.97]"
+          >
+            <span className="text-[10px] text-slate-400 block mb-0.5 font-medium flex items-center justify-center gap-1">
+              <Users className="w-3 h-3 text-indigo-400" />
+              <span>{t("stat_referrals")}</span>
+            </span>
+            <span className="font-extrabold text-sm text-indigo-300 block">
+              {friendsCount}
+            </span>
+          </button>
+
+          {/* Orders Metric */}
+          <button
+            onClick={() => {
+              haptic.selection();
+              setActiveTab("account");
+            }}
+            className="p-2.5 rounded-2xl bg-slate-950/50 hover:bg-slate-950/80 border border-white/5 text-center transition active:scale-[0.97]"
+          >
+            <span className="text-[10px] text-slate-400 block mb-0.5 font-medium flex items-center justify-center gap-1">
+              <Package className="w-3 h-3 text-emerald-400" />
+              <span>{t("stat_orders")}</span>
+            </span>
+            <span className="font-extrabold text-sm text-emerald-400 block">
+              {completedOrders}
+              <span className="text-[10px] font-normal text-slate-400 ml-1">/ {totalOrders}</span>
+            </span>
           </button>
         </div>
       </div>
+
+      {/* 2. Segmented Navigation Switcher */}
+      <div className="p-1 rounded-2xl bg-slate-950/90 border border-white/10 grid grid-cols-2 gap-1 shadow-inner">
+        <button
+          onClick={() => {
+            haptic.selection();
+            setActiveTab("rewards");
+          }}
+          className={clsx(
+            "py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all duration-200",
+            activeTab === "rewards"
+              ? "bg-gradient-to-r from-primary to-indigo-600 text-white shadow-md shadow-primary/20 scale-[1.01]"
+              : "text-slate-400 hover:text-white"
+          )}
+        >
+          <Gift className="w-4 h-4" />
+          <span>{t("tab_rewards")}</span>
+          {totalBoxes > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full text-[9px] font-extrabold bg-amber-400 text-slate-950 animate-pulse">
+              {totalBoxes}
+            </span>
+          )}
+        </button>
+
+        <button
+          onClick={() => {
+            haptic.selection();
+            setActiveTab("account");
+          }}
+          className={clsx(
+            "py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all duration-200",
+            activeTab === "account"
+              ? "bg-gradient-to-r from-primary to-indigo-600 text-white shadow-md shadow-primary/20 scale-[1.01]"
+              : "text-slate-400 hover:text-white"
+          )}
+        >
+          <User className="w-4 h-4" />
+          <span>{t("tab_account")}</span>
+        </button>
+      </div>
+
+      {/* ========================================================================= */}
+      {/* TAB 1: REWARDS & PERKS                                                    */}
+      {/* ========================================================================= */}
+      {activeTab === "rewards" && (
+        <div className="space-y-3.5 animate-fadeIn">
+          {/* Winner Celebration Card (if customer won in any raffle) */}
+          {wonPrizes && wonPrizes.length > 0 && (
+            <div className="p-4 rounded-3xl bg-gradient-to-r from-amber-500/20 via-purple-500/20 to-indigo-500/20 border border-amber-500/40 shadow-xl space-y-2.5 text-center relative overflow-hidden">
+              <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-amber-400 to-yellow-300 text-slate-950 font-black text-xl flex items-center justify-center mx-auto shadow-lg animate-bounce">
+                🏆
+              </div>
+              <h3 className="font-extrabold text-sm text-white">
+                {isRTL ? "🎉 تهانينا للفائز!" : "🎉 Congratulations!"}
+              </h3>
+              {wonPrizes.map((wp: any) => (
+                <div key={wp.winner_id} className="p-3 bg-slate-950/60 rounded-2xl border border-amber-500/30 text-xs text-amber-200 space-y-1">
+                  <div>{isRTL ? "🎁 الجائزة: " : "🎁 Prize: "}<b>{wp.prize_title}</b></div>
+                  {wp.claim_reference && (
+                    <div className="flex items-center justify-center gap-1.5 text-xs text-amber-300 font-mono">
+                      <span className="text-slate-400">{isRTL ? "كود الاستلام:" : "Claim Reference:"}</span>
+                      <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 font-bold select-all tracking-wider">
+                        {wp.claim_reference}
+                      </span>
+                    </div>
+                  )}
+                  <div className="text-[11px] text-slate-300 pt-0.5">
+                    {isRTL ? "يرجى التواصل مع فريق الدعم لتقديم كود الاستلام واستلام جائزتك ❤️" : "Please contact our support team with your claim reference to claim your prize ❤️"}
+                  </div>
+                </div>
+              ))}
+              <a
+                href={supportUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 text-slate-950 font-bold text-xs shadow-md mt-1"
+              >
+                <Headphones className="w-3.5 h-3.5" />
+                <span>{isRTL ? "تواصل مع الدعم للاستلام" : "Contact Support to Claim"}</span>
+              </a>
+            </div>
+          )}
+
+          {/* Active Promotional Campaign & Raffle Card */}
+          {activeCampaign && (
+            <div className="p-4 rounded-3xl bg-gradient-to-br from-indigo-950/70 via-slate-900 to-slate-950 border border-indigo-500/30 shadow-xl space-y-3 relative overflow-hidden">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-indigo-400 text-xs font-bold uppercase tracking-wider">
+                  <Trophy className="w-4 h-4 text-amber-400" />
+                  <span>{isRTL ? "سحب الحملة الترويجية" : "Promotional Raffle Draw"}</span>
+                </div>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
+                  <Sparkles className="w-3 h-3" />
+                  {isRTL ? "سحب نشط" : "Live Draw"}
+                </span>
+              </div>
+
+              <div>
+                <h4 className="font-extrabold text-sm text-white">{activeCampaign.title}</h4>
+                {activeCampaign.description && (
+                  <p className="text-[11px] text-slate-400 mt-0.5">{activeCampaign.description}</p>
+                )}
+              </div>
+
+              {/* Customer Ticket Share and Stats */}
+              <div className="grid grid-cols-2 gap-2 bg-slate-950/70 p-2.5 rounded-2xl border border-white/5">
+                <div className="text-center border-r border-white/5">
+                  <span className="text-[10px] text-slate-400 block">{isRTL ? "تذاكري" : "My Tickets"}</span>
+                  <span className="text-base font-extrabold text-indigo-400">🎟️ {activeCampaign.user_tickets}</span>
+                </div>
+                <div className="text-center">
+                  <span className="text-[10px] text-slate-400 block">{isRTL ? "نسبة الفوز" : "Winning Chance"}</span>
+                  <span className="text-base font-extrabold text-emerald-400">🔥 {activeCampaign.ticket_share_percent}%</span>
+                </div>
+              </div>
+
+              {/* Prizes Snapshot Preview */}
+              {activeCampaign.prizes && activeCampaign.prizes.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[10px] uppercase font-bold text-slate-400">{isRTL ? "الجوائز المعروضة" : "Featured Prizes"}</div>
+                  <div className="grid grid-cols-1 gap-2">
+                    {activeCampaign.prizes.map((pz: any, idx: number) => (
+                      <div key={idx} className="flex items-center gap-2.5 bg-slate-900/80 p-2 rounded-xl border border-white/5 text-xs">
+                        {pz.prize_image_url ? (
+                          <img src={pz.prize_image_url} alt={pz.prize_title} className="w-9 h-9 rounded-lg object-cover" />
+                        ) : (
+                          <div className="w-9 h-9 rounded-lg bg-indigo-950/60 flex items-center justify-center text-indigo-400">
+                            <Gift className="w-4 h-4" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="font-semibold text-white truncate text-[11px]">{pz.prize_title}</div>
+                          <div className="text-[10px] text-amber-300">Rank #{pz.rank} • {pz.winner_count} {isRTL ? "فائز" : "winners"}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Ways to earn */}
+              {activeCampaign.rules && activeCampaign.rules.length > 0 && (
+                <div className="pt-1 text-[11px] text-slate-400 space-y-1">
+                  <div className="font-bold text-slate-300">{isRTL ? "طرق تجميع التذاكر:" : "Ways to Earn Tickets:"}</div>
+                  {activeCampaign.rules.map((rl: any, idx: number) => (
+                    <div key={idx} className="flex items-center gap-1.5 text-slate-300">
+                      <CheckCircle2 className="w-3 h-3 text-indigo-400 shrink-0" />
+                      <span>
+                        {rl.rule_type === "ANY_PURCHASE" && (isRTL ? `أي عملية شراء مكتملة (+${rl.tickets_awarded} تذاكر)` : `Any completed order (+${rl.tickets_awarded} tickets)`)}
+                        {rl.rule_type === "MIN_SPEND" && (isRTL ? `طلب بقيمة ≥ ${rl.min_order_amount} ج.م (+${rl.tickets_awarded} تذاكر)` : `Order ≥ ${rl.min_order_amount} EGP (+${rl.tickets_awarded} tickets)`)}
+                        {rl.rule_type === "REFERRAL_JOIN" && (isRTL ? `تسجيل صديق عبر رابطك (+${rl.tickets_awarded} تذاكر)` : `Friend joins via link (+${rl.tickets_awarded} tickets)`)}
+                        {rl.rule_type === "REFERRAL_PURCHASE" && (isRTL ? `أول شراء لصديقك (+${rl.tickets_awarded} تذاكر)` : `Friend completes purchase (+${rl.tickets_awarded} tickets)`)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Redeem Voucher Banner Card */}
+          <button
+            onClick={() => {
+              haptic.impact("light");
+              setIsPromoModalOpen(true);
+            }}
+            className="w-full p-3.5 rounded-2xl bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-amber-500/5 hover:from-amber-500/20 hover:to-orange-500/15 border border-amber-500/30 text-start flex items-center justify-between gap-3 transition-all active:scale-[0.99] shadow-lg shadow-amber-500/5 group"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0 group-hover:scale-105 transition-transform">
+                <Tag className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-extrabold text-xs text-white block">
+                    {t("redeem_promo_title")}
+                  </span>
+                  <Sparkles className="w-3.5 h-3.5 text-amber-400 animate-spin" style={{ animationDuration: "6s" }} />
+                </div>
+                <span className="text-[11px] text-slate-300 block truncate">
+                  {isRTL
+                    ? "أدخل كود الهدية واحصل على رصيد أو اشتراكات مجانية"
+                    : "Redeem gift vouchers for balance or free gifts"}
+                </span>
+              </div>
+            </div>
+
+            <div className="px-2.5 py-1 rounded-lg bg-amber-400/20 border border-amber-400/30 text-amber-300 text-xs font-bold flex items-center gap-1 shrink-0 group-hover:bg-amber-400 group-hover:text-slate-950 transition-colors">
+              <span>{t("redeem_btn")}</span>
+              <ChevronIcon className="w-3.5 h-3.5" />
+            </div>
+          </button>
+
+          {/* Lucky Mystery Boxes Section */}
+          <div className="p-4 rounded-3xl bg-slate-900/80 border border-white/10 shadow-xl space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-white font-bold text-sm">
+                <Gift className="w-4 h-4 text-amber-400" />
+                <span>{t("lucky_box_title")}</span>
+              </div>
+              <span
+                className={clsx(
+                  "text-[11px] font-semibold px-2 py-0.5 rounded-full border",
+                  totalBoxes > 0
+                    ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                    : "bg-slate-800/80 text-slate-400 border-white/5"
+                )}
+              >
+                {totalBoxes} {isRTL ? "صندوق متاح" : "available"}
+              </span>
+            </div>
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {isRTL
+                ? "افتح صناديق الحظ الفضية والذهبية التي تحصل عليها عند دعوة أصدقائك أو إتمام الطلبات!"
+                : "Unlock Silver & Gold mystery boxes earned from referring friends or making purchases!"}
+            </p>
+
+            {/* Available Boxes Cards */}
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              {/* Silver Box Card */}
+              <div
+                onClick={() => {
+                  if (silverCount > 0) {
+                    haptic.selection();
+                    setSelectedBoxTier("SILVER");
+                    setBoxResult(null);
+                  }
+                }}
+                className={`p-3.5 rounded-2xl border text-center transition relative overflow-hidden ${
+                  silverCount > 0
+                    ? "bg-gradient-to-b from-slate-800/90 to-slate-900/90 border-slate-500 hover:border-slate-300 cursor-pointer active:scale-95 shadow-md shadow-slate-500/20"
+                    : "bg-slate-950/40 border-white/5 opacity-70"
+                }`}
+              >
+                <div className="w-10 h-10 mx-auto rounded-xl bg-slate-700/50 border border-slate-500/30 flex items-center justify-center text-slate-200 mb-2">
+                  <Package className="w-6 h-6" />
+                </div>
+                <span className="font-bold text-xs text-slate-200 block">{t("silver_box")}</span>
+                <span className="text-xs font-mono font-bold text-slate-400 block mt-0.5">
+                  {silverCount} {isRTL ? "متاح" : "left"}
+                </span>
+
+                {silverCount > 0 ? (
+                  <span className="inline-block mt-2 px-3 py-1 rounded-xl text-[11px] font-bold bg-slate-200 hover:bg-white text-slate-950 shadow-sm transition">
+                    {t("open_box")}
+                  </span>
+                ) : (
+                  <span className="inline-block mt-2 text-[10px] text-slate-400">
+                    {isRTL ? "بدعوة صديق" : "On friend invite"}
+                  </span>
+                )}
+              </div>
+
+              {/* Gold Box Card */}
+              <div
+                onClick={() => {
+                  if (goldCount > 0) {
+                    haptic.selection();
+                    setSelectedBoxTier("GOLD");
+                    setBoxResult(null);
+                  }
+                }}
+                className={`p-3.5 rounded-2xl border text-center transition relative overflow-hidden ${
+                  goldCount > 0
+                    ? "bg-gradient-to-b from-amber-500/20 via-orange-500/15 to-slate-900/90 border-amber-500/60 hover:border-amber-400 cursor-pointer active:scale-95 shadow-lg shadow-amber-500/20 ring-1 ring-amber-500/30"
+                    : "bg-slate-950/40 border-white/5 opacity-70"
+                }`}
+              >
+                <div className="w-10 h-10 mx-auto rounded-xl bg-amber-500/25 border border-amber-500/40 flex items-center justify-center text-amber-400 mb-2">
+                  <Trophy className="w-6 h-6" />
+                </div>
+                <span className="font-bold text-xs text-amber-200 block">{t("gold_box")}</span>
+                <span className="text-xs font-mono font-bold text-amber-400 block mt-0.5">
+                  {goldCount} {isRTL ? "متاح" : "left"}
+                </span>
+
+                {goldCount > 0 ? (
+                  <span className="inline-block mt-2 px-3 py-1 rounded-xl text-[11px] font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-sm transition animate-pulse">
+                    {t("open_box")}
+                  </span>
+                ) : (
+                  <span className="inline-block mt-2 text-[10px] text-slate-400">
+                    {isRTL ? "بطلب صديقك" : "On friend purchase"}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Empty State Motivational Hint */}
+            {totalBoxes === 0 && (
+              <div className="p-2.5 rounded-xl bg-slate-950/50 border border-white/5 flex items-center gap-2 text-[11px] text-slate-400">
+                <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>{t("earn_boxes_tip")}</span>
+              </div>
+            )}
+
+            {/* Interactive 3-Box Picker Modal / Drawer when a tier is selected */}
+            {selectedBoxTier && (
+              <div className="mt-3 p-4 rounded-2xl bg-slate-950 border border-amber-500/40 space-y-3 animate-scaleIn shadow-2xl">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4" />
+                    {t("choose_box_prompt")} (
+                    {selectedBoxTier === "GOLD" ? t("gold_box") : t("silver_box")})
+                  </span>
+                  <button
+                    onClick={() => setSelectedBoxTier(null)}
+                    className="text-[11px] text-slate-400 hover:text-white px-2 py-0.5 rounded-lg bg-slate-800"
+                  >
+                    {isRTL ? "إلغاء" : "Cancel"}
+                  </button>
+                </div>
+
+                {/* 3 Mystery Boxes Grid */}
+                <div className="grid grid-cols-3 gap-2 pt-1">
+                  {[1, 2, 3].map((boxNum) => {
+                    const isOpening = openingBoxNumber === boxNum;
+                    return (
+                      <button
+                        key={boxNum}
+                        onClick={() => handleOpenBox(selectedBoxTier, boxNum)}
+                        disabled={openingBoxNumber !== null}
+                        className="p-3.5 rounded-xl bg-gradient-to-b from-slate-800 to-slate-900 hover:from-amber-500/20 hover:to-orange-500/20 border border-white/10 hover:border-amber-400/60 active:scale-95 transition flex flex-col items-center gap-2 group disabled:opacity-50"
+                      >
+                        {isOpening ? (
+                          <Loader2 className="w-7 h-7 text-amber-400 animate-spin" />
+                        ) : (
+                          <Gift className="w-7 h-7 text-amber-400 group-hover:scale-110 transition-transform" />
+                        )}
+                        <span className="font-bold text-xs text-white">
+                          {t("box_num")} {boxNum}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Box Open Result Banner */}
+                {boxResult && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs text-center space-y-1 animate-fadeIn ${
+                      boxResult.result === "WIN"
+                        ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
+                        : "bg-slate-900 border-amber-500/20 text-amber-300"
+                    }`}
+                  >
+                    <div className="font-bold">
+                      {boxResult.result === "WIN" ? t("congrats_win") : t("try_again_luck")}
+                    </div>
+                    <div className="text-slate-300 text-[11px]">
+                      {boxResult.reward_details}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Referral Hub Card (Invite Friends & Earn) */}
+          <div className="p-4 rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900/90 to-slate-950 border border-indigo-500/30 shadow-xl space-y-3.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-indigo-400 font-bold text-sm">
+                <Award className="w-4 h-4" />
+                <span>{t("referral_title")}</span>
+              </div>
+              <span className="text-[10px] bg-indigo-500/20 text-indigo-300 px-2 py-0.5 rounded-full border border-indigo-500/30 font-semibold">
+                {isRTL ? "مكافآت فورية" : "Instant Rewards"}
+              </span>
+            </div>
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {t("referral_desc")}
+            </p>
+
+            {/* Tier Rules Explainer */}
+            <div className="grid grid-cols-2 gap-2 pt-0.5">
+              <div className="p-2 rounded-xl bg-slate-950/60 border border-white/5 flex items-center gap-2">
+                <div className="w-7 h-7 rounded-lg bg-slate-800 flex items-center justify-center text-slate-300 shrink-0 text-xs">
+                  🥈
+                </div>
+                <div className="min-w-0 text-[11px]">
+                  <span className="font-bold text-white block truncate">{t("silver_box")}</span>
+                  <span className="text-[10px] text-slate-400 block truncate">
+                    {isRTL ? "لكل انضمام صديق" : "Per friend join"}
+                  </span>
+                </div>
+              </div>
+
+              <div className="p-2 rounded-xl bg-slate-950/60 border border-white/5 flex items-center gap-2">
+                <div className="w-7 h-7 rounded-lg bg-amber-500/20 flex items-center justify-center text-amber-400 shrink-0 text-xs">
+                  🥇
+                </div>
+                <div className="min-w-0 text-[11px]">
+                  <span className="font-bold text-amber-300 block truncate">{t("gold_box")}</span>
+                  <span className="text-[10px] text-slate-400 block truncate">
+                    {isRTL ? "لكل عملية شراء" : "Per friend purchase"}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Referral Stats Counters */}
+            <div className="grid grid-cols-2 gap-2">
+              <div className="p-2.5 rounded-2xl bg-slate-950/80 border border-white/5 text-center">
+                <span className="text-[10px] text-slate-400 block mb-0.5">{t("friends_joined")}</span>
+                <span className="font-extrabold text-indigo-300 text-sm">
+                  {friendsCount}
+                </span>
+              </div>
+              <div className="p-2.5 rounded-2xl bg-slate-950/80 border border-white/5 text-center">
+                <span className="text-[10px] text-slate-400 block mb-0.5">{t("friends_purchased")}</span>
+                <span className="font-extrabold text-emerald-400 text-sm">
+                  {luckyBoxes?.friends_purchased ?? account?.referral_reward_balance ?? 0}
+                </span>
+              </div>
+            </div>
+
+            {/* Link Box & Telegram Share Button */}
+            {referralLink && (
+              <div className="space-y-2 pt-1">
+                <span className="text-[11px] font-medium text-slate-400 block">
+                  {t("your_link")}:
+                </span>
+                <div className="flex items-center gap-2 p-2 bg-slate-950/90 rounded-2xl border border-white/10 font-mono text-xs text-slate-300 select-all overflow-hidden">
+                  <span className="truncate flex-1 px-1.5">{referralLink}</span>
+                  <button
+                    onClick={handleCopyLink}
+                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-sans font-semibold flex items-center gap-1.5 shrink-0 transition-colors active:scale-95"
+                  >
+                    {copied ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <span className="text-emerald-400">{t("copied")}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{t("copy_link")}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <button
+                  onClick={handleShareTelegram}
+                  className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs shadow-md shadow-blue-600/25 active:scale-[0.99] transition-all flex items-center justify-center gap-2"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>{t("share_telegram")}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* TAB 2: ACCOUNT & HELP                                                     */}
+      {/* ========================================================================= */}
+      {activeTab === "account" && (
+        <div className="space-y-3.5 animate-fadeIn">
+          {/* Orders Management Snapshot Card */}
+          <div className="p-4 rounded-3xl bg-slate-900/80 border border-white/10 shadow-xl space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-white font-bold text-sm">
+                <Package className="w-4 h-4 text-emerald-400" />
+                <span>{t("orders_title")}</span>
+              </div>
+              <Link
+                href="/market/orders"
+                onClick={() => haptic.selection()}
+                className="text-xs font-semibold text-primary hover:text-primary/80 flex items-center gap-1"
+              >
+                <span>{t("view_all_orders")}</span>
+                <ChevronIcon className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <div className="p-3 bg-slate-950/60 rounded-2xl border border-white/5 text-center">
+                <span className="text-[11px] text-slate-400 block mb-0.5">{t("total_orders")}</span>
+                <span className="font-extrabold text-base text-white">
+                  {totalOrders}
+                </span>
+              </div>
+              <div className="p-3 bg-slate-950/60 rounded-2xl border border-white/5 text-center">
+                <span className="text-[11px] text-emerald-400 block mb-0.5">{t("completed_orders")}</span>
+                <span className="font-extrabold text-base text-emerald-400">
+                  {completedOrders}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Payment & Mobile Wallets Guide Card */}
+          <button
+            onClick={() => {
+              haptic.impact("light");
+              setIsPaymentGuideOpen(true);
+            }}
+            className="w-full p-4 rounded-3xl bg-slate-900/80 hover:bg-slate-900 border border-white/10 text-start flex items-center justify-between gap-3 transition-all active:scale-[0.99] shadow-xl group"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 rounded-2xl bg-primary/20 border border-primary/30 flex items-center justify-center text-primary shrink-0 group-hover:scale-105 transition-transform">
+                <Wallet className="w-6 h-6" />
+              </div>
+              <div className="min-w-0">
+                <span className="font-extrabold text-xs text-white block">
+                  {t("payment_guide_title")}
+                </span>
+                <span className="text-[11px] text-slate-400 block truncate mt-0.5">
+                  {t("payment_guide_desc")}
+                </span>
+              </div>
+            </div>
+
+            <div className="w-8 h-8 rounded-xl bg-slate-800 flex items-center justify-center text-slate-300 group-hover:bg-primary group-hover:text-white transition-colors shrink-0">
+              <ChevronIcon className="w-4 h-4" />
+            </div>
+          </button>
+
+          {/* Customer Support Card */}
+          <div className="p-4 rounded-3xl bg-slate-900/80 border border-white/10 shadow-xl space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
+                  <Headphones className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="font-extrabold text-xs text-white block">
+                    {t("need_help")}
+                  </span>
+                  <span className="text-[11px] text-slate-400 block mt-0.5">
+                    {t("support_channel_desc")}
+                  </span>
+                </div>
+              </div>
+
+              <button
+                onClick={() => {
+                  haptic.impact("light");
+                  openTelegramLink(supportUrl);
+                }}
+                className="px-3.5 py-1.5 rounded-xl bg-primary hover:bg-primary/90 text-white text-xs font-bold shadow-md shadow-primary/25 transition shrink-0"
+              >
+                {t("support_btn")}
+              </button>
+            </div>
+          </div>
+
+          {/* Account Details & Metadata Card */}
+          <div className="p-4 rounded-3xl bg-slate-950/60 border border-white/5 space-y-2 text-xs">
+            <span className="font-bold text-slate-300 block mb-2">{t("account_details")}</span>
+            <div className="flex items-center justify-between text-slate-400 py-1 border-b border-white/5">
+              <span>{t("account_id")}</span>
+              <span className="font-mono text-slate-200">
+                {user?.id || account?.telegram_user_id || "N/A"}
+              </span>
+            </div>
+            {account?.username && (
+              <div className="flex items-center justify-between text-slate-400 py-1 border-b border-white/5">
+                <span>Username</span>
+                <span className="font-mono text-slate-200">@{account.username}</span>
+              </div>
+            )}
+            <div className="flex items-center justify-between text-slate-400 py-1">
+              <span>Language / اللغة</span>
+              <span className="font-semibold text-slate-200">
+                {lang === "ar" ? "العربية" : "English"}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modals */}
       <PromoRedeemModal
@@ -479,7 +887,7 @@ export default function MarketAccountPage() {
       <PaymentGuideModal
         isOpen={isPaymentGuideOpen}
         onClose={() => setIsPaymentGuideOpen(false)}
-        supportUrl={config?.support_url || "https://t.me/SubZone_Support"}
+        supportUrl={supportUrl}
       />
     </div>
   );

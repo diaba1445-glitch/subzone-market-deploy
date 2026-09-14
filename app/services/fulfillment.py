@@ -573,6 +573,18 @@ class FulfillmentService:
         order.status = target.value
         self.db.add(AuditLog(order_id=order.id, actor_type="system", actor_id=actor_id, event_type=event_type, from_state=old, to_state=target.value))
         self._sync_giveaway_winner_status(order, target)
+        if target == OrderStatus.FULFILLED:
+            try:
+                from .campaign_service import CampaignService
+                CampaignService(self.db, self.settings).process_order_fulfilled(order)
+            except Exception:
+                logger.warning("Failed to evaluate campaign qualification for fulfilled order %s", order.id, exc_info=True)
+        elif target in {OrderStatus.REFUNDED, OrderStatus.CANCELLED}:
+            try:
+                from .campaign_service import CampaignService
+                CampaignService(self.db, self.settings).process_order_voided(order, void_reason=f"ORDER_{target.value}")
+            except Exception:
+                logger.warning("Failed to void campaign tickets for order %s", order.id, exc_info=True)
 
     def _sync_giveaway_winner_status(self, order: Order, target: OrderStatus) -> None:
         winner = self.db.scalar(select(GiveawayWinner).where(GiveawayWinner.order_id == order.id))

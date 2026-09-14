@@ -68,3 +68,55 @@ def validate_giveaway_transition(current: str, target: GiveawayStatus) -> None:
     if target not in GIVEAWAY_ALLOWED_TRANSITIONS[current_state]:
         raise InvalidTransition(f"Cannot transition giveaway {current_state} -> {target}")
 
+
+class CampaignStatus(StrEnum):
+    DRAFT = "DRAFT"
+    SCHEDULED = "SCHEDULED"
+    ACTIVE = "ACTIVE"
+    ENDED = "ENDED"
+    DRAWING = "DRAWING"
+    DRAWN = "DRAWN"
+    CANCELLED = "CANCELLED"
+
+
+CAMPAIGN_ALLOWED_TRANSITIONS: dict[CampaignStatus, set[CampaignStatus]] = {
+    CampaignStatus.DRAFT: {CampaignStatus.SCHEDULED, CampaignStatus.ACTIVE, CampaignStatus.CANCELLED},
+    CampaignStatus.SCHEDULED: {CampaignStatus.ACTIVE, CampaignStatus.CANCELLED},
+    CampaignStatus.ACTIVE: {CampaignStatus.ENDED, CampaignStatus.DRAWING, CampaignStatus.CANCELLED},
+    CampaignStatus.ENDED: {CampaignStatus.DRAWING, CampaignStatus.CANCELLED},
+    CampaignStatus.DRAWING: {CampaignStatus.DRAWN, CampaignStatus.ENDED},
+    CampaignStatus.DRAWN: set(),
+    CampaignStatus.CANCELLED: set(),
+}
+
+
+def validate_campaign_transition(current: str, target: CampaignStatus) -> None:
+    current_state = CampaignStatus(current)
+    if target not in CAMPAIGN_ALLOWED_TRANSITIONS[current_state]:
+        raise InvalidTransition(f"Cannot transition campaign {current_state} -> {target}")
+
+
+class CampaignRuleType(StrEnum):
+    ANY_PURCHASE = "ANY_PURCHASE"
+    MIN_SPEND = "MIN_SPEND"
+    REFERRAL_JOIN = "REFERRAL_JOIN"
+    REFERRAL_PURCHASE = "REFERRAL_PURCHASE"
+
+
+class PrizeType(StrEnum):
+    PRODUCT = "PRODUCT"
+    CUSTOM = "CUSTOM"
+
+
+class CampaignEntryStatus(StrEnum):
+    ACTIVE = "ACTIVE"
+    VOIDED = "VOIDED"
+    REVERSED = "REVERSED"
+
+
+class WinnerClaimStatus(StrEnum):
+    PENDING_CLAIM = "PENDING_CLAIM"
+    CONTACTED = "CONTACTED"
+    CLAIMED = "CLAIMED"
+    CANCELLED = "CANCELLED"
+

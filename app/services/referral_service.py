@@ -153,6 +153,13 @@ class ReferralService:
         self.db.add(referral)
         self.db.flush()
 
+        # Check promotional campaigns for referral join rules
+        try:
+            from .campaign_service import CampaignService
+            CampaignService(self.db, self.settings).process_referral_registered(referral)
+        except Exception:
+            logger.exception("Failed to process campaign entries for referral registration %s", referral.id)
+
         # Check Tier 1 daily cap for the referrer
         status_code = "SUCCESS"
         if cfg.tier1_enabled:
@@ -256,6 +263,13 @@ class ReferralService:
         referral.status = "CONVERTED"
         referral.qualifying_order_id = order.id
         referral.converted_at = now
+
+        # Check promotional campaigns for referral purchase rules
+        try:
+            from .campaign_service import CampaignService
+            CampaignService(self.db, self.settings).process_referral_purchased(referral, order)
+        except Exception:
+            logger.exception("Failed to process campaign entries for referral purchase %s", referral.id)
 
         created_chances: list[ReferralChance] = []
 

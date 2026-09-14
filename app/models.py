@@ -7,7 +7,14 @@ from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKe
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
-from .state_machine import GiveawayStatus
+from .state_machine import (
+    CampaignEntryStatus,
+    CampaignRuleType,
+    CampaignStatus,
+    GiveawayStatus,
+    PrizeType,
+    WinnerClaimStatus,
+)
 
 
 def utc_now() -> datetime:
@@ -1090,6 +1097,225 @@ class BroadcastDraft(Base):
 
     product: Mapped["Product | None"] = relationship(foreign_keys=[product_id])
     reviewer: Mapped["AdminUser | None"] = relationship(foreign_keys=[reviewed_by])
+
+
+# ---------------------------------------------------------------------------
+# Promotional Campaigns & Raffle Engine Models
+# ---------------------------------------------------------------------------
+
+
+class Campaign(Base):
+    """Promotional campaign with qualification criteria and raffle draw."""
+
+    __tablename__ = "campaigns"
+    __table_args__ = (
+        CheckConstraint("starts_at < ends_at", name="chk_campaigns_dates"),
+        Index("ix_campaigns_status", "status"),
+        Index("ix_campaigns_dates", "status", "starts_at", "ends_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    banner_image_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(20), default=CampaignStatus.DRAFT.value, server_default="DRAFT", nullable=False
+    )
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    auto_draw_on_end: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
+    allow_multiple_wins_per_user: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    rules: Mapped[list["CampaignRule"]] = relationship(back_populates="campaign", cascade="all, delete-orphan")
+    prizes: Mapped[list["CampaignPrize"]] = relationship(back_populates="campaign", cascade="all, delete-orphan", order_by="CampaignPrize.rank")
+    entries: Mapped[list["CampaignEntry"]] = relationship(back_populates="campaign", cascade="all, delete-orphan")
+    participants: Mapped[list["CampaignParticipant"]] = relationship(back_populates="campaign", cascade="all, delete-orphan")
+    draw: Mapped["CampaignDraw | None"] = relationship(back_populates="campaign", uselist=False)
+    snapshot: Mapped["CampaignDrawSnapshot | None"] = relationship(back_populates="campaign", uselist=False)
+    winners: Mapped[list["CampaignWinner"]] = relationship(back_populates="campaign")
+
+
+class CampaignRule(Base):
+    """Qualification rule defining how tickets are earned in a campaign."""
+
+    __tablename__ = "campaign_rules"
+    __table_args__ = (
+        CheckConstraint("tickets_awarded >= 1", name="chk_campaign_rules_tickets"),
+        Index("ix_campaign_rules_campaign_id", "campaign_id"),
+        Index("ix_campaign_rules_type", "rule_type"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaigns.id", ondelete="CASCADE"), nullable=False)
+    rule_type: Mapped[str] = mapped_column(String(30), nullable=False)  # ANY_PURCHASE | MIN_SPEND | REFERRAL_JOIN | REFERRAL_PURCHASE
+    min_order_amount: Mapped[Decimal | None] = mapped_column(money, nullable=True)
+    tickets_awarded: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    max_tickets_per_user: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    campaign: Mapped["Campaign"] = relationship(back_populates="rules")
+    entries: Mapped[list["CampaignEntry"]] = relationship(back_populates="rule")
+
+
+class CampaignPrize(Base):
+    """Store product or custom prize offered in a campaign raffle."""
+
+    __tablename__ = "campaign_prizes"
+    __table_args__ = (
+        CheckConstraint("winner_count >= 1", name="chk_campaign_prizes_winner_count"),
+        CheckConstraint("rank >= 1", name="chk_campaign_prizes_rank"),
+        Index("ix_campaign_prizes_campaign_rank", "campaign_id", "rank"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaigns.id", ondelete="CASCADE"), nullable=False)
+    rank: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)  # 1st, 2nd, 3rd prize tier
+    prize_type: Mapped[str] = mapped_column(String(20), default="PRODUCT", server_default="PRODUCT", nullable=False)  # PRODUCT | CUSTOM
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"), nullable=True)
+    prize_title: Mapped[str] = mapped_column(String(255), nullable=False)  # Immutable snapshot title or custom name
+    prize_description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    prize_image_url: Mapped[str | None] = mapped_column(String(500), nullable=True)  # Immutable snapshot image or custom URL
+    winner_count: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    campaign: Mapped["Campaign"] = relationship(back_populates="prizes")
+    product: Mapped["Product | None"] = relationship(foreign_keys=[product_id])
+    winners: Mapped[list["CampaignWinner"]] = relationship(back_populates="prize")
+
+
+class CampaignEntry(Base):
+    """Immutable ledger entry recording each ticket-awarding action."""
+
+    __tablename__ = "campaign_entries"
+    __table_args__ = (
+        UniqueConstraint("campaign_id", "source_type", "source_id", "rule_id", name="uq_campaign_entries_source_rule"),
+        CheckConstraint("tickets_count >= 1", name="chk_campaign_entries_tickets"),
+        Index("ix_campaign_entries_campaign_user", "campaign_id", "user_id"),
+        Index("ix_campaign_entries_status", "status"),
+        Index("ix_campaign_entries_source", "source_type", "source_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaigns.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    rule_id: Mapped[int | None] = mapped_column(ForeignKey("campaign_rules.id", ondelete="SET NULL"), nullable=True)
+    tickets_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_type: Mapped[str] = mapped_column(String(30), nullable=False)  # ORDER | REFERRAL | MANUAL_ADMIN | PROMO_CODE
+    source_id: Mapped[str] = mapped_column(String(100), nullable=False)  # order.id or referral.id or string
+    reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(20), default=CampaignEntryStatus.ACTIVE.value, server_default="ACTIVE", nullable=False
+    )  # ACTIVE | VOIDED | REVERSED
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    void_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    campaign: Mapped["Campaign"] = relationship(back_populates="entries")
+    user: Mapped["User"] = relationship()
+    rule: Mapped["CampaignRule | None"] = relationship(back_populates="entries")
+
+
+class CampaignParticipant(Base):
+    """Materialized aggregate cache of a user's total active tickets in a campaign."""
+
+    __tablename__ = "campaign_participants"
+    __table_args__ = (
+        UniqueConstraint("campaign_id", "user_id", name="uq_campaign_participants_user"),
+        CheckConstraint("total_tickets >= 0", name="chk_campaign_participants_tickets"),
+        Index("ix_campaign_participants_tickets", "campaign_id", "total_tickets"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaigns.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    total_tickets: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    last_ticket_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    campaign: Mapped["Campaign"] = relationship(back_populates="participants")
+    user: Mapped["User"] = relationship()
+
+
+class CampaignDrawSnapshot(Base):
+    """Immutable frozen snapshot of eligible tickets and cumulative weights prior to draw execution."""
+
+    __tablename__ = "campaign_draw_snapshots"
+    __table_args__ = (
+        UniqueConstraint("campaign_id", name="uq_campaign_draw_snapshots_campaign"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaigns.id", ondelete="CASCADE"), nullable=False)
+    total_eligible_participants: Mapped[int] = mapped_column(Integer, nullable=False)
+    total_active_tickets: Mapped[int] = mapped_column(Integer, nullable=False)
+    snapshot_hash: Mapped[str] = mapped_column(String(64), nullable=False)  # SHA-256 hash of canonical snapshot_data
+    snapshot_data: Mapped[list] = mapped_column(JSON, nullable=False)  # list of cumulative user intervals
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    campaign: Mapped["Campaign"] = relationship(back_populates="snapshot")
+    draw: Mapped["CampaignDraw | None"] = relationship(back_populates="snapshot", uselist=False)
+
+
+class CampaignDraw(Base):
+    """Draw execution record containing cryptographic commit/reveal audit material."""
+
+    __tablename__ = "campaign_draws"
+    __table_args__ = (
+        UniqueConstraint("campaign_id", name="uq_campaign_draws_campaign"),
+        Index("ix_campaign_draws_status", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaigns.id", ondelete="CASCADE"), nullable=False)
+    snapshot_id: Mapped[int] = mapped_column(ForeignKey("campaign_draw_snapshots.id", ondelete="RESTRICT"), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="DRAWING", server_default="DRAWING", nullable=False)  # DRAWING | COMPLETED | FAILED
+    algorithm_version: Mapped[str] = mapped_column(String(30), default="CSPRNG-SHA256-V1", server_default="CSPRNG-SHA256-V1", nullable=False)
+    commit_hash: Mapped[str] = mapped_column(String(64), nullable=False)  # SHA-256 of draw parameters before reveal
+    revealed_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)  # Revealed secret post-draw
+    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    triggered_by: Mapped[str] = mapped_column(String(100), default="SYSTEM", server_default="SYSTEM", nullable=False)
+    draw_metadata: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    campaign: Mapped["Campaign"] = relationship(back_populates="draw")
+    snapshot: Mapped["CampaignDrawSnapshot"] = relationship(back_populates="draw")
+    winners: Mapped[list["CampaignWinner"]] = relationship(back_populates="draw", cascade="all, delete-orphan")
+
+
+class CampaignWinner(Base):
+    """Winning selection record linked to a prize and manual support claim lifecycle."""
+
+    __tablename__ = "campaign_winners"
+    __table_args__ = (
+        UniqueConstraint("draw_id", "prize_id", "winning_ticket_number", name="uq_campaign_winners_draw_ticket"),
+        Index("ix_campaign_winners_campaign", "campaign_id"),
+        Index("ix_campaign_winners_user", "user_id"),
+        Index("ix_campaign_winners_status", "fulfillment_status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    draw_id: Mapped[int] = mapped_column(ForeignKey("campaign_draws.id", ondelete="CASCADE"), nullable=False)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaigns.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    prize_id: Mapped[int] = mapped_column(ForeignKey("campaign_prizes.id", ondelete="RESTRICT"), nullable=False)
+    winning_ticket_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    claim_reference: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
+    fulfillment_status: Mapped[str] = mapped_column(
+        String(30), default=WinnerClaimStatus.PENDING_CLAIM.value, server_default="PENDING_CLAIM", nullable=False
+    )  # PENDING_CLAIM | CONTACTED | CLAIMED | CANCELLED
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    admin_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    draw: Mapped["CampaignDraw"] = relationship(back_populates="winners")
+    campaign: Mapped["Campaign"] = relationship(back_populates="winners")
+    user: Mapped["User"] = relationship()
+    prize: Mapped["CampaignPrize"] = relationship(back_populates="winners")
+
 
 
 
