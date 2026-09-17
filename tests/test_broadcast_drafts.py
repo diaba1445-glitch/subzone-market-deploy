@@ -312,3 +312,31 @@ def test_product_fixed_broadcast_image_url(auth_client, db, sample_catalog):
     db.refresh(draft)
     assert draft.image_url == updated_image
 
+
+def test_draft_edit_image_url_and_stringified_json_resilience(auth_client, db, sample_catalog):
+    import json
+    prod = sample_catalog["product"]
+    bds = BroadcastDraftService(db)
+    draft = bds.on_product_created(prod)
+
+    # 1. Update image_url with normal dict
+    new_img = "https://genuine-serenity-production.up.railway.app/uploads/new_gemini_pro.webp"
+    resp = auth_client.patch(
+        f"/api/v1/admin/broadcast/drafts/{draft.id}",
+        json={"image_url": new_img, "message_text": "Updated Gemini copy"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["image_url"] == new_img
+    assert resp.json()["message_text"] == "Updated Gemini copy"
+
+    # 2. Update with double-stringified JSON (simulating client-side double stringify)
+    double_stringified = json.dumps({"image_url": "https://example.com/gemini_v3.webp"})
+    resp2 = auth_client.patch(
+        f"/api/v1/admin/broadcast/drafts/{draft.id}",
+        content=json.dumps(double_stringified),
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp2.status_code == 200
+    assert resp2.json()["image_url"] == "https://example.com/gemini_v3.webp"
+
+

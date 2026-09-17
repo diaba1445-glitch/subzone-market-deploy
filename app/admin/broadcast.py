@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -86,10 +86,24 @@ class BroadcastPresetResponse(BaseModel):
 
 
 class BroadcastPresetUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     name: str | None = None
     template_text: str | None = None
     button_text_template: str | None = None
     is_enabled: bool | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def parse_raw_json_string(cls, data: Any) -> Any:
+        if isinstance(data, str):
+            try:
+                parsed = json.loads(data)
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                pass
+        return data
 
 
 class BroadcastDraftResponse(BaseModel):
@@ -112,10 +126,24 @@ class BroadcastDraftResponse(BaseModel):
 
 
 class BroadcastDraftUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     message_text: str | None = None
     image_url: str | None = None
     button_text: str | None = None
     button_url: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def parse_raw_json_string(cls, data: Any) -> Any:
+        if isinstance(data, str):
+            try:
+                parsed = json.loads(data)
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                pass
+        return data
 
 
 class BroadcastDraftsCountResponse(BaseModel):

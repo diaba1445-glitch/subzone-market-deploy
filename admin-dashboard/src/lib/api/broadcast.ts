@@ -95,7 +95,7 @@ export async function updateBroadcastDraft(
 ): Promise<BroadcastDraft> {
   return apiClient<BroadcastDraft>(`/api/v1/admin/broadcast/drafts/${id}`, {
     method: "PATCH",
-    body: JSON.stringify(body),
+    body,
   });
 }
 
@@ -139,7 +139,7 @@ export async function updateBroadcastPreset(
 ): Promise<BroadcastPreset> {
   return apiClient<BroadcastPreset>(`/api/v1/admin/broadcast/presets/${eventType}`, {
     method: "PUT",
-    body: JSON.stringify(body),
+    body,
   });
 }
 

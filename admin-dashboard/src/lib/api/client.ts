@@ -99,7 +99,12 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
     method,
     headers,
     credentials: "include", // Essential for HttpOnly session cookie transmission
-    body: body !== undefined ? (body instanceof FormData ? body : JSON.stringify(body)) : undefined,
+    body:
+      body !== undefined
+        ? body instanceof FormData || typeof body === "string"
+          ? body
+          : JSON.stringify(body)
+        : undefined,
   });
 
   // Check if response set/updated CSRF token in cookies
