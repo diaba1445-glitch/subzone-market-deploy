@@ -422,14 +422,14 @@ def configure_bot_commands(settings: Settings, client: TelegramClient | None = N
     report["admin_commands_registered"] = (admin_success == len(admin_ids)) if admin_ids else False
     report["admin_scopes_count"] = admin_success
 
-    # 3. Configure Chat Menu Button (Default: Mini App if explicitly configured, else commands menu)
-    miniapp_url = settings.telegram_miniapp_url.strip().rstrip("/") if settings.telegram_miniapp_url and settings.telegram_miniapp_url.strip() else ""
+    # 3. Configure Chat Menu Button (Default: Mini App if configured/derivable, else commands menu)
+    miniapp_url = settings.get_effective_miniapp_url()
     try:
         if miniapp_url:
             tg_client.set_chat_menu_button(
                 menu_button={
                     "type": "web_app",
-                    "text": "app",
+                    "text": "🛍️ المتجر",
                     "web_app": {"url": miniapp_url},
                 }
             )
@@ -552,6 +552,12 @@ class TelegramBot:
         elif cmd in {"/start", "/store", "/menu", "/home", "/cancel"}:
             if cmd == "/start" and len(parts) > 1 and parts[1].startswith("ref_"):
                 self._handle_referral_start(db, chat_id, user, parts[1])
+            elif cmd == "/start" and len(parts) > 1 and (parts[1].startswith("prod_") or parts[1].startswith("product_")):
+                clean_id = parts[1].split("_", 1)[1]
+                if clean_id.isdigit():
+                    self._show_deep_link_product(chat_id, db, int(clean_id))
+                else:
+                    self._show_store(chat_id, db)
             else:
                 self._show_store(chat_id, db)
         elif cmd in {"/orders", "/myorders"}:
@@ -4075,6 +4081,31 @@ class TelegramBot:
     # ===========================================================================
     # End Phase 5C
     # ===========================================================================
+
+    def _show_deep_link_product(self, chat_id: int, db, product_id: int) -> None:
+        product = db.get(Product, product_id)
+        if not product or not product.store_visible or not product.is_active:
+            self._show_store(chat_id, db)
+            return
+
+        miniapp_url = self.settings.get_effective_miniapp_url()
+        if miniapp_url:
+            separator = "&" if "?" in miniapp_url else "?"
+            prod_miniapp_url = f"{miniapp_url}{separator}product_id={product.id}"
+            price = resolve_final_price(product)
+            text = (
+                f"✨ <b>{product.display_name}</b>\n\n"
+                f"💰 السعر: <b>{price} {product.currency or 'EGP'}</b>\n"
+                f"⚡ التسليم: <b>فوري | Instant</b>\n\n"
+                f"👇 اضغط على الزر أدناه لفتح المنتج وإتمام الطلب في المتجر مباشرة:"
+            )
+            buttons = [
+                [{"text": f"🚀 فتح {product.display_name} في المتجر", "web_app": {"url": prod_miniapp_url}}],
+                [("🏠 القائمة الرئيسية | Main Menu", "store")],
+            ]
+            self._send_or_edit(chat_id, None, text, keyboard(buttons))
+        else:
+            self._show_product(chat_id, db, product)
 
     def _show_market_miniapp(self, chat_id: int, db, message_id: int | None = None) -> None:
         miniapp_url = self.settings.get_effective_miniapp_url()

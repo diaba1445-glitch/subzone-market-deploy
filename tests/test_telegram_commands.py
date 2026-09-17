@@ -132,8 +132,26 @@ def test_configure_bot_commands_public_and_admin_scopes():
     assert call3["scope"] == {"type": "chat", "chat_id": 1002}
     assert len(call3["commands"]) == 24
 
-    # Menu button call
+    # Menu button call (defaults to web_app pointing to effective miniapp url)
     assert len(client.menu_button_config) == 1
+    assert client.menu_button_config[0]["menu_button"] == {
+        "type": "web_app",
+        "text": "🛍️ المتجر",
+        "web_app": {"url": "https://genuine-serenity-production.up.railway.app/market"},
+    }
+
+
+def test_configure_bot_commands_fallback_to_commands_menu():
+    """When neither telegram_miniapp_url nor admin_dashboard_url is available, menu button falls back to commands."""
+    settings = Settings(
+        telegram_bot_token="test:token",
+        admin_dashboard_url="",
+        telegram_miniapp_url="",
+    )
+    client = MockTelegramClientForCommands(settings)
+    report = configure_bot_commands(settings, client)
+    assert report["configured"] is True
+    assert report["menu_button_configured"] is True
     assert client.menu_button_config[0]["menu_button"] == {"type": "commands"}
 
 
@@ -418,4 +436,41 @@ def test_all_admin_commands_blocked_for_non_admin(command):
     assert "SubZone Store" in all_text, (
         f"Command {command!r}: non-admin must see store home, got: {all_text[:200]}"
     )
+
+
+def test_start_deep_link_product(db):
+    """Verify /start prod_<id> renders direct Mini App product launcher card."""
+    from app.models import Product
+    from decimal import Decimal
+
+    prod = Product(
+        supplier_product_id="test-chatgpt-1",
+        name="ChatGPT Plus 1 Month",
+        custom_name="ChatGPT Plus 1 Month",
+        supplier_cost=Decimal("100.00"),
+        customer_price=Decimal("150.00"),
+        currency="EGP",
+        store_visible=True,
+        is_active=True,
+        availability=True,
+    )
+    db.add(prod)
+    db.commit()
+    db.refresh(prod)
+
+    bot, client = _make_bot_and_client("999001")
+    user = {"id": 123456, "first_name": "Customer"}
+    bot._handle_command(db, chat_id=123456, user=user, text=f"/start prod_{prod.id}")
+
+    assert len(client.sent_messages) == 1
+    sent = client.sent_messages[0]
+    assert "ChatGPT Plus 1 Month" in sent["text"]
+    assert "150.00 EGP" in sent["text"]
+
+    # Verify inline button has direct web_app link
+    kb = sent["reply_markup"]["inline_keyboard"]
+    button = kb[0][0]
+    assert "web_app" in button
+    assert f"product_id={prod.id}" in button["web_app"]["url"]
+
 
