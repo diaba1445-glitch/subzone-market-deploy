@@ -88,8 +88,6 @@ export function WithdrawalModal({
     }
   }, [isOpen, successItem]);
 
-  if (!isOpen) return null;
-
   const handleClose = () => {
     setAmountStr("");
     setAccountNumber("");
@@ -163,23 +161,22 @@ export function WithdrawalModal({
         destination_type: destinationType,
         destination_account: accountNumber.trim(),
         beneficiary_name: destinationType === "bank_account" ? beneficiaryName.trim() : undefined,
-        idempotency_key: idempotencyKey, // Preserved across retries!
+        idempotency_key: idempotencyKey,
       });
-
-      haptic.notification("success");
       setSuccessItem(res);
+      haptic.notification("success");
 
-      // Invalidate relevant React Query caches
+      // Invalidate queries so that wallet balance and history refresh
       queryClient.invalidateQueries({ queryKey: ["market", "wallet"] });
       queryClient.invalidateQueries({ queryKey: ["market", "withdrawals"] });
-      queryClient.invalidateQueries({ queryKey: ["market", "withdrawals", "active"] });
 
       if (onSuccess) {
         onSuccess(res);
       }
     } catch (err: any) {
-      haptic.notification("error");
+      console.error("Withdrawal error:", err);
       setError(err?.message || (isRTL ? "فشل إرسال طلب السحب" : "Failed to submit withdrawal request"));
+      haptic.notification("error");
     } finally {
       setLoading(false);
     }
@@ -190,6 +187,8 @@ export function WithdrawalModal({
     setAmountStr(clamped.toString());
     haptic.selection();
   };
+
+  if (!isOpen) return null;
 
   return (
     <div

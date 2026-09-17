@@ -44,9 +44,9 @@ export function setCustomerAuth(token: string | null, initData: string | null = 
 }
 
 export function getCustomerToken(): string | null {
-  if (cachedCustomerToken) return cachedCustomerToken;
   if (typeof window !== "undefined") {
-    cachedCustomerToken = localStorage.getItem("subzone_customer_token");
+    const token = localStorage.getItem("subzone_customer_token");
+    if (token) return token;
   }
   return cachedCustomerToken;
 }

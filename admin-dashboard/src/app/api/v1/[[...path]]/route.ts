@@ -20,7 +20,7 @@ async function proxyRequest(
   const subPath = pathSegments.join("/");
   const search = req.nextUrl.search || "";
 
-  const backendBase = BACKEND_URL.replace(/\/+$/, "");
+  const backendBase = BACKEND_URL.trim().replace(/\/+$/, "");
   const targetUrl = `${backendBase}/api/v1/${subPath}${search}`;
 
   // Forward incoming headers to backend

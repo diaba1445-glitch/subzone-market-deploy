@@ -1311,6 +1311,7 @@ class CustomerWalletResponse(BaseModel):
     currency: str
     balance: Decimal
     total_earned: Decimal
+    locked_balance: Decimal = Decimal("0.00")
 
 
 class CustomerWalletHistoryItem(BaseModel):
@@ -1644,6 +1645,7 @@ def get_customer_wallet(
         currency=wallet.currency,
         balance=wallet.balance,
         total_earned=wallet.total_earned,
+        locked_balance=wallet.locked_balance,
     )
 
 

@@ -57,8 +57,8 @@ export default function MarketWalletPage() {
     enabled: activeTab === "ledger",
   });
 
-  const availableBalance = wallet?.balance ?? 0;
-  const lockedBalance = wallet?.locked_balance ?? 0;
+  const availableBalance = Number(wallet?.balance ?? 0);
+  const lockedBalance = Number(wallet?.locked_balance ?? 0);
 
   // Find active withdrawal if any (REQUESTED, APPROVED, PROCESSING)
   const activeWithdrawal =
