@@ -10,9 +10,11 @@ import {
   AlertCircle,
   Image as ImageIcon,
   RefreshCw,
+  Crop,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { uploadImage } from "@/lib/api/upload";
+import { ImageCropModal } from "@/components/ui/ImageCropModal";
 
 export interface ImageUploadInputProps {
   value: string;
@@ -39,9 +41,33 @@ export const ImageUploadInput: React.FC<ImageUploadInputProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Crop & Resize Modal state
+  const [isCropModalOpen, setIsCropModalOpen] = useState(false);
+  const [cropImageSrc, setCropImageSrc] = useState<string>("");
+  const [pendingOriginalFile, setPendingOriginalFile] = useState<File | null>(null);
+
   const displayError = uploadError || externalError;
 
-  const handleFile = async (file: File) => {
+  const uploadAndApply = async (fileToUpload: File) => {
+    try {
+      setIsUploading(true);
+      setUploadError(null);
+      const res = await uploadImage(fileToUpload);
+      const finalUrl = res.full_url || res.url;
+      onChange(finalUrl);
+    } catch (err: any) {
+      console.error("Image upload failed:", err);
+      const msg = err.message || err.detail || "Failed to upload image. Please check file format and size.";
+      setUploadError(typeof msg === "string" ? msg : JSON.stringify(msg));
+    } finally {
+      setIsUploading(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+    }
+  };
+
+  const handleFile = (file: File) => {
     setUploadError(null);
 
     // Client-side quick check
@@ -56,22 +82,11 @@ export const ImageUploadInput: React.FC<ImageUploadInputProps> = ({
       return;
     }
 
-    try {
-      setIsUploading(true);
-      const res = await uploadImage(file);
-      // Prefer absolute full_url for broadcast compatibility, or relative url
-      const finalUrl = res.full_url || res.url;
-      onChange(finalUrl);
-    } catch (err: any) {
-      console.error("Image upload failed:", err);
-      const msg = err.message || err.detail || "Failed to upload image. Please check file format and size.";
-      setUploadError(typeof msg === "string" ? msg : JSON.stringify(msg));
-    } finally {
-      setIsUploading(false);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = "";
-      }
-    }
+    // Open Crop & Resize Modal before uploading
+    const objectUrl = URL.createObjectURL(file);
+    setCropImageSrc(objectUrl);
+    setPendingOriginalFile(file);
+    setIsCropModalOpen(true);
   };
 
   const handleDrop = (e: React.DragEvent) => {
@@ -204,7 +219,7 @@ export const ImageUploadInput: React.FC<ImageUploadInputProps> = ({
                   or drag & drop an image here
                 </div>
                 <div className="text-[10px] text-slate-500">
-                  PNG, JPEG, WebP, GIF, SVG up to 10 MB
+                  PNG, JPEG, WebP, GIF, SVG up to 10 MB • Crop & Resize tool included
                 </div>
               </div>
             )}
@@ -263,7 +278,25 @@ export const ImageUploadInput: React.FC<ImageUploadInputProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Crop / Resize current image button */}
+            <button
+              type="button"
+              onClick={() => {
+                if (value) {
+                  setCropImageSrc(value);
+                  setPendingOriginalFile(null);
+                  setIsCropModalOpen(true);
+                }
+              }}
+              disabled={disabled || isUploading}
+              title="Crop & Resize image"
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-xs font-medium transition-colors"
+            >
+              <Crop className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Crop & Resize</span>
+            </button>
+
             {activeTab === "upload" && (
               <button
                 type="button"
@@ -279,6 +312,7 @@ export const ImageUploadInput: React.FC<ImageUploadInputProps> = ({
                 <RefreshCw className="w-3.5 h-3.5" />
               </button>
             )}
+
             <button
               type="button"
               onClick={handleRemove}
@@ -290,6 +324,26 @@ export const ImageUploadInput: React.FC<ImageUploadInputProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {/* Interactive Crop & Resize Modal */}
+      {isCropModalOpen && cropImageSrc && (
+        <ImageCropModal
+          isOpen={isCropModalOpen}
+          onClose={() => setIsCropModalOpen(false)}
+          imageSrc={cropImageSrc}
+          originalFile={pendingOriginalFile}
+          onCropComplete={async (croppedFile) => {
+            await uploadAndApply(croppedFile);
+          }}
+          onSkipCrop={
+            pendingOriginalFile
+              ? async () => {
+                  await uploadAndApply(pendingOriginalFile);
+                }
+              : undefined
+          }
+        />
       )}
 
       {/* Error & Helper Messages */}
