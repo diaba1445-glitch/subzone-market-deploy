@@ -280,9 +280,14 @@ export default function BroadcastPage() {
   const previewMutation = useMutation({
     mutationFn: (fd: FormData) => previewBroadcast(fd),
     onSuccess: (res) => {
-      setFeedbackSuccess(`Preview sent to your Telegram account (ID: ${res.preview_sent_to})!`);
-      setFeedbackError(null);
-      setTimeout(() => setFeedbackSuccess(null), 6000);
+      if (res.warning) {
+        setFeedbackError(`⚠️ Preview sent to Telegram: ${res.warning}`);
+        setFeedbackSuccess(null);
+      } else {
+        setFeedbackSuccess(`Preview sent to your Telegram account (ID: ${res.preview_sent_to})!`);
+        setFeedbackError(null);
+        setTimeout(() => setFeedbackSuccess(null), 6000);
+      }
     },
     onError: (err: any) => setFeedbackError(err.message || "Failed to send test preview."),
   });
@@ -307,9 +312,14 @@ export default function BroadcastPage() {
   const previewDraftMutation = useMutation({
     mutationFn: (id: number) => previewBroadcastDraft(id),
     onSuccess: (res) => {
-      setFeedbackSuccess(`Test preview sent to your Telegram account (ID: ${res.preview_sent_to})!`);
-      setFeedbackError(null);
-      setTimeout(() => setFeedbackSuccess(null), 6000);
+      if (res.warning) {
+        setFeedbackError(`⚠️ Test preview sent to Telegram: ${res.warning}`);
+        setFeedbackSuccess(null);
+      } else {
+        setFeedbackSuccess(`Test preview sent to your Telegram account (ID: ${res.preview_sent_to})!`);
+        setFeedbackError(null);
+        setTimeout(() => setFeedbackSuccess(null), 6000);
+      }
     },
     onError: (err: any) => setFeedbackError(err.message || "Failed to send draft preview."),
   });
@@ -677,8 +687,21 @@ export default function BroadcastPage() {
                         {/* Telegram Rendered Preview Box */}
                         <div className="p-4 rounded-xl bg-slate-950/90 border border-slate-800 text-xs text-slate-200 leading-relaxed max-h-56 overflow-y-auto font-sans shadow-inner">
                           {draft.image_url && (
-                            <div className="mb-2 text-[11px] text-indigo-400 flex items-center gap-1 font-mono">
-                              <ImageIcon className="w-3.5 h-3.5" /> Attached image: {draft.image_url}
+                            <div className="mb-2 p-2 rounded-lg bg-slate-900/80 border border-slate-800/80 flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 overflow-hidden text-[11px] text-indigo-400 font-mono">
+                                <ImageIcon className="w-3.5 h-3.5 shrink-0 text-indigo-400" />
+                                <span className="truncate" title={draft.image_url}>
+                                  Attached image: {draft.image_url}
+                                </span>
+                              </div>
+                              <a
+                                href={draft.image_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-[10px] text-slate-400 hover:text-indigo-300 underline shrink-0"
+                              >
+                                View File
+                              </a>
                             </div>
                           )}
                           <div

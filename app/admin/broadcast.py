@@ -66,6 +66,7 @@ class BroadcastPreviewResponse(BaseModel):
     success: bool
     preview_sent_to: int
     has_image: bool
+    warning: str | None = None
 
 
 class BroadcastStatsResponse(BaseModel):
@@ -221,13 +222,30 @@ async def preview_broadcast(
 
     tg_client = TelegramClient(settings)
     image_bytes = await image.read() if image else None
+    warning: str | None = None
     has_image = bool(image_bytes or image_url)
 
     try:
         if image_bytes:
             tg_client.send_photo(target_tg_id, photo=image_bytes, caption=message, reply_markup=reply_markup)
         elif image_url:
-            tg_client.send_photo(target_tg_id, photo=image_url.strip(), caption=message, reply_markup=reply_markup)
+            try:
+                tg_client.send_photo(target_tg_id, photo=image_url.strip(), caption=message, reply_markup=reply_markup)
+            except Exception as photo_exc:
+                err_text = str(photo_exc)
+                if "failed to get HTTP URL content" in err_text or "404" in err_text or "not found" in err_text.lower():
+                    logger.warning("Broadcast preview photo failed (%s), falling back to text preview", photo_exc)
+                    warning = "Attached image could not be loaded (HTTP 404 / unreachable). Sent text-only preview to your Telegram bot. Please check or re-upload the image."
+                    has_image = False
+                    notice_text = (
+                        "⚠️ <b>[Preview Warning: Attached Image Not Found]</b>\n"
+                        "<i>The image could not be loaded from its URL (404/unreachable). "
+                        "Please check or re-upload the image before sending to users.</i>\n\n"
+                        f"{message}"
+                    )
+                    tg_client.send_message(target_tg_id, text=notice_text, reply_markup=reply_markup)
+                else:
+                    raise
         else:
             tg_client.send_message(target_tg_id, text=message, reply_markup=reply_markup)
     except Exception as exc:
@@ -241,6 +259,7 @@ async def preview_broadcast(
         success=True,
         preview_sent_to=target_tg_id,
         has_image=has_image,
+        warning=warning,
     )
 
 
@@ -275,13 +294,22 @@ async def send_broadcast(
     tg_client = TelegramClient(settings)
     sent_count = 0
     fail_count = 0
+    photo_payload = image_bytes or (image_url.strip() if image_url else None)
+    photo_fallback_text = False
 
     for target_id in user_ids:
         try:
-            if image_bytes:
-                tg_client.send_photo(target_id, photo=image_bytes, caption=message, reply_markup=reply_markup)
-            elif image_url:
-                tg_client.send_photo(target_id, photo=image_url.strip(), caption=message, reply_markup=reply_markup)
+            if photo_payload and not photo_fallback_text:
+                try:
+                    tg_client.send_photo(target_id, photo=photo_payload, caption=message, reply_markup=reply_markup)
+                except Exception as photo_err:
+                    err_str = str(photo_err)
+                    if "failed to get HTTP URL content" in err_str or "404" in err_str or "not found" in err_str.lower():
+                        logger.warning("Broadcast photo delivery failed for target %s, falling back to text: %s", target_id, photo_err)
+                        photo_fallback_text = True
+                        tg_client.send_message(target_id, text=message, reply_markup=reply_markup)
+                    else:
+                        raise
             else:
                 tg_client.send_message(target_id, text=message, reply_markup=reply_markup)
             sent_count += 1
@@ -573,9 +601,28 @@ async def preview_broadcast_draft(
     reply_markup = _build_reply_markup(draft.button_text, draft.button_url)
     tg_client = TelegramClient(settings)
 
+    warning: str | None = None
+    has_image = bool(draft.image_url)
+
     try:
         if draft.image_url:
-            tg_client.send_photo(target_tg_id, photo=draft.image_url.strip(), caption=draft.message_text, reply_markup=reply_markup)
+            try:
+                tg_client.send_photo(target_tg_id, photo=draft.image_url.strip(), caption=draft.message_text, reply_markup=reply_markup)
+            except Exception as photo_exc:
+                err_text = str(photo_exc)
+                if "failed to get HTTP URL content" in err_text or "404" in err_text or "not found" in err_text.lower():
+                    logger.warning("Draft image delivery failed (%s), falling back to text preview for admin %s", photo_exc, target_tg_id)
+                    warning = "Attached image could not be loaded (HTTP 404 / unreachable). Sent text-only preview to your Telegram bot. Please re-upload or update the image."
+                    has_image = False
+                    notice_text = (
+                        "⚠️ <b>[Preview Warning: Attached Image Not Found]</b>\n"
+                        "<i>The image could not be loaded from its URL (404/unreachable). "
+                        "Please re-upload the image in the admin panel before broadcasting.</i>\n\n"
+                        f"{draft.message_text}"
+                    )
+                    tg_client.send_message(target_tg_id, text=notice_text, reply_markup=reply_markup)
+                else:
+                    raise
         else:
             tg_client.send_message(target_tg_id, text=draft.message_text, reply_markup=reply_markup)
     except Exception as exc:
@@ -588,7 +635,8 @@ async def preview_broadcast_draft(
     return BroadcastPreviewResponse(
         success=True,
         preview_sent_to=target_tg_id,
-        has_image=bool(draft.image_url),
+        has_image=has_image,
+        warning=warning,
     )
 
 

@@ -120,3 +120,88 @@ def test_send_broadcast_to_all(auth_client, db):
         assert data["failed"] == 0
         assert data["has_image"] is True
         assert mock_photo.call_count >= 2
+
+
+def test_broadcast_preview_photo_failure_fallback_to_text(auth_client, db):
+    with patch("app.telegram.TelegramClient.send_photo") as mock_photo, \
+         patch("app.telegram.TelegramClient.send_message") as mock_send:
+        from app.telegram import TelegramApiError
+        mock_photo.side_effect = TelegramApiError("Telegram rejected image URL (failed to get HTTP URL content)")
+        mock_send.return_value = {"message_id": 99}
+
+        resp = auth_client.post(
+            "/api/v1/admin/broadcast/preview",
+            data={
+                "message": "Special announcement",
+                "image_url": "https://example.com/missing-image.webp",
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["success"] is True
+        assert data["has_image"] is False
+        assert data["warning"] is not None
+        assert "404" in data["warning"] or "unreachable" in data["warning"]
+        mock_send.assert_called_once()
+        sent_text = mock_send.call_args[1]["text"]
+        assert "Preview Warning" in sent_text
+        assert "Special announcement" in sent_text
+
+
+def test_draft_preview_photo_failure_fallback_to_text(auth_client, db):
+    from app.models import BroadcastDraft
+    draft = BroadcastDraft(
+        event_type="PRICE_DROP",
+        message_text="Flash Sale: 50% Off!",
+        image_url="https://genuine-serenity-production.up.railway.app/uploads/missing.webp",
+        status="PENDING_APPROVAL",
+    )
+    db.add(draft)
+    db.commit()
+    db.refresh(draft)
+
+    with patch("app.telegram.TelegramClient.send_photo") as mock_photo, \
+         patch("app.telegram.TelegramClient.send_message") as mock_send:
+        from app.telegram import TelegramApiError
+        mock_photo.side_effect = TelegramApiError("Telegram rejected image URL: 400 Bad Request: failed to get HTTP URL content")
+        mock_send.return_value = {"message_id": 100}
+
+        resp = auth_client.post(f"/api/v1/admin/broadcast/drafts/{draft.id}/preview")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["success"] is True
+        assert data["has_image"] is False
+        assert data["warning"] is not None
+        mock_send.assert_called_once()
+        sent_text = mock_send.call_args[1]["text"]
+        assert "Preview Warning" in sent_text
+        assert "Flash Sale" in sent_text
+
+
+def test_mass_broadcast_photo_failure_falls_back_to_text(auth_client, db):
+    user1 = User(telegram_user_id=8881, first_name="User 1")
+    user2 = User(telegram_user_id=8882, first_name="User 2")
+    db.add_all([user1, user2])
+    db.commit()
+
+    with patch("app.telegram.TelegramClient.send_photo") as mock_photo, \
+         patch("app.telegram.TelegramClient.send_message") as mock_send:
+        from app.telegram import TelegramApiError
+        mock_photo.side_effect = TelegramApiError("failed to get HTTP URL content")
+        mock_send.return_value = {"message_id": 200}
+
+        resp = auth_client.post(
+            "/api/v1/admin/broadcast",
+            data={
+                "message": "Mass alert",
+                "image_url": "https://example.com/broken.webp",
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["success"] is True
+        assert data["sent"] >= 2
+        assert data["failed"] == 0
+        # Should have fallen back to send_message for users
+        assert mock_send.call_count >= 2
+

@@ -611,6 +611,7 @@ export interface BroadcastPreviewResponse {
   success: boolean;
   preview_sent_to: number;
   has_image: boolean;
+  warning?: string | null;
 }
 
 export interface BroadcastPreset {

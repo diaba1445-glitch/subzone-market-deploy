@@ -9,6 +9,7 @@ import time
 import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -115,6 +116,18 @@ class TelegramApiError(RuntimeError):
     pass
 
 
+def _detect_image_mime(filename: str, content: bytes) -> tuple[str, str]:
+    """Detect appropriate filename and MIME type for Telegram photo multipart delivery."""
+    lower_fn = filename.lower()
+    if lower_fn.endswith(".webp") or (content.startswith(b"RIFF") and b"WEBP" in content[:16]):
+        return "photo.webp", "image/webp"
+    if lower_fn.endswith(".png") or content.startswith(b"\x89PNG"):
+        return "photo.png", "image/png"
+    if lower_fn.endswith(".gif") or content.startswith(b"GIF8"):
+        return "photo.gif", "image/gif"
+    return "photo.jpg", "image/jpeg"
+
+
 class TelegramClient:
     def __init__(self, settings: Settings) -> None:
         if not settings.telegram_bot_token:
@@ -168,11 +181,52 @@ class TelegramClient:
         if reply_markup:
             data["reply_markup"] = json.dumps(reply_markup) if isinstance(reply_markup, dict) else reply_markup
 
-        if isinstance(photo, str):
-            data["photo"] = photo
-            return self._call("sendPhoto", data)
-        else:
-            files = {"photo": ("image.jpg", photo, "image/jpeg")}
+        photo_bytes: bytes | None = None
+        photo_filename: str = "photo.jpg"
+        photo_mime: str = "image/jpeg"
+
+        if isinstance(photo, bytes):
+            photo_bytes = photo
+            photo_filename, photo_mime = _detect_image_mime("photo.jpg", photo_bytes)
+        elif isinstance(photo, str):
+            clean_photo = photo.strip()
+            # 1. Check if photo references a local upload on disk
+            if "/uploads/" in clean_photo or clean_photo.startswith("uploads/"):
+                subpath = clean_photo.split("uploads/")[-1].split("?")[0].lstrip("/\\")
+                upload_dir = Path(getattr(self.settings, "upload_dir", "uploads"))
+                if not upload_dir.is_absolute():
+                    upload_dir = Path.cwd() / upload_dir
+                local_file = upload_dir / subpath
+                if local_file.is_file():
+                    try:
+                        photo_bytes = local_file.read_bytes()
+                        photo_filename, photo_mime = _detect_image_mime(subpath, photo_bytes)
+                    except Exception as err:
+                        logger.warning("Failed reading local upload file %s: %s", local_file, err)
+
+            # 2. If not found locally and is HTTP URL, attempt to prefetch directly
+            if photo_bytes is None and (clean_photo.startswith("http://") or clean_photo.startswith("https://")):
+                try:
+                    with httpx.Client(timeout=6.0, follow_redirects=True) as client:
+                        resp = client.get(clean_photo)
+                        if resp.status_code == 200 and resp.content:
+                            photo_bytes = resp.content
+                            ct = resp.headers.get("content-type", "").split(";")[0].strip()
+                            photo_filename, photo_mime = _detect_image_mime(clean_photo.split("?")[0], photo_bytes)
+                            if ct.startswith("image/"):
+                                photo_mime = ct
+                        elif resp.status_code == 404:
+                            raise TelegramApiError(
+                                f"Attached image URL returned HTTP 404 Not Found: {clean_photo}. "
+                                f"The image file does not exist or has expired. Please upload a new image."
+                            )
+                except TelegramApiError:
+                    raise
+                except Exception as fetch_exc:
+                    logger.warning("Could not prefetch image URL %s: %s; falling back to URL string", clean_photo, fetch_exc)
+
+        if photo_bytes is not None:
+            files = {"photo": (photo_filename, photo_bytes, photo_mime)}
             try:
                 response = self.client.post(f"{self.base_url}/sendPhoto", data=data, files=files)
                 payload = response.json()
@@ -187,6 +241,19 @@ class TelegramClient:
                     f"http={http_status} code={tg_error_code} desc={description!r}"
                 )
             return payload.get("result")
+        else:
+            data["photo"] = photo
+            try:
+                return self._call("sendPhoto", data)
+            except TelegramApiError as call_err:
+                err_str = str(call_err)
+                if "failed to get HTTP URL content" in err_str:
+                    raise TelegramApiError(
+                        f"Telegram rejected image URL: {photo} (failed to get HTTP URL content). "
+                        f"The file was not found (404) or could not be reached by Telegram. "
+                        f"Please upload a new image directly."
+                    ) from call_err
+                raise
 
     def send_document(
         self,

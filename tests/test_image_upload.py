@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from decimal import Decimal
 import pytest
+from unittest.mock import patch
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -243,3 +244,68 @@ def test_storefront_stock_sorting(client, db):
     assert test_items[1]["id"] == p3.id
     assert test_items[2]["id"] == p2.id
     assert test_items[2]["in_stock"] is False or test_items[2]["available_quantity"] <= 0
+
+
+def test_telegram_client_send_photo_from_local_disk(tmp_path):
+    from pathlib import Path
+    from app.telegram import TelegramClient
+    from app.config import Settings
+    import httpx
+
+    # Create dummy image in a temp uploads dir
+    dummy_upload_dir = tmp_path / "uploads"
+    dummy_upload_dir.mkdir(parents=True, exist_ok=True)
+    test_img = dummy_upload_dir / "my_pic.webp"
+    test_img.write_bytes(b"RIFF\x00\x00\x00\x00WEBPtestbytes")
+
+    settings = Settings(upload_dir=str(dummy_upload_dir), telegram_bot_token="dummy_token")
+    client = TelegramClient(settings)
+
+    with patch.object(client.client, "post") as mock_post:
+        mock_resp = httpx.Response(
+            status_code=200,
+            json={"ok": True, "result": {"message_id": 999}},
+            request=httpx.Request("POST", "http://test"),
+        )
+        mock_post.return_value = mock_resp
+
+        # Call with full URL pointing to /uploads/my_pic.webp
+        result = client.send_photo(
+            telegram_user_id=12345,
+            photo=f"https://genuine-serenity-production.up.railway.app/uploads/my_pic.webp",
+            caption="Test caption",
+        )
+        assert result == {"message_id": 999}
+        mock_post.assert_called_once()
+        # Verify it was sent as multipart files containing the actual disk bytes!
+        call_kwargs = mock_post.call_args[1]
+        assert "files" in call_kwargs
+        assert "photo" in call_kwargs["files"]
+        filename, content, mime = call_kwargs["files"]["photo"]
+        assert filename == "photo.webp"
+        assert content == b"RIFF\x00\x00\x00\x00WEBPtestbytes"
+        assert mime == "image/webp"
+
+
+def test_telegram_client_send_photo_404_detection():
+    from app.telegram import TelegramClient, TelegramApiError
+    from app.config import Settings
+    import httpx
+
+    settings = Settings(telegram_bot_token="dummy_token")
+    client = TelegramClient(settings)
+
+    with patch("httpx.Client.get") as mock_get:
+        mock_get.return_value = httpx.Response(
+            status_code=404,
+            request=httpx.Request("GET", "https://example.com/missing.webp"),
+        )
+        with pytest.raises(TelegramApiError) as excinfo:
+            client.send_photo(
+                telegram_user_id=12345,
+                photo="https://example.com/missing.webp",
+                caption="Test",
+            )
+        assert "HTTP 404 Not Found" in str(excinfo.value)
+        assert "missing.webp" in str(excinfo.value)
+

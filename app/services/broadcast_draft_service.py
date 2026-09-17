@@ -598,16 +598,31 @@ class BroadcastDraftService:
         tg_client = TelegramClient(self.settings)
         sent_count = 0
         fail_count = 0
+        photo_payload = draft.image_url.strip() if draft.image_url else None
+        photo_fallback_text = False
 
         for target_id in user_ids:
             try:
-                if draft.image_url:
-                    tg_client.send_photo(
-                        target_id,
-                        photo=draft.image_url.strip(),
-                        caption=draft.message_text,
-                        reply_markup=reply_markup,
-                    )
+                if photo_payload and not photo_fallback_text:
+                    try:
+                        tg_client.send_photo(
+                            target_id,
+                            photo=photo_payload,
+                            caption=draft.message_text,
+                            reply_markup=reply_markup,
+                        )
+                    except Exception as photo_err:
+                        err_str = str(photo_err)
+                        if "failed to get HTTP URL content" in err_str or "404" in err_str or "not found" in err_str.lower():
+                            logger.warning("Draft broadcast photo failed for target %s, falling back to text: %s", target_id, photo_err)
+                            photo_fallback_text = True
+                            tg_client.send_message(
+                                target_id,
+                                text=draft.message_text,
+                                reply_markup=reply_markup,
+                            )
+                        else:
+                            raise
                 else:
                     tg_client.send_message(
                         target_id,
