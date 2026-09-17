@@ -163,14 +163,41 @@ class BroadcastDraftsListResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _build_reply_markup(button_text: str | None, button_url: str | None) -> dict[str, Any] | None:
-    if button_text and button_url:
+def _build_reply_markup(
+    button_text: str | None,
+    button_url: str | None,
+    settings: Settings | None = None,
+) -> dict[str, Any] | None:
+    if not (button_text and button_url):
+        return None
+
+    clean_text = button_text.strip()
+    clean_url = button_url.strip()
+    if not clean_text or not clean_url:
+        return None
+
+    # Upgrade product deep links to Mini App URL if configured
+    if settings is not None:
+        miniapp_base = settings.get_effective_miniapp_url()
+        if miniapp_base:
+            import re
+            m = re.search(r"[?&](?:start|startapp)=prod_(\d+)", clean_url)
+            if m:
+                clean_url = f"{miniapp_base}?product_id={m.group(1)}"
+
+    # If it's a web app URL (HTTPS and not t.me), open directly inside Telegram Mini App
+    if clean_url.startswith("https://") and not clean_url.startswith("https://t.me/"):
         return {
             "inline_keyboard": [
-                [{"text": button_text.strip(), "url": button_url.strip()}]
+                [{"text": clean_text, "web_app": {"url": clean_url}}]
             ]
         }
-    return None
+
+    return {
+        "inline_keyboard": [
+            [{"text": clean_text, "url": clean_url}]
+        ]
+    }
 
 
 def _get_admin_target_tg_id(admin: AdminUser, settings: Settings) -> int:
@@ -246,7 +273,7 @@ async def preview_broadcast(
     settings: Settings = Depends(get_settings),
 ) -> BroadcastPreviewResponse:
     target_tg_id = _get_admin_target_tg_id(admin, settings)
-    reply_markup = _build_reply_markup(button_text, button_url)
+    reply_markup = _build_reply_markup(button_text, button_url, settings=settings)
 
     tg_client = TelegramClient(settings)
     image_bytes = await image.read() if image else None
@@ -265,13 +292,7 @@ async def preview_broadcast(
                     logger.warning("Broadcast preview photo failed (%s), falling back to text preview", photo_exc)
                     warning = "Attached image could not be loaded (HTTP 404 / unreachable). Sent text-only preview to your Telegram bot. Please check or re-upload the image."
                     has_image = False
-                    notice_text = (
-                        "⚠️ <b>[Preview Warning: Attached Image Not Found]</b>\n"
-                        "<i>The image could not be loaded from its URL (404/unreachable). "
-                        "Please check or re-upload the image before sending to users.</i>\n\n"
-                        f"{message}"
-                    )
-                    tg_client.send_message(target_tg_id, text=notice_text, reply_markup=reply_markup)
+                    tg_client.send_message(target_tg_id, text=message, reply_markup=reply_markup)
                 else:
                     raise
         else:
@@ -317,7 +338,7 @@ async def send_broadcast(
 
     image_bytes = await image.read() if image else None
     has_image = bool(image_bytes or image_url)
-    reply_markup = _build_reply_markup(button_text, button_url)
+    reply_markup = _build_reply_markup(button_text, button_url, settings=settings)
 
     tg_client = TelegramClient(settings)
     sent_count = 0
@@ -626,7 +647,7 @@ async def preview_broadcast_draft(
         raise HTTPException(status_code=404, detail="Broadcast draft not found")
 
     target_tg_id = _get_admin_target_tg_id(admin, settings)
-    reply_markup = _build_reply_markup(draft.button_text, draft.button_url)
+    reply_markup = _build_reply_markup(draft.button_text, draft.button_url, settings=settings)
     tg_client = TelegramClient(settings)
 
     warning: str | None = None
@@ -642,13 +663,7 @@ async def preview_broadcast_draft(
                     logger.warning("Draft image delivery failed (%s), falling back to text preview for admin %s", photo_exc, target_tg_id)
                     warning = "Attached image could not be loaded (HTTP 404 / unreachable). Sent text-only preview to your Telegram bot. Please re-upload or update the image."
                     has_image = False
-                    notice_text = (
-                        "⚠️ <b>[Preview Warning: Attached Image Not Found]</b>\n"
-                        "<i>The image could not be loaded from its URL (404/unreachable). "
-                        "Please re-upload the image in the admin panel before broadcasting.</i>\n\n"
-                        f"{draft.message_text}"
-                    )
-                    tg_client.send_message(target_tg_id, text=notice_text, reply_markup=reply_markup)
+                    tg_client.send_message(target_tg_id, text=draft.message_text, reply_markup=reply_markup)
                 else:
                     raise
         else:

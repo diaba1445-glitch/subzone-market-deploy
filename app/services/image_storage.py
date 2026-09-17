@@ -21,7 +21,6 @@ from ..models import AdminAuditLog
 logger = logging.getLogger(__name__)
 
 ASSET_ACTION = "IMAGE_ASSET_STORE"
-DEFAULT_BANNER_PATH = Path("assets/default_broadcast_banner.webp")
 
 
 def _detect_mime(filename: str, content: bytes) -> str:
@@ -171,18 +170,5 @@ def resolve_image_asset(
     finally:
         if should_close_db:
             db.close()
-
-    # 3. Fallback: default brand banner
-    fallback_path = DEFAULT_BANNER_PATH
-    if not fallback_path.is_file():
-        fallback_path = Path.cwd() / fallback_path
-    if fallback_path.is_file():
-        fallback_bytes = fallback_path.read_bytes()
-        mime_type = _detect_mime(fallback_path.name, fallback_bytes)
-        try:
-            local_path.write_bytes(fallback_bytes)
-        except Exception:
-            pass
-        return fallback_bytes, mime_type
 
     raise FileNotFoundError(f"Image asset {filename} could not be resolved.")

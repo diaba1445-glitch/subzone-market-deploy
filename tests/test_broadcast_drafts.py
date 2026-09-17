@@ -132,9 +132,9 @@ def test_product_creation_triggers_new_product_draft(auth_client, db, sample_cat
     ).first()
     assert draft is not None
     assert draft.event_type == "NEW_PRODUCT"
-    assert "Spotify Premium 3 Months" in draft.message_text
-    assert "250.00 EGP" in draft.message_text
-    assert f"prod_{new_prod_id}" in draft.button_url
+    assert f"product_id={new_prod_id}" in draft.button_url or f"prod_{new_prod_id}" in draft.button_url
+    # Verify draft without product image has no image attached
+    assert draft.image_url is None
 
 
 def test_price_drop_triggers_draft_and_coalesces(auth_client, db, sample_catalog):

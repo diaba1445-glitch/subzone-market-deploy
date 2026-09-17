@@ -144,8 +144,7 @@ def test_broadcast_preview_photo_failure_fallback_to_text(auth_client, db):
         assert "404" in data["warning"] or "unreachable" in data["warning"]
         mock_send.assert_called_once()
         sent_text = mock_send.call_args[1]["text"]
-        assert "Preview Warning" in sent_text
-        assert "Special announcement" in sent_text
+        assert sent_text == "Special announcement"
 
 
 def test_draft_preview_photo_failure_fallback_to_text(auth_client, db):
@@ -174,8 +173,7 @@ def test_draft_preview_photo_failure_fallback_to_text(auth_client, db):
         assert data["warning"] is not None
         mock_send.assert_called_once()
         sent_text = mock_send.call_args[1]["text"]
-        assert "Preview Warning" in sent_text
-        assert "Flash Sale" in sent_text
+        assert sent_text == "Flash Sale: 50% Off!"
 
 
 def test_mass_broadcast_photo_failure_falls_back_to_text(auth_client, db):
@@ -228,5 +226,55 @@ def test_draft_preview_with_railway_upload_url_delivers_photo_cleanly(auth_clien
         assert data["has_image"] is True
         assert data["warning"] is None
         mock_photo.assert_called_once()
+
+
+def test_broadcast_web_app_button_markup(auth_client, db):
+    """Test that HTTPS button URLs render as web_app buttons opening Mini App directly."""
+    with patch("app.telegram.TelegramClient.send_message") as mock_send:
+        mock_send.return_value = {"message_id": 888}
+
+        resp = auth_client.post(
+            "/api/v1/admin/broadcast/preview",
+            data={
+                "message": "Check our product",
+                "button_text": "🔥 Order Now",
+                "button_url": "https://genuine-serenity-production.up.railway.app/market?product_id=14",
+            },
+        )
+        assert resp.status_code == 200
+        mock_send.assert_called_once()
+        markup = mock_send.call_args[1]["reply_markup"]
+        assert "inline_keyboard" in markup
+        btn = markup["inline_keyboard"][0][0]
+        assert btn["text"] == "🔥 Order Now"
+        assert "web_app" in btn
+        assert btn["web_app"]["url"] == "https://genuine-serenity-production.up.railway.app/market?product_id=14"
+
+
+def test_broadcast_legacy_tme_button_upgrades_to_miniapp(auth_client, db):
+    """Test that t.me/?start=prod_X links automatically upgrade to direct Mini App web_app buttons."""
+    with patch("app.telegram.TelegramClient.send_message") as mock_send:
+        mock_send.return_value = {"message_id": 889}
+
+        resp = auth_client.post(
+            "/api/v1/admin/broadcast/preview",
+            data={
+                "message": "Legacy deal link",
+                "button_text": "🛒 Buy Item",
+                "button_url": "https://t.me/SubZoneStoreBot?start=prod_42",
+            },
+        )
+        assert resp.status_code == 200
+        mock_send.assert_called_once()
+        markup = mock_send.call_args[1]["reply_markup"]
+        btn = markup["inline_keyboard"][0][0]
+        assert btn["text"] == "🛒 Buy Item"
+        # If Mini App URL is configured in settings, it upgrades to web_app
+        from app.config import get_settings
+        miniapp_url = get_settings().get_effective_miniapp_url()
+        if miniapp_url:
+            assert "web_app" in btn
+            assert f"product_id=42" in btn["web_app"]["url"]
+
 
 

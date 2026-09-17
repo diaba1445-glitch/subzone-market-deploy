@@ -203,13 +203,35 @@ class BroadcastDraftService:
         if getattr(product, "delivery_type", None) == "manual":
             delivery_type_display = "Manual Delivery"
 
+        miniapp_url = self.settings.get_effective_miniapp_url()
         bot_username = self._get_bot_username()
-        deep_link = f"https://t.me/{bot_username}?start=prod_{product.id}" if bot_username else "https://t.me/"
-        store_link = f"https://t.me/{bot_username}?start=store" if bot_username else "https://t.me/"
+
+        if miniapp_url:
+            separator = "&" if "?" in miniapp_url else "?"
+            deep_link = f"{miniapp_url}{separator}product_id={product.id}"
+            store_link = miniapp_url
+        else:
+            deep_link = f"https://t.me/{bot_username}?start=prod_{product.id}" if bot_username else "https://t.me/"
+            store_link = f"https://t.me/{bot_username}?start=store" if bot_username else "https://t.me/"
 
         # Product image if available in metadata (prioritizes fixed broadcast_image_url)
         meta = product.product_metadata or {}
-        image_url = meta.get("broadcast_image_url") or meta.get("image_url") or meta.get("banner_url")
+        candidate_image = meta.get("broadcast_image_url") or meta.get("image_url") or meta.get("banner_url")
+        image_url: str | None = None
+        if candidate_image and candidate_image.strip():
+            cand = candidate_image.strip()
+            # If candidate references an uploaded asset, verify it actually resolves on disk/DB
+            if "/uploads/" in cand or cand.startswith("uploads/"):
+                subpath = cand.split("uploads/")[-1].split("?")[0].lstrip("/\\")
+                try:
+                    from .image_storage import resolve_image_asset
+                    resolve_image_asset(subpath, upload_dir=getattr(self.settings, "upload_dir", None))
+                    image_url = cand
+                except Exception:
+                    logger.info("Product %s image %s could not be resolved; sending text only", product.id, cand)
+                    image_url = None
+            else:
+                image_url = cand
 
 
         return {
@@ -430,8 +452,9 @@ class BroadcastDraftService:
         if not preset or not preset.is_enabled:
             return None
 
+        miniapp_url = self.settings.get_effective_miniapp_url()
         bot_username = self._get_bot_username()
-        store_link = f"https://t.me/{bot_username}?start=store" if bot_username else "https://t.me/"
+        store_link = miniapp_url if miniapp_url else (f"https://t.me/{bot_username}?start=store" if bot_username else "https://t.me/")
 
         ctx = {
             "promotion_text": promo_text.strip(),
@@ -589,10 +612,20 @@ class BroadcastDraftService:
         # Reply markup
         reply_markup = None
         if draft.button_text and draft.button_url:
+            clean_text = draft.button_text.strip()
+            clean_url = draft.button_url.strip()
+            miniapp_base = self.settings.get_effective_miniapp_url()
+            if miniapp_base:
+                import re
+                m = re.search(r"[?&](?:start|startapp)=prod_(\d+)", clean_url)
+                if m:
+                    clean_url = f"{miniapp_base}?product_id={m.group(1)}"
+            if clean_url.startswith("https://") and not clean_url.startswith("https://t.me/"):
+                button_obj = {"text": clean_text, "web_app": {"url": clean_url}}
+            else:
+                button_obj = {"text": clean_text, "url": clean_url}
             reply_markup = {
-                "inline_keyboard": [
-                    [{"text": draft.button_text.strip(), "url": draft.button_url.strip()}]
-                ]
+                "inline_keyboard": [[button_obj]]
             }
 
         tg_client = TelegramClient(self.settings)

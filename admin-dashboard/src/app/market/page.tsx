@@ -68,6 +68,45 @@ export default function MarketHomePage() {
     loadCatalog();
   }, []);
 
+  // Auto-open product drawer if product_id is specified in deep link or Telegram WebApp start_param
+  const hasAutoOpenedRef = React.useRef(false);
+  useEffect(() => {
+    if (!products.length || loading || hasAutoOpenedRef.current) return;
+    if (typeof window === "undefined") return;
+
+    try {
+      const urlParams = new URLSearchParams(window.location.search);
+      let targetIdRaw =
+        urlParams.get("product_id") ||
+        urlParams.get("product") ||
+        urlParams.get("prod") ||
+        urlParams.get("tgWebAppStartParam") ||
+        urlParams.get("start_param");
+
+      if (!targetIdRaw) {
+        const tg = (window as unknown as { Telegram?: { WebApp?: any } }).Telegram?.WebApp;
+        if (tg?.initDataUnsafe?.start_param) {
+          targetIdRaw = tg.initDataUnsafe.start_param;
+        }
+      }
+
+      if (targetIdRaw) {
+        const cleanIdStr = targetIdRaw.replace(/^(prod_|product_)/i, "");
+        const targetId = parseInt(cleanIdStr, 10);
+        if (!isNaN(targetId) && targetId > 0) {
+          const found = products.find((p) => p.id === targetId);
+          if (found) {
+            hasAutoOpenedRef.current = true;
+            setDrawerProduct(found);
+            setIsDrawerOpen(true);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn("Failed to auto-open product from deep link:", err);
+    }
+  }, [products, loading]);
+
   const filteredProducts = useMemo(() => {
     const list = products.filter((p) => {
       const matchCategory =

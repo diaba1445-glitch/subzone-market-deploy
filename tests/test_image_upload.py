@@ -333,17 +333,14 @@ def test_image_database_recovery_on_disk_loss(auth_client, db):
     assert disk_file.is_file()
 
 
-def test_legacy_missing_image_recovery(auth_client):
-    """Test that legacy missing image URLs (like 855b9849bdc84e2595e1a9528d4845e5.webp) recover with default banner."""
+def test_missing_image_returns_404(auth_client):
+    """Test that missing image assets cleanly return 404 instead of a default banner."""
     legacy_fn = "non_existent_legacy_asset.webp"
     disk_file = Path("uploads") / legacy_fn
     if disk_file.exists():
         disk_file.unlink()
 
     resp = auth_client.get(f"/uploads/{legacy_fn}")
-    assert resp.status_code == 200
-    assert len(resp.content) > 0
-    assert "image/" in resp.headers.get("content-type", "")
-    assert disk_file.is_file()
+    assert resp.status_code == 404
 
 
