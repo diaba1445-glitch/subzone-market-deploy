@@ -190,19 +190,17 @@ class TelegramClient:
             photo_filename, photo_mime = _detect_image_mime("photo.jpg", photo_bytes)
         elif isinstance(photo, str):
             clean_photo = photo.strip()
-            # 1. Check if photo references a local upload on disk
+            # 1. Check if photo references an upload asset (disk or DB persistent recovery)
             if "/uploads/" in clean_photo or clean_photo.startswith("uploads/"):
                 subpath = clean_photo.split("uploads/")[-1].split("?")[0].lstrip("/\\")
-                upload_dir = Path(getattr(self.settings, "upload_dir", "uploads"))
-                if not upload_dir.is_absolute():
-                    upload_dir = Path.cwd() / upload_dir
-                local_file = upload_dir / subpath
-                if local_file.is_file():
-                    try:
-                        photo_bytes = local_file.read_bytes()
-                        photo_filename, photo_mime = _detect_image_mime(subpath, photo_bytes)
-                    except Exception as err:
-                        logger.warning("Failed reading local upload file %s: %s", local_file, err)
+                try:
+                    from .services.image_storage import resolve_image_asset
+                    upload_dir_cfg = getattr(self.settings, "upload_dir", None)
+                    photo_bytes, photo_mime = resolve_image_asset(subpath, upload_dir=upload_dir_cfg)
+                    ext = Path(subpath).suffix or ".webp"
+                    photo_filename = f"photo{ext}"
+                except Exception as err:
+                    logger.warning("Failed resolving upload asset %s: %s", subpath, err)
 
             # 2. If not found locally and is HTTP URL, attempt to prefetch directly
             if photo_bytes is None and (clean_photo.startswith("http://") or clean_photo.startswith("https://")):

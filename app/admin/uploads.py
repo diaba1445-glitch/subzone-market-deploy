@@ -6,10 +6,13 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
 from ..admin_dependencies import get_current_admin
 from ..config import Settings, get_settings
+from ..db import get_db
 from ..models import AdminUser
+from ..services.image_storage import save_image_asset
 
 router = APIRouter(prefix="/api/v1/admin/upload", tags=["Admin Uploads"])
 
@@ -39,6 +42,7 @@ class ImageUploadResponse(BaseModel):
 async def upload_image(
     request: Request,
     file: UploadFile = File(...),
+    db: Session = Depends(get_db),
     admin: AdminUser = Depends(get_current_admin),
     settings: Settings = Depends(get_settings),
 ) -> ImageUploadResponse:
@@ -46,6 +50,7 @@ async def upload_image(
 
     - Validates MIME type against allowed image formats (PNG, JPEG, WebP, GIF, SVG).
     - Enforces maximum file size limit (10 MB).
+    - Persists asset to local disk and database mirror for permanent resilience across container redeploys.
     - Returns relative path and absolute full URL for Mini App storefront and Telegram bot delivery.
     """
     content_type = (file.content_type or "").lower().strip()
@@ -77,20 +82,19 @@ async def upload_image(
             detail="Uploaded file is empty.",
         )
 
-    # Prepare storage directory
-    upload_dir = Path(settings.upload_dir)
-    if not upload_dir.is_absolute():
-        upload_dir = Path.cwd() / upload_dir
-    upload_dir.mkdir(parents=True, exist_ok=True)
-
     # Generate secure UUID filename preserving verified extension
     extension = ALLOWED_MIME_TYPES[content_type]
     filename = f"{uuid4().hex}{extension}"
-    target_path = upload_dir / filename
 
-    # Write file safely
-    with open(target_path, "wb") as f:
-        f.write(contents)
+    client_ip = request.client.host if request.client else None
+    save_image_asset(
+        filename=filename,
+        contents=bytes(contents),
+        content_type=content_type,
+        db=db,
+        admin_user_id=admin.id,
+        ip_address=client_ip,
+    )
 
     # Compute public URL
     relative_url = f"/uploads/{filename}"

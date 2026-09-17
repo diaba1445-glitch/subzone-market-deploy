@@ -205,3 +205,28 @@ def test_mass_broadcast_photo_failure_falls_back_to_text(auth_client, db):
         # Should have fallen back to send_message for users
         assert mock_send.call_count >= 2
 
+
+def test_draft_preview_with_railway_upload_url_delivers_photo_cleanly(auth_client, db):
+    from app.models import BroadcastDraft
+    draft = BroadcastDraft(
+        event_type="PRICE_DROP",
+        message_text="Flash Sale: 50% Off!",
+        image_url="https://genuine-serenity-production.up.railway.app/uploads/855b9849bdc84e2595e1a9528d4845e5.webp",
+        status="PENDING_APPROVAL",
+    )
+    db.add(draft)
+    db.commit()
+    db.refresh(draft)
+
+    with patch("app.telegram.TelegramClient.send_photo") as mock_photo:
+        mock_photo.return_value = {"message_id": 777}
+
+        resp = auth_client.post(f"/api/v1/admin/broadcast/drafts/{draft.id}/preview")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["success"] is True
+        assert data["has_image"] is True
+        assert data["warning"] is None
+        mock_photo.assert_called_once()
+
+

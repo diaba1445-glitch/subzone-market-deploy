@@ -4,9 +4,11 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from sqlalchemy.orm import Session
+from .db import get_db
 
 from fastapi.staticfiles import StaticFiles
 
@@ -116,12 +118,31 @@ app.include_router(admin_broadcast_router)
 app.include_router(admin_campaigns_router)
 app.include_router(admin_luck_events_router)
 from pathlib import Path
+from .services.image_storage import resolve_image_asset
 
 upload_dir = Path(settings.upload_dir)
 if not upload_dir.is_absolute():
     upload_dir = Path.cwd() / upload_dir
 upload_dir.mkdir(parents=True, exist_ok=True)
-app.mount("/uploads", StaticFiles(directory=str(upload_dir)), name="uploads")
+
+
+@app.get("/uploads/{filename:path}", summary="Serve uploaded asset with automatic persistent DB recovery")
+async def get_uploaded_asset(filename: str, db: Session = Depends(get_db)):
+    clean_fn = filename.lstrip("/\\")
+    if ".." in clean_fn:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    try:
+        content, mime_type = resolve_image_asset(clean_fn, db=db)
+        return Response(
+            content=content,
+            media_type=mime_type,
+            headers={
+                "Cache-Control": "public, max-age=31536000, immutable",
+            },
+        )
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Asset not found")
+
 
 app.include_router(admin_uploads_router)
 app.include_router(admin_withdrawals_router)

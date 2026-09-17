@@ -309,3 +309,41 @@ def test_telegram_client_send_photo_404_detection():
         assert "HTTP 404 Not Found" in str(excinfo.value)
         assert "missing.webp" in str(excinfo.value)
 
+
+def test_image_database_recovery_on_disk_loss(auth_client, db):
+    """Test that if an uploaded file is wiped from disk (container redeploy), it is restored from DB."""
+    webp_content = b"RIFF\x00\x00\x00\x00WEBPtestrecoverybytes"
+    file_payload = ("product.webp", io.BytesIO(webp_content), "image/webp")
+    resp = auth_client.post("/api/v1/admin/upload/image", files={"file": file_payload}, headers=_h(auth_client))
+    assert resp.status_code == 200
+    data = resp.json()
+    filename = data["filename"]
+    disk_file = Path("uploads") / filename
+    assert disk_file.is_file()
+
+    # Simulate container rebuild: wipe the file from disk!
+    disk_file.unlink()
+    assert not disk_file.is_file()
+
+    # Request the file via GET /uploads/{filename}
+    get_resp = auth_client.get(f"/uploads/{filename}")
+    assert get_resp.status_code == 200
+    assert get_resp.content == webp_content
+    # Verify it was restored to disk
+    assert disk_file.is_file()
+
+
+def test_legacy_missing_image_recovery(auth_client):
+    """Test that legacy missing image URLs (like 855b9849bdc84e2595e1a9528d4845e5.webp) recover with default banner."""
+    legacy_fn = "non_existent_legacy_asset.webp"
+    disk_file = Path("uploads") / legacy_fn
+    if disk_file.exists():
+        disk_file.unlink()
+
+    resp = auth_client.get(f"/uploads/{legacy_fn}")
+    assert resp.status_code == 200
+    assert len(resp.content) > 0
+    assert "image/" in resp.headers.get("content-type", "")
+    assert disk_file.is_file()
+
+
