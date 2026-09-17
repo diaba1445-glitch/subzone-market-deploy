@@ -221,6 +221,8 @@ class AdminProductListItem(BaseModel):
     broadcast_image_url: str | None = None
     is_featured: bool = False
     stock_override: int | None = None
+    pending_approvals_count: int = 0
+    pending_change_types: list[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
@@ -235,6 +237,8 @@ class AdminProductListResponse(BaseModel):
     available_count: int = 0
     out_of_stock_count: int = 0
     balance_purchasable_count: int = 0
+    featured_count: int = 0
+    pending_approvals_count: int = 0
     provider_balances: dict[str, str] = Field(default_factory=dict)
 
 
@@ -243,6 +247,7 @@ class AdminProductDetailResponse(AdminProductListItem):
     pricing_breakdown: dict | None = None
     last_synced_at: datetime | None = None
     product_metadata: dict | None = None
+    pending_changes: list[CatalogChangeResponse] = Field(default_factory=list)
 
 
 class AdminProductCreateRequest(BaseModel):

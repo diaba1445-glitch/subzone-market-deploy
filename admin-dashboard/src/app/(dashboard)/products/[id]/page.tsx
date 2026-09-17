@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { getProduct, updateProduct, archiveProduct, UpdateProductPayload } from "@/lib/api/products";
 import { getCategories } from "@/lib/api/categories";
-import { AdminProductDetail, Category } from "@/types/models";
+import { AdminProductDetail, Category, CatalogChange } from "@/types/models";
 import { ApiError } from "@/lib/api/client";
 import { formatMoney, formatPercent } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
@@ -16,6 +16,8 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/com
 import { Dialog } from "@/components/ui/Dialog";
 import { Alert } from "@/components/ui/Alert";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { PendingApprovalsBanner } from "@/components/products/PendingApprovalsBanner";
+import { ConditionedApprovalModal } from "@/components/approvals/ConditionedApprovalModal";
 import {
   ArrowLeft,
   DollarSign,
@@ -28,6 +30,8 @@ import {
   ShieldAlert,
   Info,
   Sparkles,
+  Star,
+  StarOff,
 } from "lucide-react";
 
 interface ProductEditFormProps {
@@ -340,6 +344,7 @@ export default function ProductDetailPage() {
   const productId = Number(params.id);
 
   const [isArchiveOpen, setIsArchiveOpen] = useState(false);
+  const [selectedConditionedChange, setSelectedConditionedChange] = useState<CatalogChange | null>(null);
 
   // 1. Fetch Categories
   const { data: categories = [] } = useQuery({
@@ -371,6 +376,19 @@ export default function ProductDetailPage() {
     },
     onError: (err: ApiError) => {
       alert((err as ApiError)?.message || "Failed to archive product.");
+    },
+  });
+
+  // 4. Toggle Today's Pick (Featured) Mutation
+  const toggleFeatureMutation = useMutation({
+    mutationFn: (is_featured: boolean) => updateProduct(productId, { is_featured }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["product", productId] });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      refetch();
+    },
+    onError: (err: ApiError) => {
+      alert(err.message || "Failed to update Today's Pick status.");
     },
   });
 
@@ -451,7 +469,7 @@ export default function ProductDetailPage() {
       {/* Product Banner */}
       <div className="p-6 rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900 to-emerald-950/30 border border-slate-800 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
               Product ID: #{product.id}
             </span>
@@ -465,6 +483,17 @@ export default function ProductDetailPage() {
             ) : (
               <Badge variant="neutral">Hidden</Badge>
             )}
+            {product.is_featured && (
+              <Badge variant="warning" className="bg-amber-500/20 text-amber-300 border-amber-500/40 flex items-center gap-1">
+                <Sparkles className="w-3 h-3 text-amber-400" />
+                <span>Today&apos;s Pick</span>
+              </Badge>
+            )}
+            {Boolean(product.pending_approvals_count && product.pending_approvals_count > 0) && (
+              <Badge variant="warning" className="bg-amber-500/20 text-amber-300 border-amber-500/40 flex items-center gap-1 font-mono">
+                <span>⚡ {product.pending_approvals_count} Pending Approval{product.pending_approvals_count === 1 ? "" : "s"}</span>
+              </Badge>
+            )}
           </div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
             {product.custom_name || product.name}
@@ -474,7 +503,32 @@ export default function ProductDetailPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => toggleFeatureMutation.mutate(!product.is_featured)}
+            loading={toggleFeatureMutation.isPending}
+            className={`gap-1.5 transition-colors ${
+              product.is_featured
+                ? "border-amber-700/60 text-amber-300 hover:bg-amber-950/40"
+                : "border-slate-700 text-slate-300 hover:bg-slate-800"
+            }`}
+          >
+            {product.is_featured ? (
+              <>
+                <StarOff className="w-4 h-4 text-amber-400" />
+                <span>Remove from Today&apos;s Pick</span>
+              </>
+            ) : (
+              <>
+                <Star className="w-4 h-4 text-amber-400" />
+                <span>Feature in Today&apos;s Pick</span>
+              </>
+            )}
+          </Button>
+
           <Link href={`/pricing?product_id=${product.id}`}>
             <Button className="gap-2 bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg">
               <DollarSign className="w-4 h-4" />
@@ -484,6 +538,16 @@ export default function ProductDetailPage() {
           </Link>
         </div>
       </div>
+
+      {/* Pending Catalog Approvals Banner */}
+      {product.pending_changes && product.pending_changes.length > 0 && (
+        <PendingApprovalsBanner
+          productId={product.id}
+          pendingChanges={product.pending_changes}
+          onOpenConditionedApproval={(ch) => setSelectedConditionedChange(ch)}
+          onRefresh={() => refetch()}
+        />
+      )}
 
       {/* Two Column Layout: Edit Form & Pricing Summary */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -643,6 +707,15 @@ export default function ProductDetailPage() {
           </p>
         </div>
       </Dialog>
+
+      {/* Conditioned Approval Modal */}
+      <ConditionedApprovalModal
+        isOpen={!!selectedConditionedChange}
+        onClose={() => setSelectedConditionedChange(null)}
+        change={selectedConditionedChange}
+        categories={categories}
+        onSuccess={() => refetch()}
+      />
     </div>
   );
 }

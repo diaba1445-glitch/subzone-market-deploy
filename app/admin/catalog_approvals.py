@@ -76,6 +76,7 @@ def get_pending_count(
 def list_pending_changes(
     provider_id: int | None = Query(default=None),
     change_type: str | None = Query(default=None),
+    product_id: int | None = Query(default=None, description="Filter pending changes for a specific product ID"),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
@@ -86,6 +87,7 @@ def list_pending_changes(
     changes = service.list_pending_changes(
         provider_id=provider_id,
         change_type=change_type,
+        product_id=product_id,
         page=page,
         page_size=page_size,
     )

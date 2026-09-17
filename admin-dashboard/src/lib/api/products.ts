@@ -11,6 +11,8 @@ export interface ListProductsParams {
   availability?: boolean;
   purchasable_only?: boolean;
   store_visible?: boolean;
+  is_featured?: boolean;
+  has_pending_approval?: boolean;
   search?: string;
   sort_by?: string;
   sort_dir?: string;

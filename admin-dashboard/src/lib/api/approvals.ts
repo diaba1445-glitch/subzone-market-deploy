@@ -3,6 +3,7 @@ import { CatalogApprovalsCountResponse, CatalogChange } from "@/types/models";
 
 export interface GetCatalogChangesParams {
   provider_id?: number;
+  product_id?: number;
   change_type?: string;
   page?: number;
   page_size?: number;
@@ -13,6 +14,7 @@ export async function getCatalogChanges(
 ): Promise<CatalogChange[]> {
   const query = new URLSearchParams();
   if (params?.provider_id !== undefined) query.set("provider_id", String(params.provider_id));
+  if (params?.product_id !== undefined) query.set("product_id", String(params.product_id));
   if (params?.change_type) query.set("change_type", params.change_type);
   if (params?.page) query.set("page", String(params.page));
   if (params?.page_size) query.set("page_size", String(params.page_size));

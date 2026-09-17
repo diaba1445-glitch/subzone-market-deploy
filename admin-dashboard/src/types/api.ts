@@ -33,5 +33,7 @@ export interface PaginatedResponse<T> {
   available_count?: number;
   out_of_stock_count?: number;
   balance_purchasable_count?: number;
+  featured_count?: number;
+  pending_approvals_count?: number;
   provider_balances?: Record<string, string>;
 }

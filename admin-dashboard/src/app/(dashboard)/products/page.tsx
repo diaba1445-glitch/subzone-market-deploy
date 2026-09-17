@@ -6,13 +6,15 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   getProducts,
   createProduct,
+  updateProduct,
   archiveProduct,
   reorderProductPosition,
   CreateProductPayload,
 } from "@/lib/api/products";
+import { getCatalogChanges } from "@/lib/api/approvals";
 import { getCategories } from "@/lib/api/categories";
 import { getProviders } from "@/lib/api/providers";
-import { AdminProductListItem } from "@/types/models";
+import { AdminProductListItem, CatalogChange } from "@/types/models";
 import { ApiError } from "@/lib/api/client";
 import { formatMoney } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
@@ -23,6 +25,8 @@ import { Dialog } from "@/components/ui/Dialog";
 import { Alert } from "@/components/ui/Alert";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { ConditionedApprovalModal } from "@/components/approvals/ConditionedApprovalModal";
+import { TodaysPickManagerModal } from "@/components/products/TodaysPickManagerModal";
 import {
   Package,
   Plus,
@@ -49,6 +53,11 @@ import {
   AlertCircle,
   Wallet,
   Sparkles,
+  Star,
+  StarOff,
+  CheckCheck,
+  Sliders,
+  Loader2,
 } from "lucide-react";
 
 export default function ProductsPage() {
@@ -68,6 +77,8 @@ export default function ProductsPage() {
   const [storeVisibleFilter, setStoreVisibleFilter] = useState<boolean | undefined>(undefined);
   const [availabilityFilter, setAvailabilityFilter] = useState<boolean | undefined>(undefined);
   const [purchasableOnlyFilter, setPurchasableOnlyFilter] = useState<boolean | undefined>(undefined);
+  const [isFeaturedFilter, setIsFeaturedFilter] = useState<boolean | undefined>(undefined);
+  const [hasPendingApprovalFilter, setHasPendingApprovalFilter] = useState<boolean | undefined>(undefined);
 
   // Debounce search input
   useEffect(() => {
@@ -80,6 +91,9 @@ export default function ProductsPage() {
 
   // Modals state
   const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [isTodaysPickOpen, setIsTodaysPickOpen] = useState(false);
+  const [conditionedModalChange, setConditionedModalChange] = useState<CatalogChange | null>(null);
+  const [loadingApprovalId, setLoadingApprovalId] = useState<number | null>(null);
   const [archivingProduct, setArchivingProduct] = useState<AdminProductListItem | null>(null);
   const [jumpProduct, setJumpProduct] = useState<AdminProductListItem | null>(null);
   const [jumpPositionInput, setJumpPositionInput] = useState<string>("");
@@ -130,6 +144,8 @@ export default function ProductsPage() {
       storeVisibleFilter,
       availabilityFilter,
       purchasableOnlyFilter,
+      isFeaturedFilter,
+      hasPendingApprovalFilter,
       viewMode,
     ],
     queryFn: () =>
@@ -143,6 +159,8 @@ export default function ProductsPage() {
         store_visible: storeVisibleFilter,
         availability: availabilityFilter,
         purchasable_only: purchasableOnlyFilter,
+        is_featured: isFeaturedFilter,
+        has_pending_approval: hasPendingApprovalFilter,
         sort_by: "display_order",
         sort_dir: "asc",
       }),
@@ -192,6 +210,42 @@ export default function ProductsPage() {
       alert((err as ApiError)?.message || "Failed to reorder product.");
     },
   });
+
+  // 7. Toggle Today's Pick (Featured) Mutation
+  const toggleFeatureMutation = useMutation({
+    mutationFn: ({ id, is_featured }: { id: number; is_featured: boolean }) =>
+      updateProduct(id, { is_featured }),
+    onSuccess: (_, variables) => {
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      queryClient.invalidateQueries({ queryKey: ["product"] });
+      setSuccessMessage(
+        variables.is_featured
+          ? "Added product to Today's Pick group!"
+          : "Removed product from Today's Pick group."
+      );
+      setTimeout(() => setSuccessMessage(null), 3500);
+    },
+    onError: (err: ApiError) => {
+      alert(err.message || "Failed to update Today's Pick status.");
+    },
+  });
+
+  // Open Conditioned Approval for a product
+  const handleOpenApprovalForProduct = async (p: AdminProductListItem) => {
+    try {
+      setLoadingApprovalId(p.id);
+      const changes = await getCatalogChanges({ product_id: p.id, page: 1, page_size: 1 });
+      if (changes && changes.length > 0) {
+        setConditionedModalChange(changes[0]);
+      } else {
+        alert(`No pending catalog proposals found for "${p.custom_name || p.name}".`);
+      }
+    } catch (err: any) {
+      alert(err.message || "Failed to load approval details.");
+    } finally {
+      setLoadingApprovalId(null);
+    }
+  };
 
   const resetCreateForm = () => {
     setCreateName("");
@@ -275,6 +329,8 @@ export default function ProductsPage() {
   const availableCount = productsData?.available_count ?? 0;
   const outOfStockCount = productsData?.out_of_stock_count ?? 0;
   const balancePurchasableCount = productsData?.balance_purchasable_count ?? 0;
+  const featuredCount = productsData?.featured_count ?? 0;
+  const pendingApprovalsCount = productsData?.pending_approvals_count ?? 0;
   const providerBalances = productsData?.provider_balances ?? {};
 
   const getProviderName = (pId: number) => {
@@ -303,6 +359,30 @@ export default function ProductsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          {/* Today's Pick Manager Shortcut */}
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setIsTodaysPickOpen(true)}
+            className="gap-1.5 border-amber-500/40 bg-amber-950/20 hover:bg-amber-950/40 text-amber-300 text-xs shadow-md shadow-amber-950/20 shrink-0"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+            <span>Today&apos;s Pick Manager ({featuredCount})</span>
+          </Button>
+
+          {/* Pending Approvals Shortcut */}
+          {pendingApprovalsCount > 0 && (
+            <Link href="/approvals">
+              <Button
+                variant="outline"
+                className="gap-1.5 border-amber-500/40 bg-amber-950/30 text-amber-300 hover:bg-amber-900/40 text-xs shrink-0"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                <span>{pendingApprovalsCount} Approvals</span>
+              </Button>
+            </Link>
+          )}
+
           {/* View Mode Switch */}
           <div className="flex items-center p-1 rounded-xl bg-[#0b0e17] border border-slate-800 text-xs">
             <button
@@ -337,23 +417,25 @@ export default function ProductsPage() {
       </div>
 
       {/* Stock & Availability Overview KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
         {/* 1. All Products */}
         <button
           type="button"
           onClick={() => {
             setAvailabilityFilter(undefined);
             setPurchasableOnlyFilter(undefined);
+            setIsFeaturedFilter(undefined);
+            setHasPendingApprovalFilter(undefined);
             setPage(1);
           }}
           className={`p-4 rounded-2xl border text-left transition-all ${
-            availabilityFilter === undefined && !purchasableOnlyFilter
+            availabilityFilter === undefined && !purchasableOnlyFilter && !isFeaturedFilter && !hasPendingApprovalFilter
               ? "bg-[#0f1424] border-indigo-500/60 shadow-lg shadow-indigo-950/30 ring-1 ring-indigo-500/40"
               : "bg-[#0d111a]/80 border-slate-800/80 hover:bg-[#0f1424]/60 hover:border-slate-700"
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs text-slate-400 font-medium">All Catalog Offerings</span>
+            <span className="text-xs text-slate-400 font-medium">All Offerings</span>
             <span className="text-[10px] font-semibold text-slate-400 uppercase bg-slate-800/80 px-1.5 py-0.5 rounded border border-slate-700">
               Total
             </span>
@@ -367,6 +449,8 @@ export default function ProductsPage() {
           type="button"
           onClick={() => {
             setPurchasableOnlyFilter(undefined);
+            setIsFeaturedFilter(undefined);
+            setHasPendingApprovalFilter(undefined);
             setAvailabilityFilter(availabilityFilter === true ? undefined : true);
             setPage(1);
           }}
@@ -379,10 +463,10 @@ export default function ProductsPage() {
           <div className="flex items-center justify-between">
             <span className="text-xs text-emerald-400 font-medium flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>Available (In Stock)</span>
+              <span>In Stock</span>
             </span>
             <span className="text-[10px] font-semibold text-emerald-300 uppercase bg-emerald-950/80 px-1.5 py-0.5 rounded border border-emerald-800/60">
-              Supplier Stock
+              Supplier
             </span>
           </div>
           <div className="text-2xl font-bold text-emerald-400 mt-1.5">{availableCount}</div>
@@ -396,6 +480,8 @@ export default function ProductsPage() {
           type="button"
           onClick={() => {
             setAvailabilityFilter(undefined);
+            setIsFeaturedFilter(undefined);
+            setHasPendingApprovalFilter(undefined);
             setPurchasableOnlyFilter(purchasableOnlyFilter ? undefined : true);
             setPage(1);
           }}
@@ -408,21 +494,21 @@ export default function ProductsPage() {
           <div className="flex items-center justify-between">
             <span className="text-xs text-cyan-400 font-medium flex items-center gap-1.5">
               <Zap className="w-3.5 h-3.5 text-cyan-400 fill-cyan-400/20" />
-              <span>Purchasable via Balance</span>
+              <span>Bot Balance</span>
             </span>
             <span className="text-[10px] font-semibold text-cyan-300 uppercase bg-cyan-950/80 px-1.5 py-0.5 rounded border border-cyan-800/60">
-              Bot Wallets
+              Wallets
             </span>
           </div>
           <div className="text-2xl font-bold text-cyan-400 mt-1.5">{balancePurchasableCount}</div>
           <div className="flex items-center gap-2 mt-1 text-[10px] text-slate-400 flex-wrap">
             {providerBalances.insightx && (
-              <span className="bg-[#07090e] px-1.5 py-0.5 rounded border border-slate-800 text-slate-300">
-                InsightX: <strong className="text-cyan-300">{providerBalances.insightx}</strong>
+              <span className="bg-[#07090e] px-1 py-0.5 rounded border border-slate-800 text-slate-300">
+                IX: <strong className="text-cyan-300">{providerBalances.insightx}</strong>
               </span>
             )}
             {providerBalances.reseller && (
-              <span className="bg-[#07090e] px-1.5 py-0.5 rounded border border-slate-800 text-slate-300">
+              <span className="bg-[#07090e] px-1 py-0.5 rounded border border-slate-800 text-slate-300">
                 Reseller: <strong className="text-cyan-300">{providerBalances.reseller}</strong>
               </span>
             )}
@@ -434,6 +520,8 @@ export default function ProductsPage() {
           type="button"
           onClick={() => {
             setPurchasableOnlyFilter(undefined);
+            setIsFeaturedFilter(undefined);
+            setHasPendingApprovalFilter(undefined);
             setAvailabilityFilter(availabilityFilter === false ? undefined : false);
             setPage(1);
           }}
@@ -456,6 +544,88 @@ export default function ProductsPage() {
           <span className="text-[11px] text-rose-500/80 block mt-0.5">
             {availabilityFilter === false && !purchasableOnlyFilter ? "Active filter (click to clear)" : "Click to filter out-of-stock only"}
           </span>
+        </button>
+
+        {/* 5. Today's Pick (Featured Showcase) */}
+        <button
+          type="button"
+          onClick={() => {
+            setAvailabilityFilter(undefined);
+            setPurchasableOnlyFilter(undefined);
+            setHasPendingApprovalFilter(undefined);
+            setIsFeaturedFilter(isFeaturedFilter ? undefined : true);
+            setPage(1);
+          }}
+          className={`p-4 rounded-2xl border text-left transition-all ${
+            isFeaturedFilter
+              ? "bg-amber-950/40 border-amber-500/60 shadow-lg shadow-amber-950/30 ring-1 ring-amber-500/50"
+              : "bg-[#0d111a]/80 border-slate-800/80 hover:bg-amber-950/20 hover:border-amber-800/40"
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-amber-300 font-medium flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+              <span>Today&apos;s Pick</span>
+            </span>
+            <span className="text-[10px] font-semibold text-amber-300 uppercase bg-amber-950/80 px-1.5 py-0.5 rounded border border-amber-800/60 font-mono">
+              Banner
+            </span>
+          </div>
+          <div className="text-2xl font-bold text-amber-300 mt-1.5">{featuredCount}</div>
+          <div className="flex items-center justify-between mt-1">
+            <span className="text-[11px] text-amber-400/80">
+              {isFeaturedFilter ? "Filtered" : "Click to filter"}
+            </span>
+            <span
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsTodaysPickOpen(true);
+              }}
+              className="text-[10px] font-semibold text-amber-300 underline hover:text-white cursor-pointer"
+            >
+              Preview →
+            </span>
+          </div>
+        </button>
+
+        {/* 6. Pending Approvals */}
+        <button
+          type="button"
+          onClick={() => {
+            setAvailabilityFilter(undefined);
+            setPurchasableOnlyFilter(undefined);
+            setIsFeaturedFilter(undefined);
+            setHasPendingApprovalFilter(hasPendingApprovalFilter ? undefined : true);
+            setPage(1);
+          }}
+          className={`p-4 rounded-2xl border text-left transition-all ${
+            hasPendingApprovalFilter
+              ? "bg-indigo-950/50 border-indigo-400/70 shadow-lg shadow-indigo-950/40 ring-1 ring-indigo-400/60"
+              : "bg-[#0d111a]/80 border-slate-800/80 hover:bg-indigo-950/20 hover:border-indigo-800/40"
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-indigo-300 font-medium flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 text-indigo-400" />
+              <span>Approvals</span>
+            </span>
+            <span className="text-[10px] font-semibold text-indigo-300 uppercase bg-indigo-950/80 px-1.5 py-0.5 rounded border border-indigo-800/60 font-mono">
+              Staged
+            </span>
+          </div>
+          <div className="text-2xl font-bold text-indigo-300 mt-1.5">{pendingApprovalsCount}</div>
+          <div className="flex items-center justify-between mt-1">
+            <span className="text-[11px] text-indigo-400/80">
+              {hasPendingApprovalFilter ? "Filtered" : "Click to filter"}
+            </span>
+            <Link
+              href="/approvals"
+              onClick={(e) => e.stopPropagation()}
+              className="text-[10px] font-semibold text-indigo-300 underline hover:text-white cursor-pointer"
+            >
+              Review →
+            </Link>
+          </div>
         </button>
       </div>
 
@@ -726,19 +896,40 @@ export default function ProductsPage() {
 
                         {/* Product Name & Subtitle */}
                         <td className="px-5 py-4">
-                          <div className="space-y-0.5">
-                            <Link
-                              href={`/products/${p.id}`}
-                              className="font-medium text-slate-100 hover:text-indigo-400 transition-colors flex items-center gap-1.5"
-                            >
-                              <span>{p.custom_name || p.name}</span>
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <Link
+                                href={`/products/${p.id}`}
+                                className="font-medium text-slate-100 hover:text-indigo-400 transition-colors"
+                              >
+                                {p.custom_name || p.name}
+                              </Link>
                               {p.is_featured && (
                                 <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold" title="Featured in Mini App Today's Pick slider">
                                   <Sparkles className="w-2.5 h-2.5 text-amber-400" />
                                   <span>Today&apos;s Pick</span>
                                 </span>
                               )}
-                            </Link>
+                              {Boolean(p.pending_approvals_count && p.pending_approvals_count > 0) && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    handleOpenApprovalForProduct(p);
+                                  }}
+                                  disabled={loadingApprovalId === p.id}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-bold font-mono hover:bg-amber-500/30 transition-colors cursor-pointer"
+                                  title="Click to review and apply Conditioned Approval"
+                                >
+                                  {loadingApprovalId === p.id ? (
+                                    <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                  ) : (
+                                    <span>⚡ {p.pending_approvals_count} Pending</span>
+                                  )}
+                                </button>
+                              )}
+                            </div>
                             {p.custom_name && (
                               <span className="text-[11px] text-slate-500 block truncate max-w-xs">
                                 Catalog: {p.name}
@@ -846,7 +1037,48 @@ export default function ProductsPage() {
 
                         {/* Actions */}
                         <td className="px-5 py-4 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
+                          <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                            {/* 1-Click Today's Pick Star Shortcut */}
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() =>
+                                toggleFeatureMutation.mutate({ id: p.id, is_featured: !p.is_featured })
+                              }
+                              disabled={toggleFeatureMutation.isPending}
+                              className={`h-7 w-7 p-0 transition-colors ${
+                                p.is_featured
+                                  ? "text-amber-400 hover:text-amber-300 hover:bg-amber-950/30"
+                                  : "text-slate-500 hover:text-amber-400 hover:bg-slate-800"
+                              }`}
+                              title={p.is_featured ? "Remove from Today's Pick" : "Feature in Today's Pick"}
+                            >
+                              <Star className={`w-3.5 h-3.5 ${p.is_featured ? "fill-amber-400 text-amber-400" : ""}`} />
+                            </Button>
+
+                            {/* Pending Proposal Review Shortcut */}
+                            {Boolean(p.pending_approvals_count && p.pending_approvals_count > 0) && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => handleOpenApprovalForProduct(p)}
+                                disabled={loadingApprovalId === p.id}
+                                className="h-7 px-2 text-[11px] font-semibold text-amber-400 hover:bg-amber-950/30 border border-amber-800/40 gap-1"
+                                title="Review and apply Conditioned Approval"
+                              >
+                                {loadingApprovalId === p.id ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <>
+                                    <Sliders className="w-3 h-3" />
+                                    <span>Review</span>
+                                  </>
+                                )}
+                              </Button>
+                            )}
+
                             {viewMode === "storefront" ? (
                               p.store_visible ? (
                                 <>
@@ -1284,6 +1516,22 @@ export default function ProductsPage() {
           </p>
         </div>
       </Dialog>
+
+      {/* Today's Pick Manager Modal */}
+      <TodaysPickManagerModal
+        isOpen={isTodaysPickOpen}
+        onClose={() => setIsTodaysPickOpen(false)}
+        onProductUpdated={() => refetch()}
+      />
+
+      {/* Conditioned Approval Modal */}
+      <ConditionedApprovalModal
+        isOpen={!!conditionedModalChange}
+        onClose={() => setConditionedModalChange(null)}
+        change={conditionedModalChange}
+        categories={categories}
+        onSuccess={() => refetch()}
+      />
     </div>
   );
 }

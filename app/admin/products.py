@@ -70,6 +70,8 @@ def list_products(
     store_visible: bool | None = Query(default=None),
     availability: bool | None = Query(default=None),
     purchasable_only: bool | None = Query(default=None, description="Filter by balance purchasable status"),
+    is_featured: bool | None = Query(default=None, description="Filter by Today's Pick / featured status"),
+    has_pending_approval: bool | None = Query(default=None, description="Filter by pending catalog change status"),
     # Sorting
     sort_by: str = Query(default="display_order", description="Sort field"),
     sort_dir: str = Query(default="asc", description="asc or desc"),
@@ -106,6 +108,34 @@ def list_products(
         db.scalar(select(func.count()).select_from(Product).where(Product.is_active.is_(True), Product.availability.is_(False))) or 0
     )
     balance_purchasable_count = len(purchasable_ids)
+
+    # Pre-compute Today's Pick / featured products
+    featured_ids = [p.id for p in all_active_products if p.is_featured]
+    featured_count = len(featured_ids)
+
+    # Pre-compute pending catalog approvals per product
+    pending_changes = list(
+        db.scalars(select(CatalogChange).where(CatalogChange.status == "PENDING"))
+    )
+    all_products_lookup = list(db.execute(select(Product.id, Product.provider_id, Product.supplier_product_id)).all())
+    prov_supp_to_pid = {
+        (p_row[1], str(p_row[2])): p_row[0] for p_row in all_products_lookup
+    }
+
+    pending_counts_by_pid: dict[int, int] = {}
+    pending_types_by_pid: dict[int, list[str]] = {}
+    for ch in pending_changes:
+        pid = ch.product_id
+        if not pid:
+            pid = prov_supp_to_pid.get((ch.provider_id, str(ch.supplier_product_id)))
+        if pid:
+            pending_counts_by_pid[pid] = pending_counts_by_pid.get(pid, 0) + 1
+            types_list = pending_types_by_pid.setdefault(pid, [])
+            if ch.change_type not in types_list:
+                types_list.append(ch.change_type)
+
+    pending_approvals_total = len(pending_changes)
+    products_with_pending = [pid for pid, cnt in pending_counts_by_pid.items() if cnt > 0]
 
     provider_balances: dict[str, str] = {}
     snap_ix = capacity_svc.get_capacity_snapshot(provider_slug="insightx")
@@ -144,6 +174,16 @@ def list_products(
             q = q.where(Product.availability.is_(availability))
     if purchasable_only:
         q = q.where(Product.id.in_(purchasable_ids))
+    if is_featured is not None:
+        if is_featured:
+            q = q.where(Product.id.in_(featured_ids))
+        else:
+            q = q.where(Product.id.not_in(featured_ids))
+    if has_pending_approval is not None:
+        if has_pending_approval:
+            q = q.where(Product.id.in_(products_with_pending))
+        else:
+            q = q.where(Product.id.not_in(products_with_pending))
 
     total = db.scalar(select(func.count()).select_from(q.subquery()))
     total = total or 0
@@ -165,6 +205,8 @@ def list_products(
     items = []
     for p in products:
         item = AdminProductListItem.model_validate(p)
+        item.pending_approvals_count = pending_counts_by_pid.get(p.id, 0)
+        item.pending_change_types = pending_types_by_pid.get(p.id, [])
         cap = active_capacities.get(p.id)
         if cap:
             is_in_stock = cap.supplier_available and (cap.supplier_stock is None or cap.supplier_stock > 0)
@@ -186,6 +228,8 @@ def list_products(
         available_count=available_count,
         out_of_stock_count=out_of_stock_count,
         balance_purchasable_count=balance_purchasable_count,
+        featured_count=featured_count,
+        pending_approvals_count=pending_approvals_total,
         provider_balances=provider_balances,
     )
 
@@ -206,21 +250,39 @@ def get_product(
     except Exception:
         breakdown = None
 
+    # Fetch pending catalog changes for this product
+    from .catalog_approvals import _enrich_change_response
+    from sqlalchemy import and_
+    stmt_ch = select(CatalogChange).where(
+        CatalogChange.status == "PENDING",
+        or_(
+            CatalogChange.product_id == product_id,
+            and_(
+                CatalogChange.provider_id == product.provider_id,
+                CatalogChange.supplier_product_id == str(product.supplier_product_id),
+            ),
+        ),
+    ).order_by(CatalogChange.created_at.desc())
+    pending_changes = list(db.scalars(stmt_ch))
+    enriched_changes = [_enrich_change_response(ch) for ch in pending_changes]
+
     resp = AdminProductDetailResponse.model_validate(product)
     cap = SupplierCapacityService(db, settings).get_product_capacity(product)
+    extra_fields = {
+        "pricing_breakdown": breakdown,
+        "pending_approvals_count": len(pending_changes),
+        "pending_changes": enriched_changes,
+    }
     if cap:
         is_in_stock = cap.supplier_available and (cap.supplier_stock is None or cap.supplier_stock > 0)
-        resp = resp.model_copy(update={
-            "pricing_breakdown": breakdown,
+        extra_fields.update({
             "availability": is_in_stock,
             "stock": cap.supplier_stock,
             "balance_capacity": cap.balance_capacity,
             "purchasable_quantity": cap.available_quantity,
             "is_purchasable": cap.is_purchasable,
         })
-    else:
-        resp = resp.model_copy(update={"pricing_breakdown": breakdown})
-    return resp
+    return resp.model_copy(update=extra_fields)
 
 
 @router.post("", response_model=AdminProductDetailResponse, status_code=status.HTTP_201_CREATED, summary="Create a new product (manual/custom offerings)")

@@ -37,6 +37,9 @@ export interface AdminProductListItem {
   provider_id: number;
   provider_name?: string;
   category_id: number | null;
+  category_name?: string | null;
+  duration?: string | null;
+  delivery_type?: string | null;
   customer_price: string;
   supplier_cost: string;
   currency: string;
@@ -51,6 +54,8 @@ export interface AdminProductListItem {
   has_price_override?: boolean;
   broadcast_image_url?: string | null;
   is_featured?: boolean;
+  pending_approvals_count?: number;
+  pending_change_types?: string[];
 }
 
 export interface AdminProductDetail {
@@ -76,6 +81,8 @@ export interface AdminProductDetail {
   stock_override?: number | null;
   product_metadata: Record<string, unknown>;
   pricing_breakdown?: ProductPriceBreakdown | null;
+  pending_approvals_count?: number;
+  pending_changes?: CatalogChange[];
   created_at?: string;
   updated_at?: string;
 }

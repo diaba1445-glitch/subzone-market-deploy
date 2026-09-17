@@ -70,6 +70,7 @@ class CatalogApprovalService:
         self,
         provider_id: int | None = None,
         change_type: str | None = None,
+        product_id: int | None = None,
         page: int = 1,
         page_size: int = 10,
     ) -> list[CatalogChange]:
@@ -79,6 +80,21 @@ class CatalogApprovalService:
             query = query.where(CatalogChange.provider_id == provider_id)
         if change_type is not None:
             query = query.where(CatalogChange.change_type == change_type)
+        if product_id is not None:
+            prod = self.db.get(Product, product_id)
+            if prod:
+                from sqlalchemy import or_, and_
+                query = query.where(
+                    or_(
+                        CatalogChange.product_id == product_id,
+                        and_(
+                            CatalogChange.provider_id == prod.provider_id,
+                            CatalogChange.supplier_product_id == str(prod.supplier_product_id),
+                        ),
+                    )
+                )
+            else:
+                query = query.where(CatalogChange.product_id == product_id)
 
         offset = max(0, (page - 1) * page_size)
         query = query.order_by(CatalogChange.created_at.desc(), CatalogChange.id.desc()).offset(offset).limit(page_size)
