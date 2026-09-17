@@ -109,13 +109,14 @@ def test_command_wallet_deep_link(bot_and_client):
     # Verify Mini App deep link in reply keyboard
     assert reply_markup is not None
     inline_keyboard = reply_markup.get("inline_keyboard", [])
+    expected_wallet_url = f"{settings.get_effective_miniapp_url()}/wallet"
     found_wallet_btn = False
     for row in inline_keyboard:
         for btn in row:
-            if "web_app" in btn and btn["web_app"].get("url") == "https://market.subzone.store/wallet":
+            if "web_app" in btn and btn["web_app"].get("url") == expected_wallet_url:
                 found_wallet_btn = True
                 assert "المحفظة" in btn.get("text", "")
-    assert found_wallet_btn, "Expected Mini App deep link button to /wallet"
+    assert found_wallet_btn, f"Expected Mini App deep link button to {expected_wallet_url}"
 
 
 def test_command_tickets_deep_link(bot_and_client):
@@ -136,13 +137,14 @@ def test_command_tickets_deep_link(bot_and_client):
     # Verify Mini App deep link in reply keyboard
     assert reply_markup is not None
     inline_keyboard = reply_markup.get("inline_keyboard", [])
+    expected_tickets_url = f"{settings.get_effective_miniapp_url()}/tickets"
     found_tickets_btn = False
     for row in inline_keyboard:
         for btn in row:
-            if "web_app" in btn and btn["web_app"].get("url") == "https://market.subzone.store/tickets":
+            if "web_app" in btn and btn["web_app"].get("url") == expected_tickets_url:
                 found_tickets_btn = True
                 assert "تذاكر" in btn.get("text", "")
-    assert found_tickets_btn, "Expected Mini App deep link button to /tickets"
+    assert found_tickets_btn, f"Expected Mini App deep link button to {expected_tickets_url}"
 
 
 def test_command_luck_deep_link(bot_and_client):
@@ -163,13 +165,14 @@ def test_command_luck_deep_link(bot_and_client):
     # Verify Mini App deep link in reply keyboard
     assert reply_markup is not None
     inline_keyboard = reply_markup.get("inline_keyboard", [])
+    expected_luck_url = f"{settings.get_effective_miniapp_url()}/luck"
     found_luck_btn = False
     for row in inline_keyboard:
         for btn in row:
-            if "web_app" in btn and btn["web_app"].get("url") == "https://market.subzone.store/luck":
+            if "web_app" in btn and btn["web_app"].get("url") == expected_luck_url:
                 found_luck_btn = True
                 assert "ساحة الحظ" in btn.get("text", "")
-    assert found_luck_btn, "Expected Mini App deep link button to /luck"
+    assert found_luck_btn, f"Expected Mini App deep link button to {expected_luck_url}"
 
 
 def test_command_payments_regression_preserves_instructions(bot_and_client):
@@ -193,10 +196,11 @@ def test_command_payments_regression_preserves_instructions(bot_and_client):
     # Confirm NO Mini App button to /wallet is sent for /payments
     if reply_markup:
         inline_keyboard = reply_markup.get("inline_keyboard", [])
+        expected_wallet_url = f"{settings.get_effective_miniapp_url()}/wallet"
         for row in inline_keyboard:
             for btn in row:
                 if "web_app" in btn:
-                    assert btn["web_app"].get("url") != "https://market.subzone.store/wallet"
+                    assert btn["web_app"].get("url") != expected_wallet_url
 
 
 def test_command_account_and_referral_preserved(bot_and_client):

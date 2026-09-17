@@ -136,7 +136,7 @@ def test_configure_bot_commands_public_and_admin_scopes():
     assert len(client.menu_button_config) == 1
     assert client.menu_button_config[0]["menu_button"] == {
         "type": "web_app",
-        "text": "🛍️ المتجر",
+        "text": "Store",
         "web_app": {"url": "https://genuine-serenity-production.up.railway.app/market"},
     }
 

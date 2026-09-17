@@ -272,3 +272,54 @@ def test_customer_wallet_history_pagination(
     assert len(data3["items"]) == 1
     # 10.00
     assert float(data3["items"][0]["amount"]) == 10.00
+
+
+def test_customer_wallet_endpoint_returns_total_spent(
+    client: TestClient,
+    db: Session,
+    customers: dict,
+    settings: Settings,
+):
+    """GET /me/wallet explicitly returns total_spent with exact server-calculated value."""
+    user_a = customers["a"]
+    wallet_service = WalletService(db)
+    wallet = wallet_service.get_or_create_wallet(user_a.id)
+
+    # Credit wallet with 200.00 EGP
+    wallet_service.credit(
+        wallet_id=wallet.id,
+        amount=Decimal("200.00"),
+        type="ADMIN_CREDIT",
+        reference_type="admin",
+        reference_id="credit_for_spent_test",
+    )
+    # Debit wallet with 75.50 EGP for a STORE_PURCHASE
+    wallet_service.debit(
+        wallet_id=wallet.id,
+        amount=Decimal("75.50"),
+        type="STORE_PURCHASE",
+        reference_type="order",
+        reference_id="order_spent_test",
+    )
+    db.commit()
+
+    secret = get_token_secret(settings)
+    token = create_customer_session_token(
+        telegram_user_id=user_a.telegram_user_id,
+        user_id=user_a.id,
+        secret_key=secret,
+    )
+
+    resp = client.get(
+        "/api/v1/market/me/wallet",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+
+    assert data["currency"] == "EGP"
+    assert Decimal(str(data["balance"])) == Decimal("124.50")
+    assert Decimal(str(data["total_earned"])) == Decimal("200.00")
+    assert Decimal(str(data["total_spent"])) == Decimal("75.50")
+    assert Decimal(str(data["locked_balance"])) == Decimal("0.00")
+
