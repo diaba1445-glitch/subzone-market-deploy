@@ -246,6 +246,37 @@ export interface AdminCustomerOrderSummary {
   created_at: string;
 }
 
+export interface AdminCustomerWalletSummary {
+  id: number;
+  currency: string;
+  balance: string;
+  locked_balance: string;
+  total_earned: string;
+  total_spent: string;
+  total_withdrawn: string;
+  status: string;
+}
+
+export interface AdminCustomerWalletTransactionItem {
+  id: number;
+  wallet_sequence: number;
+  available_delta: string;
+  locked_delta: string;
+  balance_after: string;
+  locked_balance_after: string;
+  type: string;
+  reference_type: string;
+  reference_id: string;
+  idempotency_key: string | null;
+  description: string | null;
+  created_at: string;
+}
+
+export interface AdminCustomerWalletDetail {
+  wallet: AdminCustomerWalletSummary | null;
+  recent_transactions: AdminCustomerWalletTransactionItem[];
+}
+
 export interface AdminCustomerDetail {
   id: number;
   telegram_user_id: number;
@@ -260,6 +291,14 @@ export interface AdminCustomerDetail {
   last_order_at: string | null;
   recent_orders: AdminCustomerOrderSummary[];
   giveaway_participation_count: number;
+  ticket_economy?: {
+    available_tickets: number;
+    total_earned_tickets: number;
+    total_spent_tickets: number;
+    gameplay_consumed: number;
+    revoked_tickets: number;
+  };
+  wallet?: AdminCustomerWalletSummary | null;
 }
 
 // ----------------------------------------------------------------------------

@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { MarketProduct, MarketCheckoutResult } from "@/types/market";
-import { checkoutMarket } from "@/lib/api/market";
+import { MarketProduct, MarketCheckoutResult, CustomerWalletInfo } from "@/types/market";
+import { checkoutMarket, getCustomerWallet } from "@/lib/api/market";
 import { useTelegram } from "@/context/TelegramContext";
 import {
   X,
@@ -13,6 +13,7 @@ import {
   Loader2,
   CheckCircle2,
   Lock,
+  Wallet,
 } from "lucide-react";
 import clsx from "clsx";
 
@@ -33,14 +34,39 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
   const router = useRouter();
   const { t, haptic, isRTL } = useTelegram();
 
-  const [walletMethod, setWalletMethod] = useState<"vf_cash" | "or_cash" | "et_cash">("vf_cash");
+  const [walletMethod, setWalletMethod] = useState<"vf_cash" | "or_cash" | "et_cash" | "subzone_wallet">("subzone_wallet");
   const [walletNumber, setWalletNumber] = useState("");
+  const [customerWallet, setCustomerWallet] = useState<CustomerWalletInfo | null>(null);
+  const [isWalletLoading, setIsWalletLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (isOpen) {
+      setIsWalletLoading(true);
+      getCustomerWallet()
+        .then((w) => setCustomerWallet(w))
+        .catch(() => setCustomerWallet(null))
+        .finally(() => setIsWalletLoading(false));
+    }
+  }, [isOpen]);
+
   if (!isOpen || !plan) return null;
 
+  const isSubzoneWallet = walletMethod === "subzone_wallet";
+  const walletBalance = customerWallet?.balance ?? 0;
+  const hasSufficientBalance = isSubzoneWallet ? walletBalance >= plan.finalAmount : true;
+
   const wallets = [
+    {
+      id: "subzone_wallet" as const,
+      name: "Subzone Wallet",
+      name_ar: "محفظة ساب زون",
+      color: "from-indigo-600 to-purple-700",
+      border: "border-indigo-500/40",
+      bgActive: "bg-indigo-950/40",
+      prefix: "WLLT",
+    },
     {
       id: "vf_cash" as const,
       name: "Vodafone Cash",
@@ -72,12 +98,24 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
 
   const handleConfirmCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanNumber = walletNumber.replace(/\D/g, "");
 
-    if (cleanNumber.length !== 11) {
-      setError("Please enter a valid 11-digit Egyptian wallet number (01XXXXXXXXX)");
-      haptic.notification("error");
-      return;
+    if (!isSubzoneWallet) {
+      const cleanNumber = walletNumber.replace(/\D/g, "");
+      if (cleanNumber.length !== 11) {
+        setError("Please enter a valid 11-digit Egyptian wallet number (01XXXXXXXXX)");
+        haptic.notification("error");
+        return;
+      }
+    } else {
+      if (!hasSufficientBalance) {
+        setError(
+          isRTL
+            ? `رصيد محفظتك غير كافٍ (${walletBalance.toFixed(2)} ج.م). المطلوب: ${plan.finalAmount.toFixed(2)} ج.م`
+            : `Insufficient wallet balance (${walletBalance.toFixed(2)} EGP). Required: ${plan.finalAmount.toFixed(2)} EGP`
+        );
+        haptic.notification("error");
+        return;
+      }
     }
 
     setLoading(true);
@@ -89,7 +127,7 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
         product_id: plan.product.id,
         quantity: plan.quantity,
         wallet_method: walletMethod,
-        wallet_number: cleanNumber,
+        wallet_number: isSubzoneWallet ? "WLLT" : walletNumber.replace(/\D/g, ""),
         promocode: plan.promocode,
         collected_inputs: plan.collectedInputs,
       });
@@ -139,7 +177,7 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
         {/* Modal Form */}
         <form onSubmit={handleConfirmCheckout} className="p-4 space-y-4">
           {/* Wallet Method Options */}
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {wallets.map((w) => {
               const selected = walletMethod === w.id;
               return (
@@ -151,7 +189,7 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
                     setWalletMethod(w.id);
                   }}
                   className={clsx(
-                    "flex flex-col items-center justify-center p-3 rounded-xl border text-center transition-all",
+                    "flex flex-col items-center justify-center p-2.5 rounded-xl border text-center transition-all",
                     selected
                       ? `${w.border} ${w.bgActive} shadow-md`
                       : "border-slate-800 bg-slate-900/50 hover:bg-slate-900 text-slate-400"
@@ -163,9 +201,9 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
                       w.color
                     )}
                   >
-                    {w.id === "vf_cash" ? "VF" : w.id === "or_cash" ? "OR" : "ET"}
+                    {w.id === "subzone_wallet" ? "SZ" : w.id === "vf_cash" ? "VF" : w.id === "or_cash" ? "OR" : "ET"}
                   </div>
-                  <span className="text-[11px] font-semibold text-slate-200">
+                  <span className="text-[10px] font-semibold text-slate-200 truncate w-full">
                     {isRTL ? w.name_ar : w.name}
                   </span>
                 </button>
@@ -173,34 +211,61 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
             })}
           </div>
 
-          {/* Wallet Number Field */}
-          <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-slate-300">
-              {t("wallet_phone_label")} *
-            </label>
-            <div className="relative">
-              <Smartphone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
-              <input
-                type="tel"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                maxLength={11}
-                placeholder={t("wallet_phone_placeholder")}
-                value={walletNumber}
-                onChange={(e) => {
-                  setWalletNumber(e.target.value.replace(/\D/g, ""));
-                  setError(null);
-                }}
-                required
-                className="w-full pl-9 pr-3.5 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-sm tracking-wider placeholder-slate-600 focus:outline-none focus:border-indigo-500 transition-colors"
-              />
+          {/* Subzone Wallet Balance Card OR Phone Number Field */}
+          {isSubzoneWallet ? (
+            <div className="p-3.5 rounded-xl bg-indigo-950/40 border border-indigo-500/30 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-300 font-medium flex items-center gap-1.5">
+                  <Wallet className="w-4 h-4 text-indigo-400" />
+                  {isRTL ? "الرصيد المتاح بالمحفظة" : "Available Wallet Balance"}
+                </span>
+                <span className={clsx("font-bold font-mono text-sm", hasSufficientBalance ? "text-emerald-400" : "text-rose-400")}>
+                  {isWalletLoading ? "..." : `${walletBalance.toFixed(2)} ${t("currency_egp")}`}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[11px] pt-1 border-t border-indigo-500/20 text-slate-400">
+                <span>{isRTL ? "المبلغ بعد الخصم" : "Balance after purchase"}</span>
+                <span className="font-mono">
+                  {Math.max(0, walletBalance - plan.finalAmount).toFixed(2)} {t("currency_egp")}
+                </span>
+              </div>
+              {!hasSufficientBalance && (
+                <p className="text-[11px] text-rose-400 font-medium">
+                  {isRTL
+                    ? "رصيدك الحالي غير كافٍ لإتمام هذا الطلب. يرجى اختيار محفظة إلكترونية أخرى."
+                    : "Insufficient balance to complete this purchase. Please select another payment method."}
+                </p>
+              )}
             </div>
-            <p className="text-[11px] text-slate-500">
-              {isRTL
-                ? "سيتم إرسال طلب الدفع المباشر إلى هذا الرقم لتأكيده عبر المحفظة."
-                : "Payment authorization prompt will be delivered directly to this number."}
-            </p>
-          </div>
+          ) : (
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-300">
+                {t("wallet_phone_label")} *
+              </label>
+              <div className="relative">
+                <Smartphone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+                <input
+                  type="tel"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  maxLength={11}
+                  placeholder={t("wallet_phone_placeholder")}
+                  value={walletNumber}
+                  onChange={(e) => {
+                    setWalletNumber(e.target.value.replace(/\D/g, ""));
+                    setError(null);
+                  }}
+                  required
+                  className="w-full pl-9 pr-3.5 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-sm tracking-wider placeholder-slate-600 focus:outline-none focus:border-indigo-500 transition-colors"
+                />
+              </div>
+              <p className="text-[11px] text-slate-500">
+                {isRTL
+                  ? "سيتم إرسال طلب الدفع المباشر إلى هذا الرقم لتأكيده عبر المحفظة."
+                  : "Payment authorization prompt will be delivered directly to this number."}
+              </p>
+            </div>
+          )}
 
           {/* Error Notice */}
           {error && (
@@ -229,13 +294,18 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
           {/* Submit Button */}
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || (isSubzoneWallet && !hasSufficientBalance)}
             className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-[0.99] text-white font-bold text-sm shadow-lg shadow-emerald-600/20 disabled:opacity-50 transition-all flex items-center justify-center gap-2"
           >
             {loading ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
                 <span>{t("paying_securely")}</span>
+              </>
+            ) : isSubzoneWallet ? (
+              <>
+                <Lock className="w-4 h-4" />
+                <span>{isRTL ? "تأكيد الدفع من محفظة ساب زون" : "Confirm Subzone Wallet Payment"}</span>
               </>
             ) : (
               <>
@@ -249,3 +319,4 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
     </div>
   );
 }
+

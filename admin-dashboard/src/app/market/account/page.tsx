@@ -7,6 +7,8 @@ import {
   getMarketConfig,
   getLuckyBoxes,
   openLuckyBox,
+  getCustomerWallet,
+  getCustomerWalletHistory,
 } from "@/lib/api/market";
 import { getCustomerActiveCampaign } from "@/lib/api/campaigns";
 import {
@@ -14,6 +16,8 @@ import {
   MarketConfig,
   LuckyBoxesInfo,
   OpenLuckyBoxResult,
+  CustomerWalletInfo,
+  CustomerWalletHistoryResponse,
 } from "@/types/market";
 import { useTelegram } from "@/context/TelegramContext";
 import {
@@ -39,10 +43,17 @@ import {
   ExternalLink,
   Coins,
   Users,
+  ArrowDownLeft,
+  ArrowUpRight,
+  History,
+  ArrowDownToLine,
+  Ticket,
 } from "lucide-react";
 import clsx from "clsx";
 import { PromoRedeemModal } from "@/components/market/PromoRedeemModal";
 import { PaymentGuideModal } from "@/components/market/PaymentGuideModal";
+import { WithdrawalModal } from "@/components/market/WithdrawalModal";
+import { TicketLedgerDrawer } from "@/components/market/TicketLedgerDrawer";
 
 export default function MarketAccountPage() {
   const { t, user, lang, setLang, isRTL, haptic, openTelegramLink } = useTelegram();
@@ -52,15 +63,20 @@ export default function MarketAccountPage() {
   const [luckyBoxes, setLuckyBoxes] = useState<LuckyBoxesInfo | null>(null);
   const [activeCampaign, setActiveCampaign] = useState<any | null>(null);
   const [wonPrizes, setWonPrizes] = useState<any[]>([]);
+  const [wallet, setWallet] = useState<CustomerWalletInfo | null>(null);
+  const [walletHistory, setWalletHistory] = useState<CustomerWalletHistoryResponse | null>(null);
+  const [walletHistoryLoading, setWalletHistoryLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
 
-  // Active Tab: "rewards" (default) or "account"
-  const [activeTab, setActiveTab] = useState<"rewards" | "account">("rewards");
+  // Active Tab: "rewards" | "wallet" | "account"
+  const [activeTab, setActiveTab] = useState<"rewards" | "wallet" | "account">("rewards");
 
   // Modals state
   const [isPromoModalOpen, setIsPromoModalOpen] = useState(false);
   const [isPaymentGuideOpen, setIsPaymentGuideOpen] = useState(false);
+  const [isWithdrawalModalOpen, setIsWithdrawalModalOpen] = useState(false);
+  const [isTicketDrawerOpen, setIsTicketDrawerOpen] = useState(false);
 
   // Mystery Box Picker state
   const [selectedBoxTier, setSelectedBoxTier] = useState<"SILVER" | "GOLD" | null>(null);
@@ -69,11 +85,12 @@ export default function MarketAccountPage() {
 
   const loadData = useCallback(async () => {
     try {
-      const [acc, cfg, boxes, campRes] = await Promise.all([
+      const [acc, cfg, boxes, campRes, wllt] = await Promise.all([
         getCustomerAccount(),
         getMarketConfig(),
         getLuckyBoxes().catch(() => null),
         getCustomerActiveCampaign().catch(() => null),
+        getCustomerWallet().catch(() => null),
       ]);
       setAccount(acc);
       setConfig(cfg);
@@ -82,6 +99,7 @@ export default function MarketAccountPage() {
         setActiveCampaign(campRes.campaign || null);
         setWonPrizes(campRes.won_prizes || []);
       }
+      if (wllt) setWallet(wllt);
     } catch (err) {
       console.error("Failed to load account info:", err);
     } finally {
@@ -92,6 +110,16 @@ export default function MarketAccountPage() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (activeTab === "wallet" && !walletHistory) {
+      setWalletHistoryLoading(true);
+      getCustomerWalletHistory(1, 30)
+        .then((h) => setWalletHistory(h))
+        .catch((err) => console.error("Failed to load wallet history:", err))
+        .finally(() => setWalletHistoryLoading(false));
+    }
+  }, [activeTab, walletHistory]);
 
   const referralLink =
     account?.referral_link ||
@@ -301,14 +329,14 @@ export default function MarketAccountPage() {
       </div>
 
       {/* 2. Segmented Navigation Switcher */}
-      <div className="p-1 rounded-2xl bg-slate-950/90 border border-white/10 grid grid-cols-2 gap-1 shadow-inner">
+      <div className="p-1 rounded-2xl bg-slate-950/90 border border-white/10 grid grid-cols-3 gap-1 shadow-inner">
         <button
           onClick={() => {
             haptic.selection();
             setActiveTab("rewards");
           }}
           className={clsx(
-            "py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all duration-200",
+            "py-2.5 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all duration-200",
             activeTab === "rewards"
               ? "bg-gradient-to-r from-primary to-indigo-600 text-white shadow-md shadow-primary/20 scale-[1.01]"
               : "text-slate-400 hover:text-white"
@@ -326,10 +354,31 @@ export default function MarketAccountPage() {
         <button
           onClick={() => {
             haptic.selection();
+            setActiveTab("wallet");
+          }}
+          className={clsx(
+            "py-2.5 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all duration-200",
+            activeTab === "wallet"
+              ? "bg-gradient-to-r from-primary to-indigo-600 text-white shadow-md shadow-primary/20 scale-[1.01]"
+              : "text-slate-400 hover:text-white"
+          )}
+        >
+          <Wallet className="w-4 h-4" />
+          <span>{isRTL ? "المحفظة" : "Wallet"}</span>
+          {wallet && wallet.balance > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full text-[9px] font-extrabold bg-emerald-400 text-slate-950">
+              {wallet.balance.toFixed(0)}
+            </span>
+          )}
+        </button>
+
+        <button
+          onClick={() => {
+            haptic.selection();
             setActiveTab("account");
           }}
           className={clsx(
-            "py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all duration-200",
+            "py-2.5 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all duration-200",
             activeTab === "account"
               ? "bg-gradient-to-r from-primary to-indigo-600 text-white shadow-md shadow-primary/20 scale-[1.01]"
               : "text-slate-400 hover:text-white"
@@ -757,6 +806,184 @@ export default function MarketAccountPage() {
       )}
 
       {/* ========================================================================= */}
+      {/* TAB: SUBZONE WALLET & TRANSACTIONS                                        */}
+      {/* ========================================================================= */}
+      {activeTab === "wallet" && (
+        <div className="space-y-3.5 animate-fadeIn">
+          {/* Main Wallet Balance Card */}
+          <div className="p-4 rounded-3xl bg-gradient-to-br from-indigo-950/80 via-slate-900 to-slate-950 border border-indigo-500/30 shadow-xl space-y-3 relative overflow-hidden">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-indigo-400 text-xs font-bold uppercase tracking-wider">
+                <Wallet className="w-4 h-4 text-emerald-400" />
+                <span>{isRTL ? "محفظة ساب زون" : "Subzone Wallet"}</span>
+              </div>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                {isRTL ? "نشطة" : "Active"}
+              </span>
+            </div>
+
+            <div>
+              <span className="text-xs text-slate-400 block mb-1">
+                {isRTL ? "الرصيد المتاح للاستخدام" : "Available Balance"}
+              </span>
+              <div className="text-2xl font-black text-white font-mono tracking-tight flex items-baseline gap-1.5">
+                <span className="text-emerald-400">{(wallet?.balance ?? 0).toFixed(2)}</span>
+                <span className="text-xs text-slate-400 font-sans font-semibold">{t("currency_egp")}</span>
+              </div>
+            </div>
+
+            {/* Financial Overview Trio */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-white/5 text-xs">
+              <div className="p-2 rounded-xl bg-slate-950/50 border border-white/5">
+                <span className="text-[10px] text-slate-400 block">{isRTL ? "إجمالي الأرباح" : "Total Earned"}</span>
+                <span className="font-mono font-bold text-emerald-300">
+                  +{(wallet?.total_earned ?? 0).toFixed(2)} {t("currency_egp")}
+                </span>
+              </div>
+              <div className="p-2 rounded-xl bg-slate-950/50 border border-white/5">
+                <span className="text-[10px] text-slate-400 block">{isRTL ? "إجمالي المشتريات" : "Total Spent"}</span>
+                <span className="font-mono font-bold text-rose-300">
+                  -{(wallet?.total_spent ?? 0).toFixed(2)} {t("currency_egp")}
+                </span>
+              </div>
+              {(wallet?.locked_balance ?? 0) > 0 && (
+                <div className="p-2 rounded-xl bg-slate-950/50 border border-white/5 col-span-2 sm:col-span-1">
+                  <span className="text-[10px] text-amber-400 block">{isRTL ? "رصيد معلق" : "Locked Balance"}</span>
+                  <span className="font-mono font-bold text-amber-300">
+                    {(wallet?.locked_balance ?? 0).toFixed(2)} {t("currency_egp")}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <p className="text-[11px] text-slate-400 leading-relaxed pt-1">
+              {isRTL
+                ? "💡 يمكنك استخدام رصيد محفظتك مباشرة عند الدفع في متجر ساب زون بضغطة زر واحدة ودون أي رسوم إضافية."
+                : "💡 You can use your Subzone Wallet balance for instant 1-click checkouts on any store product with zero extra fees."}
+            </p>
+
+            {/* Quick Action: Withdrawal Button */}
+            <div className="pt-2 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsWithdrawalModalOpen(true);
+                  haptic.impact("medium");
+                }}
+                disabled={(wallet?.balance ?? 0) < 50}
+                className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-blue-600 to-primary hover:from-blue-500 hover:to-primary-hover font-bold text-white text-xs transition shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50"
+              >
+                <ArrowDownToLine className="w-4 h-4" />
+                <span>
+                  {(wallet?.balance ?? 0) < 50
+                    ? isRTL
+                      ? "الحد الأدنى للسحب 50 ج.م"
+                      : "Min. Withdrawal 50 EGP"
+                    : isRTL
+                    ? "طلب سحب الأرباح"
+                    : "Withdraw Funds"}
+                </span>
+              </button>
+
+              <Link
+                href="/market/wallet"
+                className="w-full py-2.5 px-4 rounded-xl bg-slate-800/80 hover:bg-slate-800 border border-white/5 text-slate-300 hover:text-white font-semibold text-xs transition flex items-center justify-center gap-1.5 min-h-[40px]"
+              >
+                <span>{isRTL ? "عرض تفاصيل المحفظة وإدارة السحوبات ↗" : "View Full Wallet & Manage Withdrawals ↗"}</span>
+              </Link>
+            </div>
+          </div>
+
+          {/* Wallet Transaction History */}
+          <div className="p-4 rounded-3xl bg-slate-900/80 border border-white/10 shadow-xl space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-xs text-white flex items-center gap-2">
+                <History className="w-4 h-4 text-indigo-400" />
+                <span>{isRTL ? "سجل الحركات المالية" : "Transaction History"}</span>
+              </h3>
+              {walletHistory?.total !== undefined && (
+                <span className="text-[10px] text-slate-400 font-mono">
+                  {walletHistory.total} {isRTL ? "معاملة" : "total"}
+                </span>
+              )}
+            </div>
+
+            {walletHistoryLoading ? (
+              <div className="py-8 flex flex-col items-center justify-center space-y-2">
+                <Loader2 className="w-5 h-5 text-primary animate-spin" />
+                <p className="text-xs text-slate-400">{isRTL ? "جاري تحميل سجل الحركات..." : "Loading transaction history..."}</p>
+              </div>
+            ) : !walletHistory || walletHistory.items.length === 0 ? (
+              <div className="py-8 text-center space-y-1.5">
+                <div className="w-10 h-10 rounded-2xl bg-slate-800 border border-white/5 flex items-center justify-center text-slate-400 mx-auto">
+                  <Coins className="w-5 h-5" />
+                </div>
+                <p className="text-xs text-slate-300 font-medium">
+                  {isRTL ? "لا توجد حركات مسجلة حتى الآن" : "No wallet transactions yet"}
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  {isRTL ? "ستظهر هنا جميع عمليات الشراء والاسترداد ومكافآت الحظ." : "Purchases, refunds, and luck wins will appear here."}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2 divide-y divide-white/5">
+                {walletHistory.items.map((item) => {
+                  const isCredit = item.amount > 0;
+                  return (
+                    <div key={item.id} className="pt-2 flex items-center justify-between gap-3 text-xs">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className={clsx(
+                            "w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border",
+                            isCredit
+                              ? "bg-emerald-950/50 border-emerald-500/30 text-emerald-400"
+                              : "bg-rose-950/50 border-rose-500/30 text-rose-400"
+                          )}
+                        >
+                          {isCredit ? (
+                            <ArrowDownLeft className="w-4 h-4" />
+                          ) : (
+                            <ArrowUpRight className="w-4 h-4" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-200 truncate text-xs">
+                            {isRTL ? item.label_ar : item.type.replace(/_/g, " ")}
+                          </p>
+                          <p className="text-[10px] text-slate-400 font-mono">
+                            {new Date(item.created_at).toLocaleString(isRTL ? "ar-EG" : "en-US", {
+                              month: "short",
+                              day: "numeric",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <span
+                          className={clsx(
+                            "font-bold font-mono text-xs block",
+                            isCredit ? "text-emerald-400" : "text-rose-400"
+                          )}
+                        >
+                          {isCredit ? `+${item.amount.toFixed(2)}` : item.amount.toFixed(2)} {t("currency_egp")}
+                        </span>
+                        <span className="text-[10px] text-slate-500 font-mono block">
+                          {isRTL ? "الرصيد: " : "Bal: "}{item.balance_after.toFixed(2)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
       {/* TAB 2: ACCOUNT & HELP                                                     */}
       {/* ========================================================================= */}
       {activeTab === "account" && (
@@ -888,6 +1115,20 @@ export default function MarketAccountPage() {
         isOpen={isPaymentGuideOpen}
         onClose={() => setIsPaymentGuideOpen(false)}
         supportUrl={supportUrl}
+      />
+
+      <WithdrawalModal
+        isOpen={isWithdrawalModalOpen}
+        onClose={() => setIsWithdrawalModalOpen(false)}
+        availableBalance={wallet?.balance ?? 0}
+        onSuccess={() => {
+          loadData();
+        }}
+      />
+
+      <TicketLedgerDrawer
+        isOpen={isTicketDrawerOpen}
+        onClose={() => setIsTicketDrawerOpen(false)}
       />
     </div>
   );

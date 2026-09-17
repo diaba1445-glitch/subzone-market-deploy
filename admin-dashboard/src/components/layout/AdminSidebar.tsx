@@ -23,6 +23,8 @@ import {
   Radio,
   Ticket,
   Trophy,
+  Sparkles,
+  Banknote,
 } from "lucide-react";
 
 export const NAV_ITEMS = [
@@ -32,12 +34,14 @@ export const NAV_ITEMS = [
   { label: "Categories", href: "/categories", icon: FolderTree },
   { label: "Pricing", href: "/pricing", icon: DollarSign },
   { label: "Orders", href: "/orders", icon: ShoppingCart },
+  { label: "Withdrawals", href: "/withdrawals", icon: Banknote },
   { label: "Customers", href: "/customers", icon: Users },
   { label: "Referrals", href: "/referrals", icon: Share2 },
   { label: "Broadcast", href: "/broadcast", icon: Radio },
   { label: "Campaigns", href: "/campaigns", icon: Trophy },
   { label: "Promo Codes", href: "/promotions", icon: Ticket },
   { label: "Giveaways", href: "/giveaways", icon: Gift },
+  { label: "Luck Events", href: "/luck-events", icon: Sparkles },
   { label: "Analytics", href: "/analytics", icon: BarChart3 },
 ];
 

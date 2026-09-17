@@ -384,8 +384,18 @@ def patch_order(
 
     old_status = order.status
 
+    from ..config import get_settings
+    from ..services.fulfillment import FulfillmentService
+
+    fulfillment = FulfillmentService(db, settings=get_settings())
     try:
-        validate_transition(old_status, target)
+        order = fulfillment.admin_transition_order(
+            order_id=order.id,
+            target=target,
+            actor_id=f"admin:{admin.id}",
+            reason=body.reason,
+            failure_reason=body.failure_reason,
+        )
     except InvalidTransition:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -396,25 +406,11 @@ def patch_order(
                 "requested_status": body.status,
             },
         )
-
-    if body.failure_reason is not None and target == OrderStatus.FAILED:
-        order.failure_reason = body.failure_reason[:1000]
-
-    # Transition logic: structurally equivalent to OrderService._transition() --
-    # validate_transition() (called above) is the canonical guard.
-    # We do not invoke OrderService directly to avoid the Settings constructor dependency.
-    order.status = target.value
-    db.add(AuditLog(
-        order_id=order.id,
-        actor_type="admin",
-        actor_id=f"admin:{admin.id}",
-        event_type="ADMIN_STATUS_OVERRIDE",
-        from_state=old_status,
-        to_state=target.value,
-        details={"reason": body.reason},
-    ))
-    db.commit()
-    db.refresh(order)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Order transition failed: {exc}",
+        )
 
     log_admin_audit(
         db,

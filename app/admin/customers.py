@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
@@ -10,7 +10,17 @@ from sqlalchemy.orm import Session
 
 from ..admin_dependencies import get_current_admin
 from ..db import get_db
-from ..models import AdminUser, GiveawayParticipant, Order, User
+from ..models import (
+    AdminUser,
+    CustomerTicket,
+    CustomerTicketBalance,
+    GiveawayParticipant,
+    Order,
+    OrderTicketRefundSettlement,
+    User,
+    UserWallet,
+    WalletTransaction,
+)
 from ..state_machine import OrderStatus
 
 router = APIRouter(prefix="/api/v1/admin/customers", tags=["Admin Customers"])
@@ -65,6 +75,45 @@ class AdminCustomerListResponse(BaseModel):
     total_pages: int
 
 
+class AdminCustomerTicketEconomySummary(BaseModel):
+    available_tickets: int = 0
+    total_earned_tickets: int = 0
+    total_spent_tickets: int = 0
+    gameplay_consumed: int = 0
+    revoked_tickets: int = 0
+
+
+class AdminCustomerWalletSummary(BaseModel):
+    id: int
+    currency: str = "EGP"
+    balance: Decimal = Decimal("0.00")
+    locked_balance: Decimal = Decimal("0.00")
+    total_earned: Decimal = Decimal("0.00")
+    total_spent: Decimal = Decimal("0.00")
+    total_withdrawn: Decimal = Decimal("0.00")
+    status: str = "ACTIVE"
+
+
+class AdminCustomerWalletTransactionItem(BaseModel):
+    id: int
+    wallet_sequence: int
+    available_delta: Decimal
+    locked_delta: Decimal
+    balance_after: Decimal
+    locked_balance_after: Decimal
+    type: str
+    reference_type: str
+    reference_id: str
+    idempotency_key: str | None = None
+    description: str | None = None
+    created_at: datetime
+
+
+class AdminCustomerWalletDetailResponse(BaseModel):
+    wallet: AdminCustomerWalletSummary | None = None
+    recent_transactions: list[AdminCustomerWalletTransactionItem] = []
+
+
 class AdminCustomerDetailResponse(BaseModel):
     id: int
     telegram_user_id: int
@@ -79,6 +128,23 @@ class AdminCustomerDetailResponse(BaseModel):
     last_order_at: datetime | None
     recent_orders: list[AdminCustomerOrderSummary]
     giveaway_participation_count: int
+    ticket_economy: AdminCustomerTicketEconomySummary | None = None
+    wallet: AdminCustomerWalletSummary | None = None
+
+
+class AdminCustomerTicketItemResponse(BaseModel):
+    sequence: int
+    delta: int
+    balance_after: int
+    source_type: str
+    source_id: str
+    description: str | None = None
+    created_at: datetime
+
+
+class AdminCustomerTicketsResponse(BaseModel):
+    summary: AdminCustomerTicketEconomySummary
+    recent_tickets: list[AdminCustomerTicketItemResponse]
 
 
 # ---------------------------------------------------------------------------
@@ -225,6 +291,47 @@ def get_customer(
         select(func.count(GiveawayParticipant.id)).where(GiveawayParticipant.user_id == user.id)
     ) or 0
 
+    # Ticket economy summary
+    balance = db.get(CustomerTicketBalance, user.id)
+    avail = balance.available_tickets if balance else 0
+    earned = balance.total_earned_tickets if balance else 0
+    spent = balance.total_spent_tickets if balance else 0
+
+    gameplay_consumed = db.scalar(
+        select(func.coalesce(func.sum(func.abs(CustomerTicket.delta)), 0))
+        .where(CustomerTicket.customer_id == user.id, CustomerTicket.source_type == "LUCK_EVENT_BURN")
+    ) or 0
+
+    revoked_tickets = db.scalar(
+        select(func.coalesce(func.sum(OrderTicketRefundSettlement.clawback_tickets), 0))
+        .where(OrderTicketRefundSettlement.customer_id == user.id)
+    ) or 0
+
+    ticket_econ = AdminCustomerTicketEconomySummary(
+        available_tickets=avail,
+        total_earned_tickets=earned,
+        total_spent_tickets=spent,
+        gameplay_consumed=int(gameplay_consumed),
+        revoked_tickets=int(revoked_tickets),
+    )
+
+    # Wallet economy summary
+    wallet = db.scalar(
+        select(UserWallet).where(UserWallet.customer_id == user.id, UserWallet.currency == "EGP")
+    )
+    wallet_econ = None
+    if wallet is not None:
+        wallet_econ = AdminCustomerWalletSummary(
+            id=wallet.id,
+            currency=wallet.currency,
+            balance=wallet.balance,
+            locked_balance=wallet.locked_balance,
+            total_earned=wallet.total_earned,
+            total_spent=wallet.total_spent,
+            total_withdrawn=wallet.total_withdrawn,
+            status=wallet.status,
+        )
+
     return AdminCustomerDetailResponse(
         id=user.id,
         telegram_user_id=user.telegram_user_id,
@@ -239,4 +346,132 @@ def get_customer(
         last_order_at=stats["last_order_at"],
         recent_orders=recent_orders,
         giveaway_participation_count=giveaway_count,
+        ticket_economy=ticket_econ,
+        wallet=wallet_econ,
     )
+
+
+@router.get("/{customer_id}/tickets", response_model=AdminCustomerTicketsResponse, summary="Get customer ticket economy details and recent ledger")
+def get_customer_tickets(
+    customer_id: int,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> AdminCustomerTicketsResponse:
+    """Read-only ticket economy summary and recent ledger history for an individual customer."""
+    user = db.get(User, customer_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found")
+
+    balance = db.get(CustomerTicketBalance, customer_id)
+    avail = balance.available_tickets if balance else 0
+    earned = balance.total_earned_tickets if balance else 0
+    spent = balance.total_spent_tickets if balance else 0
+
+    gameplay_consumed = db.scalar(
+        select(func.coalesce(func.sum(func.abs(CustomerTicket.delta)), 0))
+        .where(CustomerTicket.customer_id == customer_id, CustomerTicket.source_type == "LUCK_EVENT_BURN")
+    ) or 0
+
+    revoked_tickets = db.scalar(
+        select(func.coalesce(func.sum(OrderTicketRefundSettlement.clawback_tickets), 0))
+        .where(OrderTicketRefundSettlement.customer_id == customer_id)
+    ) or 0
+
+    summary = AdminCustomerTicketEconomySummary(
+        available_tickets=avail,
+        total_earned_tickets=earned,
+        total_spent_tickets=spent,
+        gameplay_consumed=int(gameplay_consumed),
+        revoked_tickets=int(revoked_tickets),
+    )
+
+    recent_rows = list(
+        db.scalars(
+            select(CustomerTicket)
+            .where(CustomerTicket.customer_id == customer_id)
+            .order_by(CustomerTicket.ticket_sequence.desc())
+            .limit(50)
+        )
+    )
+
+    recent_tickets = [
+        AdminCustomerTicketItemResponse(
+            sequence=t.ticket_sequence,
+            delta=t.delta,
+            balance_after=t.balance_after,
+            source_type=t.source_type,
+            source_id=t.source_id,
+            description=t.description,
+            created_at=t.created_at,
+        )
+        for t in recent_rows
+    ]
+
+    return AdminCustomerTicketsResponse(
+        summary=summary,
+        recent_tickets=recent_tickets,
+    )
+
+
+@router.get("/{customer_id}/wallet", response_model=AdminCustomerWalletDetailResponse, summary="Get customer wallet summary and recent ledger")
+def get_customer_wallet_admin(
+    customer_id: int,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> AdminCustomerWalletDetailResponse:
+    """Read-only wallet economy summary and recent ledger history for an individual customer."""
+    user = db.get(User, customer_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found")
+
+    wallet = db.scalar(
+        select(UserWallet).where(UserWallet.customer_id == customer_id, UserWallet.currency == "EGP")
+    )
+
+    wallet_summary = None
+    recent_txs: list[AdminCustomerWalletTransactionItem] = []
+
+    if wallet is not None:
+        wallet_summary = AdminCustomerWalletSummary(
+            id=wallet.id,
+            currency=wallet.currency,
+            balance=wallet.balance,
+            locked_balance=wallet.locked_balance,
+            total_earned=wallet.total_earned,
+            total_spent=wallet.total_spent,
+            total_withdrawn=wallet.total_withdrawn,
+            status=wallet.status,
+        )
+
+        rows = list(
+            db.scalars(
+                select(WalletTransaction)
+                .where(WalletTransaction.wallet_id == wallet.id)
+                .order_by(WalletTransaction.wallet_sequence.desc())
+                .limit(50)
+            )
+        )
+
+        recent_txs = [
+            AdminCustomerWalletTransactionItem(
+                id=tx.id,
+                wallet_sequence=tx.wallet_sequence,
+                available_delta=tx.available_delta,
+                locked_delta=tx.locked_delta,
+                balance_after=tx.balance_after,
+                locked_balance_after=tx.locked_balance_after,
+                type=tx.type,
+                reference_type=tx.reference_type,
+                reference_id=tx.reference_id,
+                idempotency_key=tx.idempotency_key,
+                description=tx.description,
+                created_at=tx.created_at,
+            )
+            for tx in rows
+        ]
+
+    return AdminCustomerWalletDetailResponse(
+        wallet=wallet_summary,
+        recent_transactions=recent_txs,
+    )
+

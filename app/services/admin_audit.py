@@ -46,11 +46,19 @@ def log_admin_audit(
     resource_id: str | None = None,
     details: dict[str, Any] | None = None,
     ip_address: str | None = None,
+    commit: bool = True,
 ) -> AdminAuditLog | None:
     """Record an admin audit log entry.
 
-    Non-fatal: if logging fails, logs a warning and does not raise an unhandled exception
-    to avoid failing the primary business operation.
+    When commit=True (default, Phase 1-4 legacy mode):
+        - Calls db.commit() and db.refresh().
+        - On exception: calls db.rollback(), logs warning, returns None (non-fatal).
+
+    When commit=False (Phase 5 caller-managed atomic mode):
+        - Calls db.add() and db.flush() only.
+        - Does NOT commit or rollback.
+        - Returns the flushed AdminAuditLog entry.
+        - Re-raises any exception directly to the caller without swallowing.
     """
     clean_details = sanitize_audit_details(details)
     now = utc_now()
@@ -65,15 +73,20 @@ def log_admin_audit(
     )
     try:
         db.add(log_entry)
-        db.commit()
-        db.refresh(log_entry)
+        if commit:
+            db.commit()
+            db.refresh(log_entry)
+        else:
+            db.flush()
         return log_entry
     except Exception as exc:
-        db.rollback()
-        logger.warning(
-            "admin_audit_log_write_failed action=%s admin_user_id=%s exc=%s",
-            action,
-            admin_user_id,
-            exc,
-        )
-        return None
+        if commit:
+            db.rollback()
+            logger.warning(
+                "admin_audit_log_write_failed action=%s admin_user_id=%s exc=%s",
+                action,
+                admin_user_id,
+                exc,
+            )
+            return None
+        raise

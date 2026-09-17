@@ -180,7 +180,7 @@ class OrderService:
         return session
 
     def set_checkout_payment_details(self, session_id: str, method: str) -> CheckoutSession:
-        if method not in {"vf_cash", "or_cash", "et_cash"}:
+        if method not in {"vf_cash", "or_cash", "et_cash", "subzone_wallet"}:
             raise CheckoutError("Unsupported wallet method")
         session = self.db.get(CheckoutSession, session_id)
         if session is None or session.state != "ACTIVE" or _is_expired(session.expires_at):
@@ -188,6 +188,250 @@ class OrderService:
         session.wallet_method = method
         self.db.commit()
         return session
+
+    def checkout_with_wallet(
+        self,
+        session_id: str,
+        supplier_provider: SupplierProvider | None = None,
+    ) -> tuple[Order, Payment]:
+        """Execute full wallet checkout inside one atomic DB transaction.
+
+        Lock Hierarchy:
+          Rank 1: CheckoutSession (FOR UPDATE)
+          Rank 2: PromoCode (FOR UPDATE, if promocode applied)
+          Rank 5: Order (flush establishes business object & allocated ID)
+          Rank 9: UserWallet (FOR UPDATE via WalletService)
+
+        Invariants:
+          - Zero external network calls inside this transaction.
+          - Order and STORE_PURCHASE ledger debit are committed atomically.
+          - Single DB transaction, single commit point.
+          - Guaranteed idempotent: repeat calls return existing (Order, Payment).
+        """
+        lock = self._lock_for(session_id)
+        with lock:
+            try:
+                # Step 1 & 2: Lock CheckoutSession (Rank 1 FOR UPDATE)
+                session = self.db.scalar(
+                    select(CheckoutSession).where(CheckoutSession.id == session_id).with_for_update()
+                )
+                if session is None:
+                    raise CheckoutError("Checkout session not found")
+
+                # Idempotency check: if Order already created for this session, return it
+                existing_order = self.db.scalar(
+                    select(Order).where(Order.checkout_session_id == session.id)
+                )
+                if existing_order is not None:
+                    payment = existing_order.payment
+                    if payment is None:
+                        payment = self.db.scalar(select(Payment).where(Payment.order_id == existing_order.id))
+                    return existing_order, payment
+
+                if session.state != "ACTIVE" or _is_expired(session.expires_at):
+                    raise CheckoutError("Checkout session expired; please start again")
+
+                if session.wallet_method != "subzone_wallet":
+                    raise CheckoutError("Checkout session is not configured for subzone_wallet")
+
+                product = self.db.get(Product, session.product_id)
+                if product is None or not product.is_active or not product.availability:
+                    raise CheckoutError("This product is currently unavailable")
+
+                user = self.db.scalar(select(User).where(User.telegram_user_id == session.telegram_user_id))
+                if user is None:
+                    raise CheckoutError("User registration is required")
+
+                # Currency validation: strictly EGP-only
+                if product.currency != "EGP":
+                    raise CheckoutError(f"Unsupported product currency '{product.currency}'. Wallet checkout requires EGP.")
+
+                # Re-validate profitability and supplier capacity
+                self._assert_gateway_fee_configured()
+                self._assert_product_profitable(product, session.quantity)
+                self._assert_supplier_balance_available(product, session.quantity, supplier_provider)
+
+                # Compute price snapshots
+                effective = PricingSettingsService(self.db).get_effective(self.settings)
+                final_price = resolve_final_price(product)
+                amount = money(final_price * session.quantity)
+                supplier_cost = money(product.supplier_cost * session.quantity)
+
+                # Step 3: Lock PromoCode (Rank 2 FOR UPDATE, if promocode applied)
+                promocode_id = None
+                discount_amount = Decimal("0.00")
+                original_amount = amount
+
+                if getattr(session, "promocode_id", None):
+                    from .promocode_service import PromoCodeService
+                    promosvc = PromoCodeService(self.db, self.settings)
+                    promo = self.db.scalar(
+                        select(PromoCode).where(PromoCode.id == session.promocode_id).with_for_update()
+                    )
+                    if promo:
+                        is_valid, msg, calculated_discount, _ = promosvc.validate_code(
+                            code=promo.code,
+                            user_id=user.id,
+                            product=product,
+                            quantity=session.quantity,
+                            original_amount=original_amount,
+                        )
+                        if is_valid:
+                            promocode_id = promo.id
+                            discount_amount = calculated_discount
+
+                final_customer_amount = max(Decimal("0.00"), money(original_amount - discount_amount))
+                # Zero gateway fee for internal wallet checkout
+                payment_fee = Decimal("0.00")
+                risk_reserve = money(effective.risk_reserve * session.quantity)
+
+                meta = product.product_metadata or {}
+                supplier_cost_usdt: Decimal | None = None
+                exchange_rate_snapshot: Decimal | None = None
+
+                if meta.get("supplier_source_cost_usdt"):
+                    try:
+                        supplier_cost_usdt = money(Decimal(str(meta["supplier_source_cost_usdt"])))
+                    except (ValueError, TypeError):
+                        pass
+                elif meta.get("supplier_source_cost"):
+                    try:
+                        supplier_cost_usdt = money(Decimal(str(meta["supplier_source_cost"])))
+                    except (ValueError, TypeError):
+                        pass
+
+                if product.provider and product.provider.slug == "reseller" and self.settings.reseller_api_unit_price_egp_rate > 0:
+                    exchange_rate_snapshot = money(self.settings.reseller_api_unit_price_egp_rate)
+                elif self.settings.insightx_usdt_to_customer_rate > 0:
+                    exchange_rate_snapshot = money(self.settings.insightx_usdt_to_customer_rate)
+                elif meta.get("exchange_rate_at_sync"):
+                    try:
+                        exchange_rate_snapshot = money(Decimal(str(meta["exchange_rate_at_sync"])))
+                    except (ValueError, TypeError):
+                        pass
+
+                if supplier_cost_usdt is None and exchange_rate_snapshot is not None and exchange_rate_snapshot > Decimal("0") and product.supplier_cost > Decimal("0"):
+                    supplier_cost_usdt = money(product.supplier_cost / exchange_rate_snapshot)
+
+                now = datetime.now(UTC)
+
+                # Step 4: Instantiate Order (Rank 5 established on flush)
+                order = Order(
+                    internal_order_id=f"SUBZ-{now:%Y%m%d}-{uuid.uuid4().hex[:8].upper()}",
+                    user_id=user.id,
+                    product_id=product.id,
+                    checkout_session_id=session.id,
+                    quantity=session.quantity,
+                    status=OrderStatus.PAYMENT_CONFIRMED.value,
+                    customer_price=final_price,
+                    customer_amount=final_customer_amount,
+                    supplier_cost=supplier_cost,
+                    payment_fee=payment_fee,
+                    risk_reserve=risk_reserve,
+                    gross_profit=money(final_customer_amount - supplier_cost),
+                    net_profit=calculate_profit(final_customer_amount, supplier_cost, payment_fee, risk_reserve),
+                    currency="EGP",
+                    promocode_id=promocode_id,
+                    discount_amount=discount_amount,
+                    original_amount=original_amount,
+                    supplier_cost_usdt=supplier_cost_usdt,
+                    exchange_rate_snapshot=exchange_rate_snapshot,
+                    supplier_cost_egp=supplier_cost,
+                    gateway_fee_egp=payment_fee,
+                    risk_reserve_egp=risk_reserve,
+                    customer_price_egp=final_customer_amount,
+                    profit_egp=calculate_profit(final_customer_amount, supplier_cost, payment_fee, risk_reserve),
+                    collected_inputs=dict(session.collected_inputs or {}),
+                )
+                self.db.add(order)
+                self.db.flush()  # Allocates order.id (Rank 5 business entity established)
+
+                # Step 5: Lock UserWallet (Rank 9 FOR UPDATE)
+                from .wallet_service import WalletService, InsufficientFundsError, WalletError, WalletFrozenError
+                wallet_svc = WalletService(self.db)
+                wallet = wallet_svc.get_or_create_wallet(user.id, currency="EGP")
+                wallet = wallet_svc.get_wallet_for_update(wallet.id)
+
+                # Validate wallet status & currency
+                if wallet.status != "ACTIVE":
+                    raise CheckoutError(f"Customer wallet is '{wallet.status}'. Purchase prohibited.")
+                if wallet.currency != "EGP":
+                    raise CheckoutError(f"Customer wallet currency '{wallet.currency}' != 'EGP'.")
+
+                # Solvency check: wallet.balance >= order.customer_amount
+                if wallet.balance < final_customer_amount:
+                    raise InsufficientFundsError(
+                        f"Insufficient wallet balance ({wallet.balance} EGP). "
+                        f"Required: {final_customer_amount} EGP."
+                    )
+
+                # Execute Wallet debit if amount > 0
+                if final_customer_amount > Decimal("0.00"):
+                    wallet_svc.debit(
+                        wallet_id=wallet.id,
+                        amount=final_customer_amount,
+                        type="STORE_PURCHASE",
+                        reference_type="order",
+                        reference_id=str(order.id),
+                        idempotency_key=f"order_purchase:{order.id}",
+                        description=f"Purchase order #{order.internal_order_id}",
+                    )
+
+                # Step 6: Create Payment (status = COMPLETED)
+                payment = Payment(
+                    order_id=order.id,
+                    idempotency_key=order.internal_order_id,
+                    amount=final_customer_amount,
+                    currency="EGP",
+                    wallet_method="subzone_wallet",
+                    wallet_number_last4="WLLT",
+                    status="COMPLETED",
+                )
+                self.db.add(payment)
+
+                # Step 7: Transition Order to FULFILLMENT_PENDING
+                order.payment_confirmed_at = now
+                self._transition(order, OrderStatus.FULFILLMENT_PENDING, str(user.telegram_user_id), "WALLET_PURCHASE_COMPLETED")
+
+                session.state = "ORDER_COMPLETED"
+                session.collected_inputs = {}
+                session.pending_input_field = None
+
+                self.db.add(AuditLog(
+                    order_id=order.id,
+                    actor_type="wallet",
+                    actor_id=str(user.telegram_user_id),
+                    event_type="WALLET_PURCHASE_COMPLETED",
+                    from_state=OrderStatus.PAYMENT_CONFIRMED.value,
+                    to_state=order.status,
+                    details={"customer_amount": str(final_customer_amount), "wallet_id": wallet.id},
+                ))
+
+                # Step 8: Enqueue Purchase Outbox Notification (nested savepoint)
+                from .purchase_notifications import enqueue_purchase_notification
+                enqueue_purchase_notification(self.db, order.id, self.settings)
+
+                # Referral handling with caller-owned commit semantics
+                from .referral_service import ReferralService
+                ReferralService(self.db, self.settings).handle_order_completed(order, caller_owns_commit=True)
+
+                # Promocode recording
+                if getattr(order, "promocode_id", None):
+                    from .promocode_service import PromoCodeService
+                    PromoCodeService(self.db, self.settings).record_usage(
+                        promocode_id=order.promocode_id,
+                        user_id=order.user_id,
+                        order_id=order.id,
+                        discount_amount=order.discount_amount,
+                    )
+
+                # Step 9: Commit transaction atomically
+                self.db.commit()
+                log_event(__import__("logging").getLogger(__name__), "WALLET_PURCHASE_COMPLETED", order_id=order.internal_order_id, telegram_user_id=user.telegram_user_id)
+                return order, payment
+            except Exception:
+                self.db.rollback()
+                raise
 
     def create_order_from_checkout(
         self,

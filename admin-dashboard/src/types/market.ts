@@ -49,10 +49,39 @@ export interface PromoValidateResult {
 export interface MarketCheckoutPayload {
   product_id: number;
   quantity: number;
-  wallet_method: "vf_cash" | "or_cash" | "et_cash";
-  wallet_number: string;
+  wallet_method: "vf_cash" | "or_cash" | "et_cash" | "subzone_wallet";
+  wallet_number?: string;
   promocode?: string;
   collected_inputs?: Record<string, string>;
+}
+
+export interface CustomerWalletInfo {
+  currency: string;
+  balance: number;
+  locked_balance: number;
+  total_earned: number;
+  total_spent: number;
+}
+
+export interface CustomerWalletHistoryItem {
+  id: number;
+  wallet_sequence: number;
+  type: string;
+  label_ar: string;
+  amount: number;
+  balance_after: number;
+  currency: string;
+  reference_type: string;
+  reference_id: string;
+  created_at: string;
+}
+
+export interface CustomerWalletHistoryResponse {
+  items: CustomerWalletHistoryItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
 }
 
 export interface MarketCheckoutResult {
@@ -205,4 +234,120 @@ export interface OpenLuckyBoxResult {
   tier: "SILVER" | "GOLD";
   box_number: number;
   reward_details: string;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 8 Economy & Telegram Mini App Types
+// ---------------------------------------------------------------------------
+
+export type WithdrawalStatus =
+  | "REQUESTED"
+  | "APPROVED"
+  | "PROCESSING"
+  | "PAID"
+  | "REJECTED"
+  | "CANCELLED"
+  | "FAILED";
+
+export type WithdrawalDestinationType = "vodafone_cash" | "instapay" | "bank_account";
+
+export interface CustomerWithdrawalItem {
+  id: number;
+  internal_withdrawal_id: string;
+  amount: number | string;
+  currency: string;
+  status: WithdrawalStatus | string;
+  destination_type: WithdrawalDestinationType | string;
+  destination_account: string; // Always masked by backend
+  created_at: string;
+  updated_at: string;
+  terminal_at: string | null;
+}
+
+export interface CustomerWithdrawalCreateRequest {
+  amount: number;
+  destination_type: string;
+  destination_account: string;
+  beneficiary_name?: string;
+  idempotency_key: string;
+}
+
+export interface CustomerWithdrawalsResponse {
+  items: CustomerWithdrawalItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface CustomerTicketBalanceResponse {
+  customer_id: number;
+  available_tickets: number;
+  total_earned: number;
+  total_spent: number;
+  updated_at: string;
+}
+
+export interface CustomerTicketLedgerEntry {
+  id: number;
+  ticket_sequence: number;
+  delta: number;
+  balance_after: number;
+  reason: string;
+  source_type: string;
+  source_id: string;
+  created_at: string;
+}
+
+export interface CustomerTicketHistoryResponse {
+  items: CustomerTicketLedgerEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface LuckEventPrize {
+  id: number;
+  name: string;
+  tier: string;
+  amount: number | string;
+  currency: string;
+  initial_quantity: number;
+  remaining_quantity: number;
+}
+
+export interface LuckEventListItem {
+  id: number;
+  slug: string;
+  name: string;
+  banner_image_url: string | null;
+  ticket_cost: number;
+  status: string;
+  starts_at: string | null;
+  ends_at: string | null;
+  total_prizes_count: number;
+  remaining_prizes_count: number;
+  currency: string;
+}
+
+export interface LuckEventDetail extends LuckEventListItem {
+  description: string | null;
+  rules_html: string | null;
+  prizes: LuckEventPrize[];
+}
+
+export interface LuckPlayRequest {
+  attempt_id: string;
+  tickets_to_spend?: number;
+  currency?: string;
+}
+
+export interface LuckPlayResponse {
+  attempt_id: string;
+  is_win: boolean;
+  prize_amount: number | string | null;
+  currency: string;
+  ticket_transaction_id: number;
+  wallet_transaction_id: number | null;
+  created_at: string;
 }

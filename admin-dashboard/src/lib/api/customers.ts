@@ -1,5 +1,5 @@
 import { apiClient } from "./client";
-import { AdminCustomerDetail, AdminCustomerListItem } from "@/types/models";
+import { AdminCustomerDetail, AdminCustomerListItem, AdminCustomerWalletDetail } from "@/types/models";
 import { PaginatedResponse } from "@/types/api";
 
 export interface ListCustomersParams {
@@ -24,3 +24,10 @@ export async function getCustomer(customerId: number): Promise<AdminCustomerDeta
     method: "GET",
   });
 }
+
+export async function getCustomerWallet(customerId: number): Promise<AdminCustomerWalletDetail> {
+  return apiClient<AdminCustomerWalletDetail>(`/api/v1/admin/customers/${customerId}/wallet`, {
+    method: "GET",
+  });
+}
+

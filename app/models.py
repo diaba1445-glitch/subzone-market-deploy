@@ -3,8 +3,25 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, Numeric, String, Text, UniqueConstraint
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    JSON,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    event,
+    false,
+    text,
+)
+from sqlalchemy.orm import Mapped, ORMExecuteState, Session as _Session, mapped_column, relationship
 
 from .db import Base
 from .state_machine import (
@@ -1317,6 +1334,552 @@ class CampaignWinner(Base):
     prize: Mapped["CampaignPrize"] = relationship(back_populates="winners")
 
 
+class ImmutableLedgerError(RuntimeError):
+    """Raised when an illegal UPDATE or DELETE operation is attempted on an immutable ledger."""
+    pass
 
 
+class UserWallet(Base):
+    __tablename__ = "user_wallets"
+    __table_args__ = (
+        UniqueConstraint("customer_id", "currency", name="uq_user_wallets_customer_currency"),
+        UniqueConstraint("id", "customer_id", "currency", name="uq_user_wallets_composite"),
+        CheckConstraint("balance >= 0", name="chk_user_wallets_balance_nonneg"),
+        CheckConstraint("locked_balance >= 0", name="chk_user_wallets_locked_nonneg"),
+        CheckConstraint("total_earned >= 0", name="chk_user_wallets_earned_nonneg"),
+        CheckConstraint("total_spent >= 0", name="chk_user_wallets_spent_nonneg"),
+        CheckConstraint("total_withdrawn >= 0", name="chk_user_wallets_withdrawn_nonneg"),
+        CheckConstraint("next_sequence >= 1", name="chk_user_wallets_next_seq_pos"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    customer_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="EGP")
+
+    balance: Mapped[Decimal] = mapped_column(Numeric(12, 2, asdecimal=True), nullable=False, default=Decimal("0.00"), server_default="0.00")
+    locked_balance: Mapped[Decimal] = mapped_column(Numeric(12, 2, asdecimal=True), nullable=False, default=Decimal("0.00"), server_default="0.00")
+    total_earned: Mapped[Decimal] = mapped_column(Numeric(12, 2, asdecimal=True), nullable=False, default=Decimal("0.00"), server_default="0.00")
+    total_spent: Mapped[Decimal] = mapped_column(Numeric(12, 2, asdecimal=True), nullable=False, default=Decimal("0.00"), server_default="0.00")
+    total_withdrawn: Mapped[Decimal] = mapped_column(Numeric(12, 2, asdecimal=True), nullable=False, default=Decimal("0.00"), server_default="0.00")
+    next_sequence: Mapped[int] = mapped_column(BigInteger, nullable=False, default=1, server_default="1")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="ACTIVE", server_default="ACTIVE")
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    user: Mapped["User"] = relationship()
+    transactions: Mapped[list["WalletTransaction"]] = relationship(
+        back_populates="wallet",
+        primaryjoin="UserWallet.id == foreign(WalletTransaction.wallet_id)",
+        order_by="WalletTransaction.wallet_sequence",
+    )
+
+
+class WalletTransaction(Base):
+    __tablename__ = "wallet_transactions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["wallet_id", "customer_id", "currency"],
+            ["user_wallets.id", "user_wallets.customer_id", "user_wallets.currency"],
+            name="fk_wallet_tx_wallet_composite",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("wallet_id", "wallet_sequence", name="uq_wallet_tx_sequence"),
+        UniqueConstraint("reference_type", "reference_id", "type", name="uq_wallet_tx_reference_type"),
+        UniqueConstraint("id", "wallet_id", "customer_id", "currency", name="uq_wallet_tx_composite_id"),
+        Index(
+            "uq_wallet_tx_wallet_idempotency",
+            "wallet_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("idempotency_key IS NOT NULL"),
+            sqlite_where=text("idempotency_key IS NOT NULL"),
+        ),
+        CheckConstraint("available_delta != 0 OR locked_delta != 0", name="chk_wallet_tx_nonzero_delta"),
+        CheckConstraint("balance_after >= 0", name="chk_wallet_tx_balance_after_nonneg"),
+        CheckConstraint("locked_balance_after >= 0", name="chk_wallet_tx_locked_after_nonneg"),
+        Index("ix_wallet_tx_customer_seq", "customer_id", "wallet_sequence"),
+        Index("ix_wallet_tx_ref_lookup", "reference_type", "reference_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    wallet_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    customer_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="EGP")
+
+    wallet_sequence: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+    available_delta: Mapped[Decimal] = mapped_column(Numeric(12, 2, asdecimal=True), nullable=False)
+    locked_delta: Mapped[Decimal] = mapped_column(Numeric(12, 2, asdecimal=True), nullable=False, default=Decimal("0.00"), server_default="0.00")
+
+    balance_after: Mapped[Decimal] = mapped_column(Numeric(12, 2, asdecimal=True), nullable=False)
+    locked_balance_after: Mapped[Decimal] = mapped_column(Numeric(12, 2, asdecimal=True), nullable=False)
+
+    type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    reference_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    reference_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    metadata_: Mapped[dict | None] = mapped_column("metadata", JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    wallet: Mapped["UserWallet"] = relationship(
+        back_populates="transactions",
+        primaryjoin="foreign(WalletTransaction.wallet_id) == UserWallet.id",
+    )
+    user: Mapped["User"] = relationship()
+
+
+class CustomerTicketBalance(Base):
+    """Customer-level spendable ticket accounting entity.
+
+    Tracks available, earned, and spent tickets across the system for a given customer.
+    Decoupled from currency and specific campaign drawings.
+    Rank 8 in the global lock hierarchy (locked before UserWallet at Rank 9).
+    """
+
+    __tablename__ = "customer_ticket_balances"
+    __table_args__ = (
+        CheckConstraint("available_tickets >= 0", name="chk_ticket_balance_available_nonneg"),
+        CheckConstraint("total_earned_tickets >= 0", name="chk_ticket_balance_earned_nonneg"),
+        CheckConstraint("total_spent_tickets >= 0", name="chk_ticket_balance_spent_nonneg"),
+        CheckConstraint("next_sequence >= 1", name="chk_ticket_balance_next_seq_pos"),
+        CheckConstraint("available_tickets = total_earned_tickets - total_spent_tickets", name="chk_ticket_balance_equality"),
+    )
+
+    customer_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    available_tickets: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    total_earned_tickets: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    total_spent_tickets: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    next_sequence: Mapped[int] = mapped_column(BigInteger, nullable=False, default=1, server_default="1")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    user: Mapped["User"] = relationship()
+    tickets: Mapped[list["CustomerTicket"]] = relationship(
+        back_populates="balance",
+        primaryjoin="CustomerTicketBalance.customer_id == foreign(CustomerTicket.customer_id)",
+        order_by="CustomerTicket.ticket_sequence",
+    )
+
+
+class CustomerTicket(Base):
+    """Immutable, append-only ticket transaction ledger.
+
+    Every row records a discrete earning (+) or spending (-) ticket mutation.
+    Uniqueness on (source_type, source_id) enforces single-use business sources across all customers.
+    Uniqueness on (customer_id, ticket_sequence) guarantees contiguous, unbroken per-customer sequencing.
+    """
+
+    __tablename__ = "customer_tickets"
+    __table_args__ = (
+        UniqueConstraint("customer_id", "ticket_sequence", name="uq_customer_ticket_sequence"),
+        UniqueConstraint("source_type", "source_id", name="uq_customer_ticket_source"),
+        UniqueConstraint("id", "customer_id", name="uq_customer_tickets_id_customer"),
+        CheckConstraint("delta != 0", name="chk_customer_ticket_nonzero_delta"),
+        CheckConstraint("balance_after >= 0", name="chk_customer_ticket_balance_after_nonneg"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    customer_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    ticket_sequence: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    delta: Mapped[int] = mapped_column(Integer, nullable=False)
+    balance_after: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    source_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    metadata_: Mapped[dict | None] = mapped_column("metadata", JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    balance: Mapped["CustomerTicketBalance"] = relationship(
+        back_populates="tickets",
+        primaryjoin="foreign(CustomerTicket.customer_id) == CustomerTicketBalance.customer_id",
+    )
+    user: Mapped["User"] = relationship(overlaps="balance,tickets")
+
+
+class LuckEvent(Base):
+    """Core Luck Event / Instant Prize entity (Wallet Economy v2.7 — Phase 3).
+
+    Rank 3 in the global lock hierarchy (must be acquired BEFORE CustomerTicketBalance at Rank 8
+    and UserWallet at Rank 9).
+    """
+
+    __tablename__ = "luck_events"
+    __table_args__ = (
+        CheckConstraint("ticket_cost > 0", name="chk_luck_event_ticket_cost_pos"),
+        CheckConstraint("prize_amount > 0", name="chk_luck_event_prize_amount_pos"),
+        CheckConstraint("budget_cap >= prize_amount", name="chk_luck_event_budget_gte_prize"),
+        CheckConstraint("distributed_budget >= 0", name="chk_luck_event_distributed_nonneg"),
+        CheckConstraint("distributed_budget <= budget_cap", name="chk_luck_event_distributed_lte_cap"),
+        CheckConstraint("winners_count >= 0", name="chk_luck_event_winners_count_nonneg"),
+        CheckConstraint("max_winners IS NULL OR max_winners > 0", name="chk_luck_event_max_winners_pos"),
+        CheckConstraint("max_winners IS NULL OR winners_count <= max_winners", name="chk_luck_event_winners_lte_max"),
+        CheckConstraint(
+            "win_probability_basis_points > 0 AND win_probability_basis_points <= 10000",
+            name="chk_luck_event_prob_bps_valid",
+        ),
+        CheckConstraint(
+            "status IN ('DRAFT', 'ACTIVE', 'PAUSED', 'EXHAUSTED', 'COMPLETED', 'ARCHIVED')",
+            name="chk_luck_event_status_valid",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="DRAFT", server_default="DRAFT")
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="EGP")
+    ticket_cost: Mapped[int] = mapped_column(Integer, nullable=False)
+    prize_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2, asdecimal=True), nullable=False)
+    budget_cap: Mapped[Decimal] = mapped_column(Numeric(12, 2, asdecimal=True), nullable=False)
+    distributed_budget: Mapped[Decimal] = mapped_column(Numeric(12, 2, asdecimal=True), nullable=False, default=Decimal("0.00"), server_default="0.00")
+    max_winners: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    winners_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    is_exhausted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    win_probability_basis_points: Mapped[int] = mapped_column(Integer, nullable=False)
+    starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    metadata_: Mapped[dict | None] = mapped_column("metadata", JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    attempts: Mapped[list["LuckEventAttempt"]] = relationship(back_populates="event")
+
+
+class LuckEventAttempt(Base):
+    """Immutable play attempt record for a Luck Event (Wallet Economy v2.7 — Phase 3).
+
+    Root idempotency identity: attempt_id (UUIDv4). Single global uniqueness across all events.
+    Records immutable snapshots of event configuration at execution time.
+    """
+
+    __tablename__ = "luck_event_attempts"
+    __table_args__ = (
+        UniqueConstraint("attempt_id", name="uq_luck_event_attempt_id"),
+        UniqueConstraint("ticket_id", name="uq_luck_event_attempt_ticket_id"),
+        Index(
+            "uq_luck_event_attempt_wallet_tx",
+            "wallet_tx_id",
+            unique=True,
+            postgresql_where=text("wallet_tx_id IS NOT NULL"),
+            sqlite_where=text("wallet_tx_id IS NOT NULL"),
+        ),
+        ForeignKeyConstraint(
+            ["wallet_id", "customer_id", "currency"],
+            ["user_wallets.id", "user_wallets.customer_id", "user_wallets.currency"],
+            name="fk_luck_attempt_wallet_composite",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["ticket_id", "customer_id"],
+            ["customer_tickets.id", "customer_tickets.customer_id"],
+            name="fk_luck_attempt_ticket_composite",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["wallet_tx_id", "wallet_id", "customer_id", "currency"],
+            ["wallet_transactions.id", "wallet_transactions.wallet_id", "wallet_transactions.customer_id", "wallet_transactions.currency"],
+            name="fk_luck_attempt_wallet_tx_composite",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("rng_roll >= 1 AND rng_roll <= 10000", name="chk_luck_attempt_roll_range"),
+        CheckConstraint("threshold >= 1 AND threshold <= 10000", name="chk_luck_attempt_threshold_range"),
+        CheckConstraint("tickets_burned > 0", name="chk_luck_attempt_tickets_burned_pos"),
+        CheckConstraint("prize_credited >= 0", name="chk_luck_attempt_prize_nonneg"),
+        CheckConstraint(
+            "(is_win = TRUE AND prize_credited > 0 AND wallet_tx_id IS NOT NULL) OR "
+            "(is_win = FALSE AND prize_credited = 0 AND wallet_tx_id IS NULL)",
+            name="chk_luck_attempt_win_prize_parity",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    attempt_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    event_id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), ForeignKey("luck_events.id", ondelete="RESTRICT"), nullable=False, index=True)
+    customer_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    wallet_id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), nullable=False, index=True)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    ticket_cost_snapshot: Mapped[int] = mapped_column(Integer, nullable=False)
+    prize_amount_snapshot: Mapped[Decimal] = mapped_column(Numeric(12, 2, asdecimal=True), nullable=False)
+    probability_bps_snapshot: Mapped[int] = mapped_column(Integer, nullable=False)
+    tickets_burned: Mapped[int] = mapped_column(Integer, nullable=False)
+    ticket_id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), nullable=False)
+    rng_roll: Mapped[int] = mapped_column(Integer, nullable=False)
+    threshold: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_win: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    prize_credited: Mapped[Decimal] = mapped_column(Numeric(12, 2, asdecimal=True), nullable=False, default=Decimal("0.00"), server_default="0.00")
+    wallet_tx_id: Mapped[int | None] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), nullable=True)
+    metadata_: Mapped[dict | None] = mapped_column("metadata", JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    event: Mapped["LuckEvent"] = relationship(back_populates="attempts")
+    user: Mapped["User"] = relationship()
+    wallet: Mapped["UserWallet"] = relationship(
+        primaryjoin="foreign(LuckEventAttempt.wallet_id) == UserWallet.id",
+    )
+    ticket: Mapped["CustomerTicket"] = relationship(
+        primaryjoin="foreign(LuckEventAttempt.ticket_id) == CustomerTicket.id",
+    )
+    wallet_tx: Mapped["WalletTransaction | None"] = relationship(
+        primaryjoin="foreign(LuckEventAttempt.wallet_tx_id) == WalletTransaction.id",
+    )
+
+
+class OrderTicketRefundSettlement(Base):
+    """Immutable record of order ticket refund settlement (Wallet Economy v2.7 — Phase 6)."""
+
+    __tablename__ = "order_ticket_refund_settlements"
+    __table_args__ = (
+        CheckConstraint("original_earned_tickets >= 0", name="chk_refund_settle_original_nonneg"),
+        CheckConstraint("clawback_tickets >= 0", name="chk_refund_settle_clawback_nonneg"),
+        CheckConstraint("unrecovered_tickets >= 0", name="chk_refund_settle_unrecovered_nonneg"),
+        CheckConstraint("clawback_tickets + unrecovered_tickets = original_earned_tickets", name="chk_refund_settle_math_parity"),
+    )
+
+    order_id: Mapped[int] = mapped_column(Integer, ForeignKey("orders.id", ondelete="CASCADE"), primary_key=True)
+    customer_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    original_earned_tickets: Mapped[int] = mapped_column(Integer, nullable=False)
+    clawback_tickets: Mapped[int] = mapped_column(Integer, nullable=False)
+    unrecovered_tickets: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="SETTLED", server_default="SETTLED", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    order: Mapped["Order"] = relationship()
+    customer: Mapped["User"] = relationship()
+
+
+@event.listens_for(OrderTicketRefundSettlement, "before_update")
+def _block_order_ticket_refund_settlement_update(mapper, connection, target):
+    raise ImmutableLedgerError(
+        f"PERMISSION DENIED: OrderTicketRefundSettlement (order_id={target.order_id}) is immutable. UPDATE is prohibited."
+    )
+
+
+@event.listens_for(OrderTicketRefundSettlement, "before_delete")
+def _block_order_ticket_refund_settlement_delete(mapper, connection, target):
+    raise ImmutableLedgerError(
+        f"PERMISSION DENIED: OrderTicketRefundSettlement (order_id={target.order_id}) is immutable. DELETE is prohibited."
+    )
+
+
+@event.listens_for(WalletTransaction, "before_update")
+def _block_wallet_tx_update(mapper, connection, target):
+    raise ImmutableLedgerError(
+        f"PERMISSION DENIED: WalletTransaction (id={target.id}) is immutable. UPDATE is prohibited."
+    )
+
+
+@event.listens_for(WalletTransaction, "before_delete")
+def _block_wallet_tx_delete(mapper, connection, target):
+    raise ImmutableLedgerError(
+        f"PERMISSION DENIED: WalletTransaction (id={target.id}) is immutable. DELETE is prohibited."
+    )
+
+
+@event.listens_for(CustomerTicket, "before_update")
+def _block_customer_ticket_update(mapper, connection, target):
+    raise ImmutableLedgerError(
+        f"PERMISSION DENIED: CustomerTicket (id={target.id}) is immutable. UPDATE is prohibited."
+    )
+
+
+@event.listens_for(CustomerTicket, "before_delete")
+def _block_customer_ticket_delete(mapper, connection, target):
+    raise ImmutableLedgerError(
+        f"PERMISSION DENIED: CustomerTicket (id={target.id}) is immutable. DELETE is prohibited."
+    )
+
+
+@event.listens_for(LuckEventAttempt, "before_update")
+def _block_luck_attempt_update(mapper, connection, target):
+    raise ImmutableLedgerError(
+        f"PERMISSION DENIED: LuckEventAttempt (id={target.id}) is immutable. UPDATE is prohibited."
+    )
+
+
+@event.listens_for(LuckEventAttempt, "before_delete")
+def _block_luck_attempt_delete(mapper, connection, target):
+    raise ImmutableLedgerError(
+        f"PERMISSION DENIED: LuckEventAttempt (id={target.id}) is immutable. DELETE is prohibited."
+    )
+
+
+@event.listens_for(_Session, "do_orm_execute")
+def _block_bulk_ledger_mutations(orm_execute_state: ORMExecuteState):
+    if orm_execute_state.is_update or orm_execute_state.is_delete:
+        immutable_tables = {"wallet_transactions", "customer_tickets", "luck_event_attempts", "order_ticket_refund_settlements"}
+        stmt = orm_execute_state.statement
+        table_name = getattr(getattr(stmt, "table", None), "name", None)
+        is_targeted = False
+        target_name = ""
+        if table_name in immutable_tables:
+            is_targeted = True
+            target_name = table_name
+        elif hasattr(orm_execute_state, "all_mappers") and orm_execute_state.all_mappers:
+            for mapper in orm_execute_state.all_mappers:
+                tbl = getattr(mapper.class_, "__tablename__", None)
+                if tbl in immutable_tables:
+                    is_targeted = True
+                    target_name = tbl
+                    break
+        elif stmt is not None and hasattr(stmt, "locate_all_froms"):
+            froms = stmt.locate_all_froms()
+            for f in froms:
+                tbl = getattr(f, "name", None)
+                if tbl in immutable_tables:
+                    is_targeted = True
+                    target_name = tbl
+                    break
+
+        if is_targeted:
+            action = "UPDATE" if orm_execute_state.is_update else "DELETE"
+            raise ImmutableLedgerError(
+                f"PERMISSION DENIED: Bulk {action} on {target_name} is prohibited. Ledger is immutable."
+            )
+
+
+# ---------------------------------------------------------------------------
+# Wallet Economy v2.7 — Phase 7B: Customer EGP Wallet Withdrawals
+# ---------------------------------------------------------------------------
+
+
+class WithdrawalRequest(Base):
+    __tablename__ = "withdrawal_requests"
+    __table_args__ = (
+        CheckConstraint("amount > 0.00", name="chk_withdrawal_amount_positive"),
+        CheckConstraint("currency = 'EGP'", name="chk_withdrawal_currency_egp"),
+        CheckConstraint(
+            "status IN ('REQUESTED', 'APPROVED', 'REJECTED', 'PROCESSING', 'PAID', 'FAILED', 'CANCELLED')",
+            name="chk_withdrawal_status_valid",
+        ),
+        CheckConstraint(
+            "destination_type IN ('vodafone_cash', 'instapay', 'bank_account')",
+            name="chk_withdrawal_destination_type",
+        ),
+        CheckConstraint(
+            "(status = 'PAID' AND external_payout_reference IS NOT NULL AND length(trim(external_payout_reference)) > 0) "
+            "OR (status != 'PAID' AND external_payout_reference IS NULL)",
+            name="chk_withdrawal_external_reference_state",
+        ),
+        CheckConstraint(
+            "(status = 'FAILED' AND failure_reason IS NOT NULL AND length(trim(failure_reason)) > 0) "
+            "OR (status != 'FAILED')",
+            name="chk_withdrawal_failed_reason_mandatory",
+        ),
+        CheckConstraint(
+            "(status IN ('PAID', 'FAILED', 'REJECTED', 'CANCELLED') AND terminal_at IS NOT NULL) "
+            "OR (status NOT IN ('PAID', 'FAILED', 'REJECTED', 'CANCELLED') AND terminal_at IS NULL)",
+            name="chk_withdrawal_terminal_at_consistency",
+        ),
+        CheckConstraint(
+            "(status = 'PAID' AND paid_at IS NOT NULL) "
+            "OR (status != 'PAID' AND paid_at IS NULL)",
+            name="chk_withdrawal_paid_at_consistency",
+        ),
+        CheckConstraint(
+            "(status IN ('APPROVED', 'PROCESSING', 'PAID', 'FAILED') AND approved_at IS NOT NULL) "
+            "OR (status IN ('REQUESTED', 'REJECTED', 'CANCELLED') AND approved_at IS NULL)",
+            name="chk_withdrawal_approved_at_consistency",
+        ),
+        CheckConstraint(
+            "(status IN ('PROCESSING', 'PAID', 'FAILED') AND dispatched_at IS NOT NULL) "
+            "OR (status IN ('REQUESTED', 'APPROVED', 'REJECTED', 'CANCELLED') AND dispatched_at IS NULL)",
+            name="chk_withdrawal_dispatched_at_consistency",
+        ),
+        CheckConstraint(
+            "(status = 'PROCESSING' "
+            "AND processing_claimed_by_admin_id IS NOT NULL "
+            "AND processing_claimed_at IS NOT NULL "
+            "AND claim_expires_at IS NOT NULL) "
+            "OR (status != 'PROCESSING' "
+            "AND processing_claimed_by_admin_id IS NULL "
+            "AND processing_claimed_at IS NULL "
+            "AND claim_expires_at IS NULL)",
+            name="chk_withdrawal_claim_state_consistency",
+        ),
+        CheckConstraint(
+            "(status = 'CANCELLED' AND processed_by_admin_id IS NULL) "
+            "OR (status IN ('REQUESTED', 'APPROVED', 'PROCESSING') AND processed_by_admin_id IS NULL) "
+            "OR (status IN ('PAID', 'FAILED', 'REJECTED') AND processed_by_admin_id IS NOT NULL)",
+            name="chk_withdrawal_processed_admin_consistency",
+        ),
+        UniqueConstraint("internal_withdrawal_id", name="uq_withdrawal_internal_id"),
+        UniqueConstraint("customer_id", "client_idempotency_key", name="uq_withdrawal_customer_idempotency"),
+        Index("ix_withdrawal_requests_created_at", text("created_at DESC")),
+        Index(
+            "ix_withdrawal_requests_terminal_at",
+            "customer_id",
+            text("terminal_at DESC"),
+            postgresql_where=text("terminal_at IS NOT NULL"),
+        ),
+        Index(
+            "ix_withdrawal_requests_active_claim",
+            "processing_claimed_by_admin_id",
+            "claim_expires_at",
+            postgresql_where=text("status = 'PROCESSING'"),
+        ),
+        Index(
+            "uq_withdrawal_external_payout_ref",
+            "external_payout_reference",
+            unique=True,
+            postgresql_where=text("external_payout_reference IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    internal_withdrawal_id: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    wallet_id: Mapped[int] = mapped_column(ForeignKey("user_wallets.id", ondelete="RESTRICT"), nullable=False, index=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), default="EGP", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="REQUESTED", nullable=False, index=True)
+    destination_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    destination_account: Mapped[str] = mapped_column(String(128), nullable=False)
+    client_idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    external_payout_reference: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    admin_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provider_status: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    processed_by_admin_id: Mapped[int | None] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    processing_claimed_by_admin_id: Mapped[int | None] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    processing_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    claim_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    claim_generation: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    terminal_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    customer: Mapped["User"] = relationship()
+    wallet: Mapped["UserWallet"] = relationship()
+    processed_by_admin: Mapped["AdminUser | None"] = relationship(foreign_keys=[processed_by_admin_id])
+    processing_claimed_by_admin: Mapped["AdminUser | None"] = relationship(foreign_keys=[processing_claimed_by_admin_id])
+
+    def is_claim_stale(self, now: datetime) -> bool:
+        if not self.claim_expires_at:
+            return False
+        return now > self.claim_expires_at
+
+    @property
+    def masked_destination_account(self) -> str:
+        if not self.destination_account:
+            return ""
+        acc = self.destination_account
+        if self.destination_type == "vodafone_cash":
+            return acc[:3] + "****" + acc[-4:] if len(acc) >= 7 else "***"
+        if self.destination_type == "instapay":
+            if "@" in acc:
+                user, domain = acc.split("@", 1)
+                return (user[0] + "***" + user[-1:] if len(user) > 1 else "*") + "@" + domain
+            return acc[:3] + "****" + acc[-4:] if len(acc) >= 7 else "***"
+        if self.destination_type == "bank_account":
+            if " / " in acc:
+                iban, name = acc.split(" / ", 1)
+                masked_iban = iban[:4] + "..." + iban[-4:]
+                masked_name = name[0] + "***" + name[-1:] if len(name) > 1 else name[:1] + "***"
+                return f"{masked_iban} / {masked_name}"
+            return acc[:4] + "..." + acc[-4:] if len(acc) >= 8 else "***"
+        return "***"
 

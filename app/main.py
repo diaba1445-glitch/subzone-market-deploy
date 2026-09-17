@@ -22,6 +22,8 @@ from .admin.providers import router as admin_providers_router
 from .admin.referrals import router as admin_referrals_router
 from .admin.broadcast import router as admin_broadcast_router
 from .admin.campaigns import router as admin_campaigns_router
+from .admin.luck_events import router as admin_luck_events_router
+from .admin.withdrawals import router as admin_withdrawals_router
 from .admin_auth_api import admin_v1_router
 from .customer_api import router as customer_market_router
 from .api import router
@@ -109,12 +111,15 @@ app.include_router(admin_providers_router)
 app.include_router(admin_referrals_router)
 app.include_router(admin_broadcast_router)
 app.include_router(admin_campaigns_router)
+app.include_router(admin_luck_events_router)
+app.include_router(admin_withdrawals_router)
 app.include_router(customer_market_router)
 
-# Tiered rate limiters: login brute-force, admin API, public
+# Tiered rate limiters: login brute-force, admin API, public, luck play (Phase 4)
 public_rate_limiter = RateLimiter(settings.rate_limit_requests, settings.rate_limit_window_seconds)
 admin_api_rate_limiter = RateLimiter(settings.admin_api_rate_limit_requests, settings.admin_api_rate_limit_window_seconds)
 login_rate_limiter = RateLimiter(settings.admin_login_rate_limit_requests, settings.admin_login_rate_limit_window_seconds)
+from .customer_api import luck_play_rate_limiter
 
 
 @app.middleware("http")

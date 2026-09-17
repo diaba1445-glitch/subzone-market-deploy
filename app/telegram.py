@@ -16,7 +16,21 @@ from sqlalchemy import func, select
 
 from .config import Settings
 from .db import SessionLocal
-from .models import AuditLog, Category, CheckoutSession, Giveaway, GiveawayTicket, GiveawayWinner, Order, Product, PromoCode, Provider, User
+from .models import (
+    AuditLog,
+    Category,
+    CheckoutSession,
+    CustomerTicketBalance,
+    Giveaway,
+    GiveawayTicket,
+    GiveawayWinner,
+    Order,
+    Product,
+    PromoCode,
+    Provider,
+    User,
+    UserWallet,
+)
 from .pricing import money
 from .providers.insightx import InsightXProvider
 from .providers.payment_gateway import Sha7nawyPaymentProvider
@@ -68,13 +82,10 @@ def validate_admin_price_input(raw_text: str) -> Decimal:
 
 PUBLIC_BOT_COMMANDS: list[dict[str, str]] = [
     {"command": "start", "description": "Open SubZone Store"},
-    {"command": "market", "description": "Open SubZone Market (Mini App)"},
     {"command": "store", "description": "Browse products"},
     {"command": "orders", "description": "My orders"},
     {"command": "payments", "description": "Payment methods"},
     {"command": "offers", "description": "Promotions"},
-    {"command": "redeem", "description": "Redeem promo code / tickets"},
-    {"command": "referral", "description": "Invite friends & win prizes"},
     {"command": "account", "description": "My account"},
     {"command": "support", "description": "Contact support"},
     {"command": "help", "description": "Help"},
@@ -346,8 +357,8 @@ def configure_bot_commands(settings: Settings, client: TelegramClient | None = N
     report["admin_commands_registered"] = (admin_success == len(admin_ids)) if admin_ids else False
     report["admin_scopes_count"] = admin_success
 
-    # 3. Configure Chat Menu Button (Default: Mini App if configured, else commands menu)
-    miniapp_url = settings.get_effective_miniapp_url()
+    # 3. Configure Chat Menu Button (Default: Mini App if explicitly configured, else commands menu)
+    miniapp_url = settings.telegram_miniapp_url.strip().rstrip("/") if settings.telegram_miniapp_url and settings.telegram_miniapp_url.strip() else ""
     try:
         if miniapp_url:
             tg_client.set_chat_menu_button(
@@ -480,8 +491,14 @@ class TelegramBot:
                 self._show_store(chat_id, db)
         elif cmd in {"/orders", "/myorders"}:
             self._show_orders(chat_id, db, uid)
-        elif cmd in {"/payments", "/wallet"}:
+        elif cmd == "/payments":
             self._show_payments(chat_id)
+        elif cmd == "/wallet":
+            self._show_wallet(chat_id, db, user)
+        elif cmd in {"/tickets", "/mytickets"}:
+            self._show_tickets(chat_id, db, user)
+        elif cmd in {"/luck", "/arena", "/luckarena"}:
+            self._show_luck(chat_id, db, user)
         elif cmd in {"/offers", "/promotions"}:
             self._show_offers(chat_id, db=db)
         elif cmd in {"/giveaways", "/giveaway"}:
@@ -2978,6 +2995,12 @@ class TelegramBot:
                 self._show_order(chat_id, db, user["id"], int(data[6:]), message.get("message_id"))
             elif data == "payments":
                 self._show_payments(chat_id, message.get("message_id"))
+            elif data == "wallet":
+                self._show_wallet(chat_id, db, user, message.get("message_id"))
+            elif data == "tickets":
+                self._show_tickets(chat_id, db, user, message.get("message_id"))
+            elif data == "luck":
+                self._show_luck(chat_id, db, user, message.get("message_id"))
             elif data == "offers":
                 self._show_offers(chat_id, message.get("message_id"), db=db)
             elif data == "giveaways":
@@ -4442,6 +4465,86 @@ class TelegramBot:
             "4. Your activation codes are delivered instantly in Telegram!"
         )
         self._send_or_edit(chat_id, message_id, text, keyboard([[('🛍️ Browse Store', 'store'), ('📦 My Orders', 'orders')]]))
+
+    def _show_wallet(self, chat_id: int, db, user: Any, message_id: int | None = None) -> None:
+        """Display customer SubZone Wallet summary and deep link to Mini App."""
+        telegram_uid = user.telegram_user_id if hasattr(user, "telegram_user_id") else (user.get("id") if isinstance(user, dict) else None)
+        account = db.scalar(select(User).where(User.telegram_user_id == telegram_uid)) if telegram_uid else None
+        wallet = None
+        if account:
+            wallet = db.scalar(select(UserWallet).where(UserWallet.customer_id == account.id, UserWallet.currency == "EGP"))
+
+        balance_str = f"{wallet.balance:.2f}" if wallet else "0.00"
+        locked_str = f"{wallet.locked_balance:.2f}" if wallet else "0.00"
+
+        text = (
+            "💼 <b>محفظة سب زون الرقمية | SubZone Wallet</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"💰 <b>الرصيد المتاح / Available:</b> <code>{balance_str} EGP</code>\n"
+            f"🔒 <b>الرصيد المعلق / Locked:</b> <code>{locked_str} EGP</code>\n\n"
+            "• استخدم رصيدك للشراء والدفع الفوري بضغطة زر.\n"
+            "• يمكنك سحب أرباحك عبر فودافون كاش أو إنستاباي أو الحساب البنكي.\n\n"
+            "⚠️ <i>لأمان حسابك، يتم إدخال بيانات السحب حصرياً داخل التطبيق المصغر الموثق.</i>\n\n"
+            "👇 اضغط أدناه لفتح المحفظة وإدارة السحوبات:"
+        )
+
+        miniapp_base = self.settings.get_effective_miniapp_url()
+        buttons: list[list[Any]] = []
+        if miniapp_base:
+            buttons.append([{"text": "💼 فتح المحفظة والسحب | Open Wallet 🚀", "web_app": {"url": f"{miniapp_base}/wallet"}}])
+        buttons.append([("🛍️ المتجر | Store", "store"), ("📦 طلباتي | Orders", "orders")])
+        buttons.append([("🎟️ تذاكر الحظ | Tickets", "tickets"), self._support_button("📞 الدعم | Support")])
+
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    def _show_tickets(self, chat_id: int, db, user: Any, message_id: int | None = None) -> None:
+        """Display customer Lucky Tickets summary and deep link to Mini App."""
+        telegram_uid = user.telegram_user_id if hasattr(user, "telegram_user_id") else (user.get("id") if isinstance(user, dict) else None)
+        account = db.scalar(select(User).where(User.telegram_user_id == telegram_uid)) if telegram_uid else None
+        ticket_record = None
+        if account:
+            ticket_record = db.scalar(select(CustomerTicketBalance).where(CustomerTicketBalance.customer_id == account.id))
+
+        available_tickets = ticket_record.available_tickets if ticket_record else 0
+
+        text = (
+            "🎟️ <b>تذاكر الحظ والجوائز | Lucky Tickets</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"🎫 <b>رصيدك الحالي:</b> <code>{available_tickets} تذكرة</code>\n\n"
+            "✨ تكسب التذاكر عند كل عملية شراء مكتملة أو دعوة أصدقاء.\n"
+            "🎁 استخدم تذاكرك للمشاركة في سحوبات الحظ اليومية والفوز بجوائز نقدية فورية!\n\n"
+            "👇 اضغط أدناه لإدارة التذاكر أو الدخول لساحة الحظ:"
+        )
+
+        miniapp_base = self.settings.get_effective_miniapp_url()
+        buttons: list[list[Any]] = []
+        if miniapp_base:
+            buttons.append([{"text": "🎟️ تذاكر الحظ وسجل الحركات 🚀", "web_app": {"url": f"{miniapp_base}/tickets"}}])
+            buttons.append([{"text": "🎡 ساحة سحوبات الحظ | Luck Arena 🎪", "web_app": {"url": f"{miniapp_base}/luck"}}])
+        buttons.append([("💼 المحفظة", "wallet"), ("🛍️ المتجر", "store")])
+
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    def _show_luck(self, chat_id: int, db, user: Any, message_id: int | None = None) -> None:
+        """Display Luck Arena entry and deep link to Mini App."""
+        text = (
+            "🎡 <b>ساحة سحوبات الحظ | SubZone Luck Arena</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "مرحباً بك في ساحة سحوبات سب زون!\n\n"
+            "• شارك في السحوبات النشطة باستخدام تذاكرك.\n"
+            "• جوائز نقدية فورية تُودع مباشرة في محفظتك الإلكترونية.\n"
+            "• شفافية كاملة وسحوبات فورية وموثوقة.\n\n"
+            "👇 اضغط على الزر أدناه لدخول ساحة الحظ:"
+        )
+
+        miniapp_base = self.settings.get_effective_miniapp_url()
+        buttons: list[list[Any]] = []
+        if miniapp_base:
+            buttons.append([{"text": "🎡 دخول ساحة الحظ | Enter Luck Arena 🚀", "web_app": {"url": f"{miniapp_base}/luck"}}])
+        buttons.append([("🎟️ رصيد تذاكري", "tickets"), ("💼 محفظتي", "wallet")])
+        buttons.append([("🛍️ العودة للمتجر", "store")])
+
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
     def _show_offers(self, chat_id: int, message_id: int | None = None, db: Any = None) -> None:
         should_close = False

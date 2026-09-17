@@ -16,6 +16,17 @@ import {
   MarketProduct,
   MarketProductDetail,
   PromoValidateResult,
+  CustomerWalletInfo,
+  CustomerWalletHistoryResponse,
+  CustomerWithdrawalItem,
+  CustomerWithdrawalCreateRequest,
+  CustomerWithdrawalsResponse,
+  CustomerTicketBalanceResponse,
+  CustomerTicketHistoryResponse,
+  LuckEventListItem,
+  LuckEventDetail,
+  LuckPlayRequest,
+  LuckPlayResponse,
 } from "@/types/market";
 
 // In the browser, relative paths route through the Next.js BFF proxy at /api/v1/...
@@ -190,3 +201,97 @@ export async function openLuckyBox(
     body: JSON.stringify({ tier, box_number: boxNumber }),
   });
 }
+
+export async function getCustomerWallet(): Promise<CustomerWalletInfo> {
+  return request<CustomerWalletInfo>("/me/wallet");
+}
+
+export async function getCustomerWalletHistory(
+  page: number = 1,
+  pageSize: number = 20
+): Promise<CustomerWalletHistoryResponse> {
+  return request<CustomerWalletHistoryResponse>("/me/wallet/history", {}, { page, page_size: pageSize });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 8: Customer Withdrawals
+// ---------------------------------------------------------------------------
+
+export async function createCustomerWithdrawal(
+  payload: CustomerWithdrawalCreateRequest
+): Promise<CustomerWithdrawalItem> {
+  return request<CustomerWithdrawalItem>("/me/withdrawals", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getCustomerWithdrawals(
+  page: number = 1,
+  pageSize: number = 20,
+  status?: string
+): Promise<CustomerWithdrawalsResponse> {
+  return request<CustomerWithdrawalsResponse>(
+    "/me/withdrawals",
+    {},
+    { page, page_size: pageSize, status: status || undefined }
+  );
+}
+
+export async function getCustomerWithdrawalDetail(
+  id: number
+): Promise<CustomerWithdrawalItem> {
+  return request<CustomerWithdrawalItem>(`/me/withdrawals/${id}`);
+}
+
+export async function cancelCustomerWithdrawal(
+  id: number
+): Promise<CustomerWithdrawalItem> {
+  return request<CustomerWithdrawalItem>(`/me/withdrawals/${id}/cancel`, {
+    method: "POST",
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 8: Dedicated Customer Ticket Ledger
+// ---------------------------------------------------------------------------
+
+export async function getCustomerTicketBalance(): Promise<CustomerTicketBalanceResponse> {
+  return request<CustomerTicketBalanceResponse>("/me/tickets");
+}
+
+export async function getCustomerTicketHistory(
+  limit: number = 20,
+  offset: number = 0
+): Promise<CustomerTicketHistoryResponse> {
+  return request<CustomerTicketHistoryResponse>(
+    "/me/tickets/history",
+    {},
+    { limit, offset }
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Phase 8: Luck Events & Arena
+// ---------------------------------------------------------------------------
+
+export async function getMarketLuckEvents(): Promise<LuckEventListItem[]> {
+  return request<LuckEventListItem[]>("/luck-events");
+}
+
+export async function getMarketLuckEventDetail(
+  eventId: number
+): Promise<LuckEventDetail> {
+  return request<LuckEventDetail>(`/luck-events/${eventId}`);
+}
+
+export async function playMarketLuckEvent(
+  eventId: number,
+  payload: LuckPlayRequest
+): Promise<LuckPlayResponse> {
+  return request<LuckPlayResponse>(`/luck-events/${eventId}/play`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+

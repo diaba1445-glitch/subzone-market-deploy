@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 import logging
 import threading
 from datetime import UTC, datetime
@@ -10,7 +11,17 @@ from sqlalchemy.orm import Session, joinedload
 
 from ..config import Settings
 from ..logging_config import log_event
-from ..models import AuditLog, GiveawayWinner, Order, Provider as ProviderRow, SupplierOrder, SupplierTransaction
+from ..models import (
+    AuditLog,
+    GiveawayWinner,
+    Order,
+    Payment,
+    Provider as ProviderRow,
+    SupplierOrder,
+    SupplierTransaction,
+    UserWallet,
+    WalletTransaction,
+)
 from ..pricing import calculate_profit, money
 from ..providers.base import (
     AuthenticationError,
@@ -565,7 +576,13 @@ class FulfillmentService:
             self.db.commit()
         return self.fulfill_order(order_id)
 
-    def _transition(self, order: Order, target: OrderStatus, actor_id: str, event_type: str) -> None:
+    def _transition(
+        self,
+        order: Order,
+        target: OrderStatus,
+        actor_id: str = "system",
+        event_type: str = "STATE_TRANSITION",
+    ) -> None:
         if order.status == target.value:
             return
         old = order.status
@@ -574,17 +591,166 @@ class FulfillmentService:
         self.db.add(AuditLog(order_id=order.id, actor_type="system", actor_id=actor_id, event_type=event_type, from_state=old, to_state=target.value))
         self._sync_giveaway_winner_status(order, target)
         if target == OrderStatus.FULFILLED:
+            # Phase 6: Purchase Loyalty Ticket Earning
+            try:
+                if self.settings and self.settings.ticket_earning_enabled:
+                    customer_amount = Decimal(str(order.customer_amount or 0))
+                    egp_per_ticket = Decimal(str(self.settings.ticket_earning_egp_per_ticket))
+                    if egp_per_ticket > 0 and customer_amount > 0:
+                        earned_tickets = int(customer_amount // egp_per_ticket)
+                        if earned_tickets > 0:
+                            from .ticket_service import TicketService
+
+                            TicketService(self.db).earn_tickets(
+                                customer_id=order.user_id,
+                                amount=earned_tickets,
+                                source_type="ORDER_PURCHASE",
+                                source_id=str(order.id),
+                                description=f"Loyalty tickets for order #{order.internal_order_id}",
+                            )
+            except Exception:
+                logger.warning("Failed to award purchase tickets for fulfilled order %s", order.id, exc_info=True)
+
+            # Phase 6: Fulfillment-Time Referral Loyalty Ticket Settlement
+            try:
+                from .referral_service import ReferralService
+
+                ReferralService(self.db, self.settings).settle_referral_ticket_reward(order)
+            except Exception:
+                logger.warning("Failed to settle referral ticket reward for fulfilled order %s", order.id, exc_info=True)
+
             try:
                 from .campaign_service import CampaignService
                 CampaignService(self.db, self.settings).process_order_fulfilled(order)
             except Exception:
                 logger.warning("Failed to evaluate campaign qualification for fulfilled order %s", order.id, exc_info=True)
         elif target in {OrderStatus.REFUNDED, OrderStatus.CANCELLED}:
+            # Phase 6 & Phase 7A: Ticket clawback and monetary refund MUST be atomic.
+            # If an order is refunded, ticket clawback runs first (Rank 8).
+            if target == OrderStatus.REFUNDED or (target == OrderStatus.CANCELLED and old == OrderStatus.FULFILLED.value):
+                from .order_ticket_refund_service import OrderTicketRefundService
+
+                # Do NOT catch/swallow: ticket clawback failure must abort transaction
+                OrderTicketRefundService(self.db, self.settings).process_order_refund_clawback(
+                    order.id, caller_owns_commit=True
+                )
+
+            # Phase 7A: Wallet monetary refund (Rank 9)
+            # Do NOT catch/swallow: wallet credit failure must abort transaction
+            self._process_wallet_refund_if_eligible(order, target)
+
             try:
                 from .campaign_service import CampaignService
                 CampaignService(self.db, self.settings).process_order_voided(order, void_reason=f"ORDER_{target.value}")
             except Exception:
                 logger.warning("Failed to void campaign tickets for order %s", order.id, exc_info=True)
+
+    def _process_wallet_refund_if_eligible(self, order: Order, target: OrderStatus) -> None:
+        """Process monetary refund for eligible subzone_wallet purchases.
+
+        Refund Eligibility Matrix (Revision 4 Section 7):
+          1. Payment method is 'subzone_wallet'
+          2. Payment status is 'COMPLETED'
+          3. Order reaches an eligible terminal failure/refund state (REFUNDED, CANCELLED)
+          4. Product was not delivered (delivery_result is None) or administrative refund
+          5. Order has not already received an ORDER_REFUND (idempotency guarantee)
+
+        Invariants:
+          - Full refund only: credit amount == order.customer_amount exactly.
+          - Rank order: Rank 5 Order -> Rank 8 CustomerTicketBalance -> Rank 9 UserWallet.
+          - Idempotency key: f"order_refund:{order.id}"
+          - Single DB transaction: fails atomic with ticket clawback on any error.
+        """
+        payment = order.payment
+        if payment is None:
+            payment = self.db.scalar(select(Payment).where(Payment.order_id == order.id))
+            if payment is None:
+                return
+
+        if payment.wallet_method != "subzone_wallet":
+            return
+
+        if payment.status != "COMPLETED":
+            return
+
+        if target not in {OrderStatus.REFUNDED, OrderStatus.CANCELLED}:
+            return
+
+        # Check existing refund to prevent duplicate credits (idempotent replay)
+        existing_refund = self.db.scalar(
+            select(WalletTransaction).where(
+                WalletTransaction.reference_type == "order",
+                WalletTransaction.reference_id == str(order.id),
+                WalletTransaction.type == "ORDER_REFUND",
+            )
+        )
+        if existing_refund is not None:
+            return
+
+        refund_amount = order.customer_amount
+        if refund_amount <= Decimal("0.00"):
+            payment.status = "REFUNDED"
+            return
+
+        # Lock UserWallet (Rank 9 FOR UPDATE)
+        from .wallet_service import WalletService
+        wallet_svc = WalletService(self.db)
+        wallet = wallet_svc.get_customer_wallet_for_update(order.user_id, currency="EGP")
+
+        # Credit spendable balance with exact customer_amount
+        wallet_svc.credit(
+            wallet_id=wallet.id,
+            amount=refund_amount,
+            type="ORDER_REFUND",
+            reference_type="order",
+            reference_id=str(order.id),
+            idempotency_key=f"order_refund:{order.id}",
+            description=f"Refund for order #{order.internal_order_id}",
+        )
+        payment.status = "REFUNDED"
+
+    def admin_transition_order(
+        self,
+        order_id: int,
+        target: OrderStatus,
+        actor_id: str,
+        reason: str | None = None,
+        failure_reason: str | None = None,
+    ) -> Order:
+        """Authoritative admin status transition executing domain side-effects.
+
+        Acquires Rank 5 row lock on Order, validates transition, invokes
+        authoritative _transition() (triggering wallet refund, ticket clawback,
+        and campaign voiding atomically where applicable), and commits.
+        """
+        with self._lock_for(order_id):
+            order = self.db.scalar(
+                select(Order)
+                .where(Order.id == order_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if order is None:
+                raise ValueError("Order not found")
+
+            old_status = order.status
+            if old_status == target.value:
+                return order
+
+            validate_transition(old_status, target)
+
+            if failure_reason is not None and target == OrderStatus.FAILED:
+                order.failure_reason = failure_reason[:1000]
+
+            self._transition(
+                order,
+                target,
+                actor_id=actor_id,
+                event_type="ADMIN_STATUS_OVERRIDE",
+            )
+            self.db.commit()
+            self.db.refresh(order)
+            return order
 
     def _sync_giveaway_winner_status(self, order: Order, target: OrderStatus) -> None:
         winner = self.db.scalar(select(GiveawayWinner).where(GiveawayWinner.order_id == order.id))

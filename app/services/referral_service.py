@@ -205,11 +205,15 @@ class ReferralService:
         self.db.commit()
         return referral, status_code
 
-    def handle_order_completed(self, order: Order) -> list[ReferralChance]:
+    def handle_order_completed(
+        self, order: Order, caller_owns_commit: bool = False
+    ) -> list[ReferralChance]:
         """Triggered when an order is completed/paid.
 
         Checks if the order author is an unconverted referee, evaluates minimum
         order threshold and anti-fraud checks, and unlocks Tier 2 (Gold) chances.
+
+        Supports caller-owned transaction semantics via caller_owns_commit=True.
         """
         cfg = self.get_settings()
         if not cfg.is_enabled or not cfg.tier2_enabled:
@@ -235,10 +239,13 @@ class ReferralService:
             )
             return []
 
-        # Anti-fraud: same payment wallet/phone number check
-        if cfg.anti_fraud_same_phone and order.payment and order.payment.wallet_number_last4:
+        # Anti-fraud: same payment wallet/phone number check.
+        # Subzone Wallet is an internal platform balance, NOT an external mobile wallet MSISDN.
+        # Skip anti-fraud same-phone matching entirely for subzone_wallet, and exclude "WLLT" from sentinel set.
+        is_internal_wallet = (order.payment is not None and order.payment.wallet_method == "subzone_wallet")
+        if not is_internal_wallet and cfg.anti_fraud_same_phone and order.payment and order.payment.wallet_number_last4:
             ref_last4 = order.payment.wallet_number_last4
-            if ref_last4 not in {"", "FREE", "STAR"}:
+            if ref_last4 not in {"", "FREE", "STAR", "WLLT"}:
                 # Check if the referrer ever used this exact wallet number
                 referrer_matching_order = self.db.scalar(
                     select(Order)
@@ -256,7 +263,10 @@ class ReferralService:
                         referral.referrer_id,
                     )
                     referral.status = "REJECTED"
-                    self.db.commit()
+                    if not caller_owns_commit:
+                        self.db.commit()
+                    else:
+                        self.db.flush()
                     return []
 
         now = utc_now()
@@ -296,8 +306,53 @@ class ReferralService:
             self.db.add(friend_chance)
             created_chances.append(friend_chance)
 
-        self.db.commit()
+        if not caller_owns_commit:
+            self.db.commit()
+        else:
+            self.db.flush()
         return created_chances
+
+    def settle_referral_ticket_reward(self, order: Order) -> CustomerTicket | None:
+        """Settle fulfillment-time referral loyalty ticket reward (Wallet Economy v2.7 — Phase 6).
+
+        Triggered exclusively when an order reaches terminal OrderStatus.FULFILLED.
+        Acquires Rank 6.5 row lock on Referral (with_for_update) to serialize reward grants.
+        Awards configured settings.referral_ticket_reward spendable tickets to the referrer.
+        """
+        if self.settings is None or self.settings.referral_ticket_reward <= 0:
+            return None
+
+        # Lock Referral at Rank 6.5
+        referral = self.db.scalar(
+            select(Referral)
+            .where(
+                (Referral.qualifying_order_id == order.id)
+                | (
+                    (Referral.referee_id == order.user_id)
+                    & (Referral.qualifying_order_id.is_(None))
+                )
+            )
+            .with_for_update()
+        )
+        if referral is None:
+            return None
+
+        if referral.qualifying_order_id is None:
+            referral.qualifying_order_id = order.id
+            referral.status = "CONVERTED"
+            referral.converted_at = utc_now()
+            self.db.flush()
+
+        from .ticket_service import TicketService
+
+        ticket_service = TicketService(self.db)
+        return ticket_service.earn_tickets(
+            customer_id=referral.referrer_id,
+            amount=self.settings.referral_ticket_reward,
+            source_type="REFERRAL_FULFILLED",
+            source_id=f"ref_order_{order.id}",
+            description=f"Referral reward for referee order #{order.internal_order_id}",
+        )
 
     def claim_chance(self, user_id: int, chance_id: int, chosen_box: int = 1) -> dict[str, Any]:
         """Claim a Lucky Box chance atomically.

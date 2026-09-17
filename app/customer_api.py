@@ -15,23 +15,30 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from .config import Settings, get_settings
 from .db import get_db
 from .models import (
     Category,
+    CustomerTicket,
+    CustomerTicketBalance,
     Giveaway,
     GiveawayTicket,
     GiveawayWinner,
+    LuckEvent,
+    LuckEventAttempt,
     Order,
     Payment,
     Product,
     PromoCode,
     ReferralChance,
     User,
+    UserWallet,
+    WalletTransaction,
+    WithdrawalRequest,
 )
 from .pricing import money
 from .providers.payment_gateway import Sha7nawyPaymentProvider
@@ -48,6 +55,24 @@ from .services.giveaway_service import AttemptResultType, GiveawayService
 from .services.orders import CheckoutError, OrderService
 from .services.promocode_service import PromoCodeService
 from .services.referral_service import ReferralService
+from .services.wallet_service import (
+    InsufficientFundsError,
+    WalletError,
+    WalletFrozenError,
+    WalletService,
+)
+from .services.withdrawal_service import (
+    ActiveWithdrawalExistsError,
+    CooldownActiveError,
+    DailyLimitExceededError,
+    IdempotencyConflictError as WithdrawalIdempotencyConflictError,
+    InvalidAmountError,
+    InvalidCurrencyError,
+    InvalidDestinationError,
+    InvalidStateTransitionError,
+    WithdrawalNotFoundError,
+    WithdrawalService,
+)
 from .state_machine import OrderStatus
 from .telegram_icons import get_product_custom_emoji_id, normalize_platform_name
 
@@ -155,10 +180,20 @@ class PromoValidateResponse(BaseModel):
 class MarketCheckoutRequest(BaseModel):
     product_id: int
     quantity: int = Field(default=1, ge=1, le=100)
-    wallet_method: str = Field(..., pattern=r"^(vf_cash|or_cash|et_cash)$")
-    wallet_number: str = Field(..., pattern=r"^\d{11}$")
+    wallet_method: str = Field(..., pattern=r"^(vf_cash|or_cash|et_cash|subzone_wallet)$")
+    wallet_number: str | None = None
     promocode: str | None = None
     collected_inputs: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("wallet_number")
+    @classmethod
+    def validate_wallet_number(cls, v: str | None, info: ValidationInfo) -> str | None:
+        wallet_method = info.data.get("wallet_method")
+        if wallet_method == "subzone_wallet":
+            return v or ""
+        if not v or not re.fullmatch(r"^\d{11}$", v.strip()):
+            raise ValueError("Wallet phone number must be exactly 11 digits")
+        return v.strip()
 
 
 class MarketCheckoutResponse(BaseModel):
@@ -657,10 +692,6 @@ def customer_checkout(
     Enforces server-computed pricing, profit margins, supplier capacity,
     and promo code validation.
     """
-    clean_phone = re.sub(r"\D", "", body.wallet_number)
-    if len(clean_phone) != 11:
-        raise HTTPException(status_code=400, detail="Wallet phone number must be exactly 11 digits")
-
     order_svc = OrderService(db, settings)
 
     try:
@@ -685,6 +716,28 @@ def customer_checkout(
         if body.collected_inputs:
             session.collected_inputs = dict(body.collected_inputs)
             db.commit()
+
+        if body.wallet_method == "subzone_wallet":
+            # Direct Wallet Checkout Path (One atomic DB transaction, Rank 1 -> 2 -> 5 -> 9)
+            order, payment = order_svc.checkout_with_wallet(session.id)
+            return MarketCheckoutResponse(
+                order_id=order.id,
+                internal_order_id=order.internal_order_id,
+                status=order.status,
+                customer_amount=payment.amount,
+                currency=payment.currency,
+                wallet_method=body.wallet_method,
+                wallet_number="SUBZONE_WALLET",
+                gateway_reference=None,
+                message="تم الدفع بنجاح من رصيد محفظتك وطلبك قيد التنفيذ.",
+                instructions="تم خصم قيمة الطلب من محفظتك وتأكيد الدفع فوراً.",
+                created_at=order.created_at,
+            )
+
+        # External Gateway Flow
+        clean_phone = re.sub(r"\D", "", body.wallet_number or "")
+        if len(clean_phone) != 11:
+            raise HTTPException(status_code=400, detail="Wallet phone number must be exactly 11 digits")
 
         # 5. Create Order from checkout session
         order = order_svc.create_order_from_checkout(session.id, clean_phone)
@@ -718,7 +771,7 @@ def customer_checkout(
             instructions=instructions,
             created_at=order.created_at,
         )
-    except CheckoutError as exc:
+    except (InsufficientFundsError, WalletError, CheckoutError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("customer_checkout_failed")
@@ -1149,3 +1202,723 @@ def get_active_campaign(
         "campaign": data,
         "won_prizes": won_prizes,
     }
+
+
+# ---------------------------------------------------------------------------
+# Luck Events & Wallet Economy v2.7 — Phase 4
+# ---------------------------------------------------------------------------
+
+from datetime import UTC
+from .security import RateLimiter
+from .services.luck_notifications import enqueue_luck_win_notification
+from .services.luck_service import (
+    AttemptConflictError,
+    AttemptWalletMismatchError,
+    IdempotencyConflictError,
+    InsufficientTicketsError,
+    LuckEventCompletedError,
+    LuckEventError,
+    LuckEventExhaustedError,
+    LuckEventNotActiveError,
+    LuckEventNotFoundError,
+    LuckEventService,
+    LuckEventTimeWindowError,
+    _ensure_utc,
+)
+from .services.ticket_service import TicketService
+from .services.wallet_service import WalletService
+
+UUIDV4_REGEX = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+)
+
+# Process-local sliding window rate limiter: 5 fresh plays / 60 seconds per customer per event
+luck_play_rate_limiter = RateLimiter(limit=5, window_seconds=60)
+
+
+class LuckEventListItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    description: str | None = None
+    status: str
+    ticket_cost: int
+    prize_amount: Decimal
+    currency: str
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    is_playable: bool
+    is_exhausted: bool
+
+
+class LuckEventDetail(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    description: str | None = None
+    status: str
+    ticket_cost: int
+    prize_amount: Decimal
+    currency: str
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    is_playable: bool
+    is_exhausted: bool
+    created_at: datetime | None = None
+
+
+class LuckPlayRequest(BaseModel):
+    attempt_id: str = Field(..., description="Client-generated UUIDv4 attempt ID")
+
+
+class LuckPlayResponse(BaseModel):
+    ok: bool = True
+    is_win: bool
+    attempt_id: str
+    event_id: int
+    event_name: str
+    tickets_burned: int
+    prize_amount: Decimal | None = None
+    currency: str
+    message: str
+
+
+class CustomerTicketBalanceResponse(BaseModel):
+    available_tickets: int
+    total_earned: int
+    total_spent: int
+
+
+class CustomerTicketItemResponse(BaseModel):
+    sequence: int
+    delta: int
+    balance_after: int
+    source_type: str
+    description: str | None = None
+    created_at: datetime
+
+
+class CustomerTicketHistoryResponse(BaseModel):
+    items: list[CustomerTicketItemResponse]
+    total: int
+    limit: int
+    offset: int
+
+
+class CustomerWalletResponse(BaseModel):
+    currency: str
+    balance: Decimal
+    total_earned: Decimal
+
+
+class CustomerWalletHistoryItem(BaseModel):
+    id: int
+    type: str
+    label: str
+    amount: Decimal
+    currency: str
+    created_at: datetime
+    description: str | None = None
+
+
+class CustomerWalletHistoryResponse(BaseModel):
+    items: list[CustomerWalletHistoryItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+
+def _compute_is_playable(event: LuckEvent) -> bool:
+    """Read-side derivation of is_playable using UTC half-open interval [starts_at, ends_at).
+
+    Intentional compatibility condition: Phase 4 read-side uses strict half-open:
+        now >= starts_at AND now < ends_at
+    At now == ends_at, is_playable is False.
+    (Authoritative Phase 3 play() accepts now == ends_at, which is preserved untouched).
+    """
+    now_utc = datetime.now(UTC)
+    starts_at_utc = _ensure_utc(event.starts_at)
+    ends_at_utc = _ensure_utc(event.ends_at)
+    return (
+        event.status == "ACTIVE"
+        and (starts_at_utc is None or now_utc >= starts_at_utc)
+        and (ends_at_utc is None or now_utc < ends_at_utc)
+    )
+
+
+def _build_play_response(attempt: LuckEventAttempt, event_name: str) -> LuckPlayResponse:
+    if attempt.is_win:
+        msg = (
+            f"🎉 تهانينا! لقد فزت بـ {attempt.prize_credited} {attempt.currency}!\n"
+            f"Congratulations! You won {attempt.prize_credited} {attempt.currency}!"
+        )
+        prize_amt = attempt.prize_credited
+    else:
+        msg = (
+            f"حظاً أوفر في المرة القادمة! تم استخدام {attempt.tickets_burned} تذاكر.\n"
+            f"Better luck next time! {attempt.tickets_burned} tickets used."
+        )
+        prize_amt = None
+
+    return LuckPlayResponse(
+        ok=True,
+        is_win=attempt.is_win,
+        attempt_id=attempt.attempt_id,
+        event_id=attempt.event_id,
+        event_name=event_name,
+        tickets_burned=attempt.tickets_burned,
+        prize_amount=prize_amt,
+        currency=attempt.currency,
+        message=msg,
+    )
+
+
+@router.get("/luck-events", response_model=list[LuckEventListItem])
+def list_luck_events(
+    customer: User | None = Depends(get_optional_customer),
+    db: Session = Depends(get_db),
+) -> list[LuckEventListItem]:
+    """List customer-visible luck events (ACTIVE, EXHAUSTED, COMPLETED).
+
+    Strict EGP contract: Only events with currency == 'EGP' are returned.
+    Non-EGP events are excluded from discovery.
+    """
+    stmt = (
+        select(LuckEvent)
+        .where(
+            LuckEvent.status.in_(["ACTIVE", "EXHAUSTED", "COMPLETED"]),
+            LuckEvent.currency == "EGP",
+        )
+        .order_by(
+            case((LuckEvent.status == "ACTIVE", 1), else_=2),
+            LuckEvent.created_at.desc(),
+        )
+        .limit(20)
+    )
+    events = list(db.scalars(stmt))
+    return [
+        LuckEventListItem(
+            id=e.id,
+            name=e.name,
+            description=e.description,
+            status=e.status,
+            ticket_cost=e.ticket_cost,
+            prize_amount=e.prize_amount,
+            currency=e.currency,
+            starts_at=e.starts_at,
+            ends_at=e.ends_at,
+            is_playable=_compute_is_playable(e),
+            is_exhausted=(e.status == "EXHAUSTED"),
+        )
+        for e in events
+    ]
+
+
+@router.get("/luck-events/{event_id}", response_model=LuckEventDetail)
+def get_luck_event_detail(
+    event_id: int,
+    customer: User | None = Depends(get_optional_customer),
+    db: Session = Depends(get_db),
+) -> LuckEventDetail:
+    """Retrieve details for a customer-visible luck event.
+
+    Returns 404 if event does not exist, status is not customer-visible, or currency != 'EGP'.
+    """
+    event = db.get(LuckEvent, event_id)
+    if not event or event.currency != "EGP" or event.status not in ("ACTIVE", "EXHAUSTED", "COMPLETED"):
+        raise HTTPException(
+            status_code=404,
+            detail="Event not found.",
+            headers={"X-Error-Code": "EVENT_NOT_FOUND"},
+        )
+    return LuckEventDetail(
+        id=event.id,
+        name=event.name,
+        description=event.description,
+        status=event.status,
+        ticket_cost=event.ticket_cost,
+        prize_amount=event.prize_amount,
+        currency=event.currency,
+        starts_at=event.starts_at,
+        ends_at=event.ends_at,
+        is_playable=_compute_is_playable(event),
+        is_exhausted=(event.status == "EXHAUSTED"),
+        created_at=event.created_at,
+    )
+
+
+@router.post("/luck-events/{event_id}/play", response_model=LuckPlayResponse)
+def play_luck_event(
+    event_id: int,
+    body: LuckPlayRequest,
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> LuckPlayResponse:
+    """Execute a play attempt on a luck event with idempotency, EGP contract, and rate limiting."""
+    # 1. Format validation (no DB call, no rate limit slot consumed)
+    if not UUIDV4_REGEX.match(body.attempt_id):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid attempt ID format.",
+            headers={"X-Error-Code": "INVALID_ATTEMPT_ID"},
+        )
+
+    # 2. Strict EGP contract & event existence pre-check (un-locked SELECT)
+    event_meta = db.get(LuckEvent, event_id)
+    if not event_meta:
+        raise HTTPException(
+            status_code=404,
+            detail="Event not found.",
+            headers={"X-Error-Code": "EVENT_NOT_FOUND"},
+        )
+    if event_meta.currency != "EGP":
+        raise HTTPException(
+            status_code=400,
+            detail="Only EGP luck events are supported.",
+            headers={"X-Error-Code": "UNSUPPORTED_CURRENCY"},
+        )
+
+    # 3. Idempotent pre-query (lightweight SELECT on indexed attempt_id)
+    existing = db.scalar(
+        select(LuckEventAttempt).where(LuckEventAttempt.attempt_id == body.attempt_id)
+    )
+    if existing is not None:
+        if existing.customer_id != customer.id or existing.event_id != event_id:
+            raise HTTPException(
+                status_code=409,
+                detail="This attempt ID is not valid for this event or customer.",
+                headers={"X-Error-Code": "ATTEMPT_CONFLICT"},
+            )
+        event_name = event_meta.name if event_meta else "Luck Event"
+        return _build_play_response(existing, event_name)
+
+    # 4. Rate limit check (applied only to fresh attempts)
+    play_key = f"luck_play:{customer.id}:{event_id}"
+    if not luck_play_rate_limiter.allow(play_key):
+        raise HTTPException(
+            status_code=429,
+            detail="Play rate limit exceeded. Please wait a moment.",
+            headers={"X-Error-Code": "RATE_LIMITED"},
+        )
+
+    # 5. Authoritative execution via LuckEventService
+    luck_svc = LuckEventService(db)
+    try:
+        attempt = luck_svc.play(customer.id, event_id, body.attempt_id)
+    except LuckEventNotFoundError:
+        raise HTTPException(
+            status_code=404,
+            detail="Event not found.",
+            headers={"X-Error-Code": "EVENT_NOT_FOUND"},
+        )
+    except LuckEventTimeWindowError:
+        raise HTTPException(
+            status_code=400,
+            detail="This event has not started yet.",
+            headers={"X-Error-Code": "EVENT_NOT_STARTED"},
+        )
+    except LuckEventCompletedError:
+        raise HTTPException(
+            status_code=400,
+            detail="This event has ended.",
+            headers={"X-Error-Code": "EVENT_COMPLETED"},
+        )
+    except LuckEventExhaustedError:
+        raise HTTPException(
+            status_code=400,
+            detail="All prizes have been distributed.",
+            headers={"X-Error-Code": "EVENT_EXHAUSTED"},
+        )
+    except LuckEventNotActiveError:
+        raise HTTPException(
+            status_code=400,
+            detail="This event is not currently active.",
+            headers={"X-Error-Code": "EVENT_NOT_ACTIVE"},
+        )
+    except InsufficientTicketsError:
+        raise HTTPException(
+            status_code=400,
+            detail="You don't have enough tickets to play.",
+            headers={"X-Error-Code": "INSUFFICIENT_TICKETS"},
+        )
+    except (AttemptConflictError, AttemptWalletMismatchError, IdempotencyConflictError):
+        raise HTTPException(
+            status_code=409,
+            detail="This attempt ID is not valid for this event or customer.",
+            headers={"X-Error-Code": "ATTEMPT_CONFLICT"},
+        )
+    except Exception:
+        logger.exception(
+            "luck_play_unexpected_error: attempt_id=%s event_id=%s customer_id=%s",
+            body.attempt_id,
+            event_id,
+            customer.id,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="An unexpected error occurred. Please retry.",
+            headers={"X-Error-Code": "INTERNAL_ERROR"},
+        )
+
+    # 6. Enqueue win notification in savepoint inside caller transaction
+    if attempt.is_win:
+        enqueue_luck_win_notification(db, attempt, customer, settings)
+
+    # 7. Single atomic commit
+    db.commit()
+    return _build_play_response(attempt, event_meta.name)
+
+
+@router.get("/me/tickets", response_model=CustomerTicketBalanceResponse)
+def get_customer_ticket_balance(
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+) -> CustomerTicketBalanceResponse:
+    """Retrieve ticket balance for authenticated customer."""
+    svc = TicketService(db)
+    balance = svc.get_or_create_balance(customer.id)
+    return CustomerTicketBalanceResponse(
+        available_tickets=balance.available_tickets,
+        total_earned=balance.total_earned_tickets,
+        total_spent=balance.total_spent_tickets,
+    )
+
+
+@router.get("/tickets/history", response_model=CustomerTicketHistoryResponse)
+@router.get("/me/tickets/history", response_model=CustomerTicketHistoryResponse)
+def get_customer_ticket_history(
+    limit: int = Query(default=20, ge=1, le=50),
+    offset: int = Query(default=0, ge=0),
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+) -> CustomerTicketHistoryResponse:
+    """Retrieve paginated ticket transaction history for authenticated customer."""
+    total = db.scalar(
+        select(func.count(CustomerTicket.id)).where(CustomerTicket.customer_id == customer.id)
+    ) or 0
+
+    tickets = list(
+        db.scalars(
+            select(CustomerTicket)
+            .where(CustomerTicket.customer_id == customer.id)
+            .order_by(CustomerTicket.ticket_sequence.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    )
+
+    items = [
+        CustomerTicketItemResponse(
+            sequence=t.ticket_sequence,
+            delta=t.delta,
+            balance_after=t.balance_after,
+            source_type=t.source_type,
+            description=t.description,
+            created_at=t.created_at,
+        )
+        for t in tickets
+    ]
+
+    return CustomerTicketHistoryResponse(
+        items=items,
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/me/wallet", response_model=CustomerWalletResponse)
+def get_customer_wallet(
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+) -> CustomerWalletResponse:
+    """Retrieve EGP wallet balance for authenticated customer."""
+    svc = WalletService(db)
+    wallet = svc.get_or_create_wallet(customer.id, "EGP")
+    return CustomerWalletResponse(
+        currency=wallet.currency,
+        balance=wallet.balance,
+        total_earned=wallet.total_earned,
+    )
+
+
+CUSTOMER_TRANSACTION_LABELS: dict[str, str] = {
+    "LUCK_EVENT_WIN": "مكافأة مسابقة الحظ",
+    "STORE_PURCHASE": "شراء من متجر ساب زون",
+    "ORDER_REFUND": "استرداد قيمة طلب",
+    "WITHDRAWAL_LOCK": "طلب سحب رصيد - قيد المعالجة",
+    "WITHDRAWAL_UNLOCK": "استعادة رصيد سحب ملغي",
+    "WITHDRAWAL_PAID": "اكتمال تحويل الرصيد",
+    "ADMIN_CREDIT": "إيداع تسوية إدارية",
+    "ADMIN_DEBIT": "خصم تسوية إدارية",
+}
+
+
+@router.get("/me/wallet/history", response_model=CustomerWalletHistoryResponse)
+def get_customer_wallet_history(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=50),
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+) -> CustomerWalletHistoryResponse:
+    """Retrieve customer's wallet transaction history (EGP only).
+
+    Strict customer isolation, pagination, newest first (wallet_sequence DESC).
+    Masks internal sequences, admin IDs, and raw ledger internals.
+    """
+    svc = WalletService(db)
+    wallet = svc.get_or_create_wallet(customer.id, "EGP")
+
+    q = select(WalletTransaction).where(
+        WalletTransaction.wallet_id == wallet.id,
+        WalletTransaction.customer_id == customer.id,
+        WalletTransaction.currency == "EGP",
+    )
+
+    total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
+    total_pages = max(1, -(-total // page_size)) if total > 0 else 1
+    offset = (page - 1) * page_size
+
+    tx_rows = list(
+        db.scalars(
+            q.order_by(WalletTransaction.wallet_sequence.desc())
+            .offset(offset)
+            .limit(page_size)
+        )
+    )
+
+    items: list[CustomerWalletHistoryItem] = []
+    for tx in tx_rows:
+        label = CUSTOMER_TRANSACTION_LABELS.get(tx.type, tx.type)
+        if tx.type == "WITHDRAWAL_PAID":
+            amt = -abs(tx.locked_delta)
+        elif tx.type in {"STORE_PURCHASE", "ADMIN_DEBIT", "WITHDRAWAL_LOCK"}:
+            amt = -abs(tx.available_delta)
+        else:
+            amt = abs(tx.available_delta)
+
+        items.append(
+            CustomerWalletHistoryItem(
+                id=tx.id,
+                type=tx.type,
+                label=label,
+                amount=amt,
+                currency=tx.currency,
+                created_at=tx.created_at,
+                description=tx.description,
+            )
+        )
+
+    return CustomerWalletHistoryResponse(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Wallet Economy v2.7 — Phase 7B: Customer EGP Wallet Withdrawals
+# ---------------------------------------------------------------------------
+
+
+class CustomerWithdrawalCreateRequest(BaseModel):
+    amount: Decimal = Field(..., description="Withdrawal amount in EGP (50.00 to 5,000.00)")
+    destination_type: str = Field(..., description="vodafone_cash, instapay, or bank_account")
+    destination_account: str = Field(..., description="Target mobile number, handle, or IBAN")
+    beneficiary_name: str | None = Field(default=None, description="Input-only beneficiary name for bank accounts")
+    idempotency_key: str = Field(..., description="Client-generated unique idempotency key")
+
+
+class CustomerWithdrawalItem(BaseModel):
+    id: int
+    internal_withdrawal_id: str
+    amount: Decimal
+    currency: str
+    status: str
+    destination_type: str
+    destination_account: str  # Always masked in customer payloads
+    created_at: datetime
+    updated_at: datetime
+    terminal_at: datetime | None = None
+
+
+class CustomerWithdrawalsResponse(BaseModel):
+    items: list[CustomerWithdrawalItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+@router.post("/me/withdrawals", status_code=status.HTTP_201_CREATED, response_model=CustomerWithdrawalItem)
+def create_customer_withdrawal(
+    payload: CustomerWithdrawalCreateRequest,
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+) -> CustomerWithdrawalItem:
+    """Submit a customer withdrawal request. Caller transaction owns single commit."""
+    service = WithdrawalService(db)
+    try:
+        withdrawal = service.request_withdrawal(
+            customer_id=customer.id,
+            amount=payload.amount,
+            destination_type=payload.destination_type,
+            destination_account=payload.destination_account,
+            client_idempotency_key=payload.idempotency_key,
+            beneficiary_name=payload.beneficiary_name,
+        )
+        db.commit()
+        db.refresh(withdrawal)
+        return CustomerWithdrawalItem(
+            id=withdrawal.id,
+            internal_withdrawal_id=withdrawal.internal_withdrawal_id,
+            amount=withdrawal.amount,
+            currency=withdrawal.currency,
+            status=withdrawal.status,
+            destination_type=withdrawal.destination_type,
+            destination_account=withdrawal.masked_destination_account,
+            created_at=withdrawal.created_at,
+            updated_at=withdrawal.updated_at,
+            terminal_at=withdrawal.terminal_at,
+        )
+    except (
+        ActiveWithdrawalExistsError,
+        DailyLimitExceededError,
+        CooldownActiveError,
+        InvalidAmountError,
+        InvalidCurrencyError,
+        InvalidDestinationError,
+        InsufficientFundsError,
+    ) as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    except (IdempotencyConflictError, WithdrawalIdempotencyConflictError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except Exception:
+        db.rollback()
+        raise
+
+
+@router.get("/me/withdrawals", response_model=CustomerWithdrawalsResponse)
+def list_customer_withdrawals(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=50),
+    status_filter: str | None = Query(default=None, alias="status"),
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+) -> CustomerWithdrawalsResponse:
+    """Retrieve customer's withdrawal history (masked destination accounts)."""
+    q = select(WithdrawalRequest).where(WithdrawalRequest.customer_id == customer.id)
+    if status_filter:
+        q = q.where(WithdrawalRequest.status == status_filter.strip().upper())
+
+    total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
+    total_pages = max(1, -(-total // page_size)) if total > 0 else 1
+    offset = (page - 1) * page_size
+
+    rows = list(
+        db.scalars(
+            q.order_by(WithdrawalRequest.created_at.desc())
+            .offset(offset)
+            .limit(page_size)
+        )
+    )
+
+    items = [
+        CustomerWithdrawalItem(
+            id=w.id,
+            internal_withdrawal_id=w.internal_withdrawal_id,
+            amount=w.amount,
+            currency=w.currency,
+            status=w.status,
+            destination_type=w.destination_type,
+            destination_account=w.masked_destination_account,
+            created_at=w.created_at,
+            updated_at=w.updated_at,
+            terminal_at=w.terminal_at,
+        )
+        for w in rows
+    ]
+
+    return CustomerWithdrawalsResponse(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+    )
+
+
+@router.get("/me/withdrawals/{id}", response_model=CustomerWithdrawalItem)
+def get_customer_withdrawal_detail(
+    id: int,
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+) -> CustomerWithdrawalItem:
+    """Retrieve detail of a specific customer withdrawal (masked destination account)."""
+    withdrawal = db.execute(
+        select(WithdrawalRequest).where(
+            WithdrawalRequest.id == id,
+            WithdrawalRequest.customer_id == customer.id,
+        )
+    ).scalar_one_or_none()
+    if not withdrawal:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Withdrawal #{id} not found.")
+
+    return CustomerWithdrawalItem(
+        id=withdrawal.id,
+        internal_withdrawal_id=withdrawal.internal_withdrawal_id,
+        amount=withdrawal.amount,
+        currency=withdrawal.currency,
+        status=withdrawal.status,
+        destination_type=withdrawal.destination_type,
+        destination_account=withdrawal.masked_destination_account,
+        created_at=withdrawal.created_at,
+        updated_at=withdrawal.updated_at,
+        terminal_at=withdrawal.terminal_at,
+    )
+
+
+@router.post("/me/withdrawals/{id}/cancel", response_model=CustomerWithdrawalItem)
+def cancel_customer_withdrawal(
+    id: int,
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+) -> CustomerWithdrawalItem:
+    """Cancel a customer's own REQUESTED withdrawal and release locked balance."""
+    service = WithdrawalService(db)
+    try:
+        withdrawal = service.cancel_withdrawal(customer_id=customer.id, withdrawal_id=id)
+        db.commit()
+        db.refresh(withdrawal)
+        return CustomerWithdrawalItem(
+            id=withdrawal.id,
+            internal_withdrawal_id=withdrawal.internal_withdrawal_id,
+            amount=withdrawal.amount,
+            currency=withdrawal.currency,
+            status=withdrawal.status,
+            destination_type=withdrawal.destination_type,
+            destination_account=withdrawal.masked_destination_account,
+            created_at=withdrawal.created_at,
+            updated_at=withdrawal.updated_at,
+            terminal_at=withdrawal.terminal_at,
+        )
+    except WithdrawalNotFoundError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except InvalidStateTransitionError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except Exception:
+        db.rollback()
+        raise
+
+

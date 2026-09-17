@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from functools import lru_cache
 from typing import Any
 
@@ -16,6 +17,11 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./subzone.db"
     auto_create_tables: bool = False
     log_level: str = "INFO"
+
+    # ---- Wallet Economy v2.7 — Phase 6 (Ticket Earning & Store Events) ----
+    ticket_earning_enabled: bool = Field(default=True)
+    ticket_earning_egp_per_ticket: Decimal = Field(default=Decimal("50.00"), gt=0)
+    referral_ticket_reward: int = Field(default=2, ge=0)
 
     telegram_bot_token: str = ""
     telegram_mode: str = "polling"

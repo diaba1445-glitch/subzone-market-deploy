@@ -4,12 +4,12 @@ import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { TelegramProvider, useTelegram } from "@/context/TelegramContext";
-import { ShoppingBag, Package, Gift, Trophy, Globe } from "lucide-react";
+import { ShoppingBag, Package, Gift, Trophy, Globe, Wallet } from "lucide-react";
 import clsx from "clsx";
 
 function MarketBottomNav() {
   const pathname = usePathname();
-  const { t, lang, setLang, haptic } = useTelegram();
+  const { t, lang, setLang, haptic, isRTL } = useTelegram();
 
   const navItems = [
     {
@@ -19,16 +19,22 @@ function MarketBottomNav() {
       active: pathname === "/market",
     },
     {
-      href: "/market/giveaways",
-      label: t("nav_giveaways"),
+      href: "/market/luck",
+      label: isRTL ? "الحظ" : "Luck",
       icon: Trophy,
-      active: pathname.startsWith("/market/giveaways"),
+      active: pathname.startsWith("/market/luck") || pathname.startsWith("/market/giveaways"),
     },
     {
       href: "/market/orders",
       label: t("nav_orders"),
       icon: Package,
       active: pathname.startsWith("/market/orders"),
+    },
+    {
+      href: "/market/wallet",
+      label: isRTL ? "المحفظة" : "Wallet",
+      icon: Wallet,
+      active: pathname.startsWith("/market/wallet"),
     },
     {
       href: "/market/account",
@@ -39,8 +45,8 @@ function MarketBottomNav() {
   ];
 
   return (
-    <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[#0c101a]/95 backdrop-blur-xl border-t border-slate-800/80 px-3 py-2 safe-area-bottom">
-      <div className="max-w-md mx-auto grid grid-cols-4 gap-1">
+    <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[#0c101a]/95 backdrop-blur-xl border-t border-slate-800/80 px-2 py-2 safe-area-bottom">
+      <div className="max-w-md mx-auto grid grid-cols-5 gap-1">
         {navItems.map((item) => {
           const Icon = item.icon;
           return (

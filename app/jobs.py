@@ -205,6 +205,34 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
             finally:
                 db.close()
 
+        # ---- Luck Event Winner Notification Delivery Worker (Phase 4) ----
+        if sender:
+            db = SessionLocal()
+            try:
+                from .services.luck_notifications import deliver_pending_luck_notifications
+                await deliver_pending_luck_notifications(db, sender, settings)
+            except Exception:
+                logger.exception("luck_winner_notification_worker_failed")
+            finally:
+                db.close()
+
+        # ---- Customer & Operations Withdrawal Notification Delivery Worker (Phase 8) ----
+        if sender or settings.effective_support_group_chat_id():
+            db = SessionLocal()
+            try:
+                from .services.withdrawal_notifications import deliver_pending_withdrawal_notifications
+                support_client = None
+                if settings.effective_support_group_chat_id():
+                    token = settings.support_bot_token or settings.telegram_bot_token
+                    if token:
+                        from .support_bot import SupportTelegramClient
+                        support_client = SupportTelegramClient(token)
+                await deliver_pending_withdrawal_notifications(db, sender, settings, support_client=support_client)
+            except Exception:
+                logger.exception("withdrawal_notification_worker_failed")
+            finally:
+                db.close()
+
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=settings.fulfillment_poll_seconds)
         except asyncio.TimeoutError:

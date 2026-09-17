@@ -4,8 +4,8 @@ import React from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { getCustomer } from "@/lib/api/customers";
-import { AdminCustomerDetail, AdminCustomerOrderSummary } from "@/types/models";
+import { getCustomer, getCustomerWallet } from "@/lib/api/customers";
+import { AdminCustomerDetail, AdminCustomerOrderSummary, AdminCustomerWalletDetail } from "@/types/models";
 import { formatMoney, formatDate } from "@/lib/utils";
 import { getOrderStatusBadgeVariant } from "@/components/orders/OrderTransitionDialog";
 import { Button } from "@/components/ui/Button";
@@ -25,6 +25,9 @@ import {
   Clock,
   ChevronRight,
   AlertTriangle,
+  Wallet,
+  ArrowDownLeft,
+  ArrowUpRight,
 } from "lucide-react";
 
 export default function CustomerDetailPage() {
@@ -41,6 +44,16 @@ export default function CustomerDetailPage() {
   } = useQuery<AdminCustomerDetail>({
     queryKey: ["customer", customerId],
     queryFn: () => getCustomer(customerId),
+    enabled: !isNaN(customerId) && customerId > 0,
+  });
+
+  const {
+    data: walletDetail,
+    isLoading: isWalletLoading,
+    refetch: refetchWallet,
+  } = useQuery<AdminCustomerWalletDetail>({
+    queryKey: ["customer-wallet", customerId],
+    queryFn: () => getCustomerWallet(customerId),
     enabled: !isNaN(customerId) && customerId > 0,
   });
 
@@ -115,11 +128,14 @@ export default function CustomerDetailPage() {
         <Button
           variant="outline"
           size="sm"
-          onClick={() => refetch()}
-          disabled={isFetching}
+          onClick={() => {
+            refetch();
+            refetchWallet();
+          }}
+          disabled={isFetching || isWalletLoading}
           className="h-8 px-2.5 text-slate-300 hover:text-white text-xs self-start sm:self-auto"
         >
-          <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${isFetching ? "animate-spin text-emerald-400" : ""}`} />
+          <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${isFetching || isWalletLoading ? "animate-spin text-emerald-400" : ""}`} />
           <span>Refresh</span>
         </Button>
       </div>
@@ -296,6 +312,137 @@ export default function CustomerDetailPage() {
             <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
               <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Last Activity Timestamp</span>
               <span className="text-slate-300 whitespace-nowrap">{formatDate(customer.last_activity_at)}</span>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Customer Subzone Wallet Overview & Transactions */}
+      <Card className="border-slate-800 bg-slate-900/80 overflow-hidden">
+        <CardHeader className="border-b border-slate-800 bg-slate-950/30">
+          <div className="flex items-center justify-between">
+            <div>
+              <CardTitle className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                <Wallet className="w-4 h-4 text-indigo-400" />
+                <span>Customer Subzone Wallet (Financial Ledger)</span>
+              </CardTitle>
+              <CardDescription className="text-xs text-slate-400">
+                Server-enforced balance derived from immutable financial ledger transactions.
+              </CardDescription>
+            </div>
+            {walletDetail?.wallet && (
+              <Badge variant="success" className="font-mono text-xs">
+                Active Wallet
+              </Badge>
+            )}
+          </div>
+        </CardHeader>
+
+        <CardContent className="p-5 space-y-5">
+          {/* Wallet Balances Summary Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
+              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Available Balance</span>
+              <span className="font-mono text-base text-emerald-400 font-bold">
+                {formatMoney(walletDetail?.wallet?.balance ?? 0, "EGP")}
+              </span>
+            </div>
+
+            <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
+              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Locked Balance</span>
+              <span className="font-mono text-base text-amber-400 font-bold">
+                {formatMoney(walletDetail?.wallet?.locked_balance ?? 0, "EGP")}
+              </span>
+            </div>
+
+            <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
+              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Total Earned</span>
+              <span className="font-mono text-base text-indigo-300 font-bold">
+                {formatMoney(walletDetail?.wallet?.total_earned ?? 0, "EGP")}
+              </span>
+            </div>
+
+            <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
+              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Total Spent</span>
+              <span className="font-mono text-base text-rose-300 font-bold">
+                {formatMoney(walletDetail?.wallet?.total_spent ?? 0, "EGP")}
+              </span>
+            </div>
+
+            <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800">
+              <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Total Withdrawn</span>
+              <span className="font-mono text-base text-slate-400 font-bold">
+                {formatMoney(walletDetail?.wallet?.total_withdrawn ?? 0, "EGP")}
+              </span>
+            </div>
+          </div>
+
+          {/* Recent Wallet Transactions Table */}
+          <div className="border border-slate-800/80 rounded-xl overflow-hidden">
+            <div className="px-4 py-2.5 bg-slate-950/50 border-b border-slate-800 flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-300">Recent Wallet Ledger Entries (Last 50)</span>
+              <span className="text-[11px] text-slate-500 font-mono">
+                {walletDetail?.recent_transactions.length ?? 0} transaction(s)
+              </span>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 bg-slate-950/30 text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
+                    <th className="px-4 py-2.5">Seq #</th>
+                    <th className="px-4 py-2.5">Date (UTC)</th>
+                    <th className="px-4 py-2.5">Type</th>
+                    <th className="px-4 py-2.5">Amount</th>
+                    <th className="px-4 py-2.5">Balance After</th>
+                    <th className="px-4 py-2.5">Reference</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60 text-xs font-mono">
+                  {isWalletLoading ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-slate-500 text-xs font-sans">
+                        Loading wallet transactions...
+                      </td>
+                    </tr>
+                  ) : !walletDetail || walletDetail.recent_transactions.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-slate-500 text-xs font-sans">
+                        No wallet transactions recorded for this customer.
+                      </td>
+                    </tr>
+                  ) : (
+                    walletDetail.recent_transactions.map((tx) => {
+                      const deltaNum = Number(tx.available_delta);
+                      const isCredit = deltaNum > 0;
+                      return (
+                        <tr key={tx.id} className="hover:bg-slate-800/30 transition-colors">
+                          <td className="px-4 py-2.5 text-slate-400">#{tx.wallet_sequence}</td>
+                          <td className="px-4 py-2.5 text-slate-400 text-[11px] whitespace-nowrap">
+                            {formatDate(tx.created_at)}
+                          </td>
+                          <td className="px-4 py-2.5 font-sans">
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 border border-slate-700 text-slate-200">
+                              {tx.type}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2.5 whitespace-nowrap font-semibold">
+                            <span className={isCredit ? "text-emerald-400" : "text-rose-400"}>
+                              {isCredit ? `+${deltaNum.toFixed(2)}` : deltaNum.toFixed(2)} EGP
+                            </span>
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-300 whitespace-nowrap">
+                            {formatMoney(tx.balance_after, "EGP")}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-400 text-[11px]">
+                            {tx.reference_type ? `${tx.reference_type}:${tx.reference_id}` : "—"}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </CardContent>
