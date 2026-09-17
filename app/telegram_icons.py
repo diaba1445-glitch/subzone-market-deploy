@@ -98,6 +98,7 @@ _PLATFORM_KEYWORDS: list[tuple[str, str]] = [
     ("cap_cut", "capcut"),
     ("cap cut", "capcut"),
     ("gemini", "gemini"),
+    ("google", "gemini"),
     ("mobbin", "mobbin"),
     ("linear", "linear"),
     ("gamma", "gamma"),
@@ -105,7 +106,68 @@ _PLATFORM_KEYWORDS: list[tuple[str, str]] = [
     ("warp", "warp"),
     ("bolt", "bolt"),
     ("n8n", "n8n"),
+    ("chatgpt", "chatgpt"),
+    ("chat_gpt", "chatgpt"),
+    ("chat gpt", "chatgpt"),
+    ("openai", "chatgpt"),
+    ("gpt", "chatgpt"),
+    ("claude", "claude"),
+    ("anthropic", "claude"),
+    ("cursor", "cursor"),
+    ("grok", "grok"),
+    ("midjourney", "midjourney"),
+    ("canva", "canva"),
+    ("spotify", "spotify"),
+    ("netflix", "netflix"),
 ]
+
+
+# Curated high quality product cover visuals (parity with marketplace catalog)
+PLATFORM_COVER_IMAGES: dict[str, str] = {
+    "gemini": "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=600&auto=format&fit=crop&q=80",
+    "chatgpt": "https://images.unsplash.com/photo-1677442136019-21780efad99a?w=600&auto=format&fit=crop&q=80",
+    "capcut": "https://images.unsplash.com/photo-1574717024653-61fd2cf4d44d?w=600&auto=format&fit=crop&q=80",
+    "claude": "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=600&auto=format&fit=crop&q=80",
+    "cursor": "https://images.unsplash.com/photo-1555066931-4365d14bab8c?w=600&auto=format&fit=crop&q=80",
+    "elevenlabs": "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=600&auto=format&fit=crop&q=80",
+    "elyum": "https://images.unsplash.com/photo-1620712943543-bcc4688e7485?w=600&auto=format&fit=crop&q=80",
+    "notion": "https://images.unsplash.com/photo-1517842645767-c639042777db?w=600&auto=format&fit=crop&q=80",
+    "grok": "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=600&auto=format&fit=crop&q=80",
+    "midjourney": "https://images.unsplash.com/photo-1634017839464-5c339ebe3cb4?w=600&auto=format&fit=crop&q=80",
+    "canva": "https://images.unsplash.com/photo-1626785774573-4b799315345d?w=600&auto=format&fit=crop&q=80",
+    "spotify": "https://images.unsplash.com/photo-1614680376593-902f749f7ffc?w=600&auto=format&fit=crop&q=80",
+    "netflix": "https://images.unsplash.com/photo-1574375927938-d5a98e8ffe85?w=600&auto=format&fit=crop&q=80",
+    "replit": "https://images.unsplash.com/photo-1555066931-4365d14bab8c?w=600&auto=format&fit=crop&q=80",
+    "lovable": "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=600&auto=format&fit=crop&q=80",
+    "gamma": "https://images.unsplash.com/photo-1551288049-bebda4e38f71?w=600&auto=format&fit=crop&q=80",
+    "descript": "https://images.unsplash.com/photo-1590602847861-f357a9332bbc?w=600&auto=format&fit=crop&q=80",
+    "quillbot": "https://images.unsplash.com/photo-1455390582262-044cdead277a?w=600&auto=format&fit=crop&q=80",
+    "supabase": "https://images.unsplash.com/photo-1558494949-ef010cbdcc31?w=600&auto=format&fit=crop&q=80",
+    "posthog": "https://images.unsplash.com/photo-1551288049-bebda4e38f71?w=600&auto=format&fit=crop&q=80",
+    "warp": "https://images.unsplash.com/photo-1629654297299-c8506221ca97?w=600&auto=format&fit=crop&q=80",
+    "granola": "https://images.unsplash.com/photo-1517842645767-c639042777db?w=600&auto=format&fit=crop&q=80",
+    "mobbin": "https://images.unsplash.com/photo-1507238691740-187a5b1d37b8?w=600&auto=format&fit=crop&q=80",
+    "runway": "https://images.unsplash.com/photo-1574717024653-61fd2cf4d44d?w=600&auto=format&fit=crop&q=80",
+    "framer": "https://images.unsplash.com/photo-1507238691740-187a5b1d37b8?w=600&auto=format&fit=crop&q=80",
+    "linear": "https://images.unsplash.com/photo-1555066931-4365d14bab8c?w=600&auto=format&fit=crop&q=80",
+}
+
+
+def get_platform_cover_image(product_name: str | None) -> str | None:
+    """Resolve a product name to its standard high quality cover photo.
+
+    Returns None if no specific platform brand is recognized.
+    """
+    if not product_name:
+        return None
+    platform = normalize_platform_name(product_name)
+    if platform and platform in PLATFORM_COVER_IMAGES:
+        return PLATFORM_COVER_IMAGES[platform]
+    lower = product_name.lower().strip()
+    for key, url in PLATFORM_COVER_IMAGES.items():
+        if key.replace("_", " ") in lower or key in lower:
+            return url
+    return None
 
 
 def normalize_platform_name(product_name: str) -> str | None:

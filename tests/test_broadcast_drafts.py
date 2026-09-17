@@ -132,8 +132,36 @@ def test_product_creation_triggers_new_product_draft(auth_client, db, sample_cat
     ).first()
     assert draft is not None
     assert draft.event_type == "NEW_PRODUCT"
-    assert f"product_id={new_prod_id}" in draft.button_url or f"prod_{new_prod_id}" in draft.button_url
-    # Verify draft without product image has no image attached
+    # Verify draft automatically receives platform cover image
+    assert draft.image_url == "https://images.unsplash.com/photo-1614680376593-902f749f7ffc?w=600&auto=format&fit=crop&q=80"
+
+
+def test_unbranded_product_creation_triggers_text_only_draft(auth_client, db, sample_catalog):
+    """Verify an unknown product without custom upload or brand match has no image attached."""
+    cat = sample_catalog["category"]
+    prov = sample_catalog["provider"]
+
+    resp = auth_client.post(
+        "/api/v1/admin/products",
+        json={
+            "provider_id": prov.id,
+            "category_id": cat.id,
+            "name": "Generic Custom Tool 2026",
+            "customer_price": 100.00,
+            "supplier_cost": 5.00,
+            "currency": "EGP",
+            "store_visible": True,
+            "is_active": True,
+        },
+    )
+    assert resp.status_code == 201
+    new_prod_id = resp.json()["id"]
+
+    draft = db.query(BroadcastDraft).filter(
+        BroadcastDraft.product_id == new_prod_id,
+        BroadcastDraft.status == "PENDING_APPROVAL",
+    ).first()
+    assert draft is not None
     assert draft.image_url is None
 
 

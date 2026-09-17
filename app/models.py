@@ -165,9 +165,19 @@ class Product(Base):
 
     @property
     def broadcast_image_url(self) -> str | None:
-        """Fixed broadcast image URL stored in product_metadata, with image_url fallback."""
+        """Fixed broadcast image URL stored in product_metadata, with automatic platform visual fallback."""
         meta = self.product_metadata or {}
-        return meta.get("broadcast_image_url") or meta.get("image_url") or meta.get("banner_url")
+        explicit = (
+            meta.get("broadcast_image_url")
+            or meta.get("image_url")
+            or meta.get("banner_url")
+            or meta.get("cover_image_url")
+        )
+        if explicit and isinstance(explicit, str) and explicit.strip():
+            return explicit.strip()
+
+        from .telegram_icons import get_platform_cover_image
+        return get_platform_cover_image(self.display_name or self.name)
 
     @property
     def is_featured(self) -> bool:

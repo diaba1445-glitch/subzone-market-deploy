@@ -650,13 +650,22 @@ async def preview_broadcast_draft(
     reply_markup = _build_reply_markup(draft.button_text, draft.button_url, settings=settings)
     tg_client = TelegramClient(settings)
 
+    # If draft has no image attached, automatically link it from the product
+    image_url_to_send = draft.image_url.strip() if draft.image_url else None
+    if not image_url_to_send and draft.product_id:
+        product = db.get(Product, draft.product_id)
+        if product and product.broadcast_image_url:
+            image_url_to_send = product.broadcast_image_url.strip()
+            draft.image_url = image_url_to_send
+            db.commit()
+
     warning: str | None = None
-    has_image = bool(draft.image_url)
+    has_image = bool(image_url_to_send)
 
     try:
-        if draft.image_url:
+        if image_url_to_send:
             try:
-                tg_client.send_photo(target_tg_id, photo=draft.image_url.strip(), caption=draft.message_text, reply_markup=reply_markup)
+                tg_client.send_photo(target_tg_id, photo=image_url_to_send, caption=draft.message_text, reply_markup=reply_markup)
             except Exception as photo_exc:
                 err_text = str(photo_exc)
                 if "failed to get HTTP URL content" in err_text or "404" in err_text or "not found" in err_text.lower():

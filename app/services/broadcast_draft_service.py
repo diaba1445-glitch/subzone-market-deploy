@@ -214,25 +214,8 @@ class BroadcastDraftService:
             deep_link = f"https://t.me/{bot_username}?start=prod_{product.id}" if bot_username else "https://t.me/"
             store_link = f"https://t.me/{bot_username}?start=store" if bot_username else "https://t.me/"
 
-        # Product image if available in metadata (prioritizes fixed broadcast_image_url)
-        meta = product.product_metadata or {}
-        candidate_image = meta.get("broadcast_image_url") or meta.get("image_url") or meta.get("banner_url")
-        image_url: str | None = None
-        if candidate_image and candidate_image.strip():
-            cand = candidate_image.strip()
-            # If candidate references an uploaded asset, verify it actually resolves on disk/DB
-            if "/uploads/" in cand or cand.startswith("uploads/"):
-                subpath = cand.split("uploads/")[-1].split("?")[0].lstrip("/\\")
-                try:
-                    from .image_storage import resolve_image_asset
-                    resolve_image_asset(subpath, upload_dir=getattr(self.settings, "upload_dir", None))
-                    image_url = cand
-                except Exception:
-                    logger.info("Product %s image %s could not be resolved; sending text only", product.id, cand)
-                    image_url = None
-            else:
-                image_url = cand
-
+        # Product image: prioritizes explicit product cover image, with automatic platform visual fallback
+        image_url = product.broadcast_image_url
 
         return {
             "product_name": product.display_name,
@@ -560,8 +543,7 @@ class BroadcastDraftService:
         draft.message_text = self._render(preset.template_text, ctx)
         draft.button_text = self._render(preset.button_text_template, ctx)
         draft.button_url = ctx["deep_link"]
-        if ctx["image_url"]:
-            draft.image_url = ctx["image_url"]
+        draft.image_url = ctx["image_url"]
 
         snap["current_price"] = str(product.customer_price)
         snap["product_name"] = product.display_name
@@ -632,6 +614,12 @@ class BroadcastDraftService:
         sent_count = 0
         fail_count = 0
         photo_payload = draft.image_url.strip() if draft.image_url else None
+        if not photo_payload and draft.product_id:
+            product = self.db.get(Product, draft.product_id)
+            if product and product.broadcast_image_url:
+                photo_payload = product.broadcast_image_url.strip()
+                draft.image_url = photo_payload
+                self.db.commit()
         photo_fallback_text = False
 
         for target_id in user_ids:
