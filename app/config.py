@@ -143,12 +143,37 @@ class Settings(BaseSettings):
     telegram_miniapp_jwt_secret: str = ""
     telegram_login_ticket_ttl_seconds: int = Field(default=90, ge=30, le=300)
 
+    upload_dir: str = "uploads"
+    upload_max_bytes: int = 10 * 1024 * 1024  # 10 MB maximum upload size
+
     def get_effective_miniapp_url(self) -> str:
+        raw = ""
         if self.telegram_miniapp_url and self.telegram_miniapp_url.strip():
-            return self.telegram_miniapp_url.strip().rstrip("/")
-        if self.admin_dashboard_url and self.admin_dashboard_url.strip():
-            return f"{self.admin_dashboard_url.strip().rstrip('/')}/market"
-        return ""
+            raw = self.telegram_miniapp_url.strip().rstrip("/")
+        elif self.admin_dashboard_url and self.admin_dashboard_url.strip():
+            raw = self.admin_dashboard_url.strip().rstrip("/")
+
+        if not raw:
+            return ""
+
+        from urllib.parse import urlparse, urlunparse
+        parsed = urlparse(raw)
+        path = parsed.path.rstrip("/")
+
+        segments = [s for s in path.split("/") if s]
+        cleaned_segments: list[str] = []
+        for s in segments:
+            if s == "wallet":
+                continue
+            if s == "market" and cleaned_segments and cleaned_segments[-1] == "market":
+                continue
+            cleaned_segments.append(s)
+
+        if not cleaned_segments or cleaned_segments[-1] != "market":
+            cleaned_segments.append("market")
+
+        path = "/" + "/".join(cleaned_segments)
+        return urlunparse(parsed._replace(path=path))
 
     admin_login_rate_limit_requests: int = Field(default=5, ge=1)
     admin_login_rate_limit_window_seconds: int = Field(default=60, ge=1)

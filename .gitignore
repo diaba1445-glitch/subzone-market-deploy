@@ -23,3 +23,5 @@ telegram_bot_credentials/
 *credentials*.txt
 *token*.txt
 *API_KEY*.txt
+uploads/*
+!uploads/.gitkeep

@@ -69,7 +69,7 @@ export default function MarketHomePage() {
   }, []);
 
   const filteredProducts = useMemo(() => {
-    return products.filter((p) => {
+    const list = products.filter((p) => {
       const matchCategory =
         selectedCategory === null || p.category_id === selectedCategory;
       const term = searchQuery.toLowerCase().trim();
@@ -80,13 +80,18 @@ export default function MarketHomePage() {
         (p.category_name && p.category_name.toLowerCase().includes(term));
       return matchCategory && matchSearch;
     });
+
+    // Stably demote sold-out products while preserving display_order
+    return [...list].sort((a, b) => {
+      const aInStock = a.in_stock && a.available_quantity > 0 ? 0 : 1;
+      const bInStock = b.in_stock && b.available_quantity > 0 ? 0 : 1;
+      return aInStock - bInStock;
+    });
   }, [products, selectedCategory, searchQuery]);
 
-  // Featured Hero "Today's Pick" (Admin-selected products with fallback to top products)
+  // Featured Hero "Today's Pick" (strictly admin-selected products with is_featured === true)
   const featuredProducts = useMemo(() => {
-    const explicit = products.filter((p) => p.is_featured);
-    if (explicit.length > 0) return explicit;
-    return products.slice(0, 4);
+    return products.filter((p) => p.is_featured);
   }, [products]);
 
   const [currentSlide, setCurrentSlide] = useState(0);
@@ -322,17 +327,54 @@ export default function MarketHomePage() {
                   </p>
                 </div>
 
-                {/* Bottom Row: Clean Buy Button matching Verifier Bot style */}
-                <div className="relative z-10 flex items-center justify-end pt-1">
+                {/* Bottom Row: Stock Indicator Pill + Clean Buy Button */}
+                <div className="relative z-10 flex items-center justify-between pt-1">
+                  {/* Stock status indicator pill */}
+                  <div>
+                    {!prod.in_stock || prod.available_quantity <= 0 ? (
+                      <span className="inline-flex items-center gap-1.5 text-[10px] text-rose-300 bg-black/60 backdrop-blur-md px-2.5 py-1 rounded-full border border-rose-500/30 font-semibold shadow-sm">
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
+                        <span>{isRTL ? "نفد" : "Sold out"}</span>
+                      </span>
+                    ) : prod.available_quantity <= 10 ? (
+                      <span className="inline-flex items-center gap-1.5 text-[10px] text-amber-300 bg-black/60 backdrop-blur-md px-2.5 py-1 rounded-full border border-amber-500/35 font-semibold shadow-sm">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                        <span>
+                          {prod.available_quantity} {isRTL ? "متبقي" : "left"}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 text-[10px] text-emerald-300 bg-black/60 backdrop-blur-md px-2.5 py-1 rounded-full border border-emerald-500/30 font-semibold shadow-sm">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                        <span>
+                          {prod.available_quantity} {isRTL ? "متوفر" : "in stock"}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleOpenProduct(prod);
                     }}
-                    className="px-5 py-2 rounded-full bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-bold text-xs shadow-lg shadow-blue-600/40 flex items-center gap-1.5 transition-all"
+                    className={clsx(
+                      "px-5 py-2 rounded-full font-bold text-xs shadow-lg flex items-center gap-1.5 transition-all active:scale-95",
+                      !prod.in_stock || prod.available_quantity <= 0
+                        ? "bg-slate-800 text-slate-400 border border-white/10"
+                        : "bg-blue-600 hover:bg-blue-500 text-white shadow-blue-600/40"
+                    )}
                   >
-                    <span>{isRTL ? "طلب الآن" : "Buy now"}</span>
+                    <span>
+                      {!prod.in_stock || prod.available_quantity <= 0
+                        ? isRTL
+                          ? "نفد الكمية"
+                          : "Sold out"
+                        : isRTL
+                        ? "طلب الآن"
+                        : "Buy now"}
+                    </span>
                     <span>•</span>
                     <span>
                       {parseFloat(prod.price).toFixed(0)} {t("currency_egp")}

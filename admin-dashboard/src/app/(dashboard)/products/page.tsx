@@ -27,6 +27,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { ConditionedApprovalModal } from "@/components/approvals/ConditionedApprovalModal";
 import { TodaysPickManagerModal } from "@/components/products/TodaysPickManagerModal";
+import { ImageUploadInput } from "@/components/ui/ImageUploadInput";
 import {
   Package,
   Plus,
@@ -1396,31 +1397,13 @@ export default function ProductsPage() {
             />
           </div>
 
-          <div className="space-y-1.5">
-            <Input
-              label="Fixed Broadcast Image URL (Optional)"
-              type="url"
-              placeholder="https://example.com/product-banner.jpg"
-              value={createBroadcastImageUrl}
-              onChange={(e) => setCreateBroadcastImageUrl(e.target.value)}
-              helperText="Permanent photo attached to all automated Telegram broadcasts for this product."
-            />
-            {createBroadcastImageUrl && (
-              <div className="mt-2 flex items-center gap-3 p-2 rounded-xl bg-[#0b0e17] border border-slate-800">
-                <div className="w-10 h-10 rounded-lg overflow-hidden bg-slate-900 shrink-0">
-                  <img
-                    src={createBroadcastImageUrl}
-                    alt="Broadcast Preview"
-                    className="w-full h-full object-cover"
-                    onError={(e) => {
-                      (e.target as HTMLElement).style.display = "none";
-                    }}
-                  />
-                </div>
-                <span className="text-[11px] text-slate-400 font-mono truncate">{createBroadcastImageUrl}</span>
-              </div>
-            )}
-          </div>
+          <ImageUploadInput
+            label="Product Card & Broadcast Cover Image (Optional)"
+            placeholder="https://example.com/product-banner.jpg"
+            value={createBroadcastImageUrl}
+            onChange={setCreateBroadcastImageUrl}
+            helperText="Permanent photo attached to customer Mini App cards and automated Telegram broadcasts. Upload an image file directly or paste an external image URL."
+          />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="flex items-center justify-between p-3 rounded-xl bg-[#0b0e17] border border-slate-800">

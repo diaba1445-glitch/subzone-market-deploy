@@ -18,6 +18,7 @@ import { Alert } from "@/components/ui/Alert";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { PendingApprovalsBanner } from "@/components/products/PendingApprovalsBanner";
 import { ConditionedApprovalModal } from "@/components/approvals/ConditionedApprovalModal";
+import { ImageUploadInput } from "@/components/ui/ImageUploadInput";
 import {
   ArrowLeft,
   DollarSign,
@@ -206,31 +207,13 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
           </div>
 
           {/* Product Card & Broadcast Image URL */}
-          <div className="space-y-1.5">
-            <Input
-              label="Product Card & Broadcast Image URL (Optional)"
-              type="url"
-              placeholder="https://example.com/product-cover.jpg"
-              value={broadcastImageUrl}
-              onChange={(e) => setBroadcastImageUrl(e.target.value)}
-              helperText="Cover photo displayed on Telegram Mini App product cards, details drawer, and automated broadcasts. Direct image URL (e.g. Imgur, Cloudinary, CDN)."
-            />
-            {broadcastImageUrl && (
-              <div className="mt-2 flex items-center gap-3 p-2 rounded-xl bg-slate-950 border border-slate-800">
-                <div className="w-12 h-12 rounded-lg overflow-hidden bg-slate-900 shrink-0">
-                  <img
-                    src={broadcastImageUrl}
-                    alt="Broadcast Preview"
-                    className="w-full h-full object-cover"
-                    onError={(e) => {
-                      (e.target as HTMLElement).style.display = "none";
-                    }}
-                  />
-                </div>
-                <span className="text-[11px] text-slate-400 font-mono truncate">{broadcastImageUrl}</span>
-              </div>
-            )}
-          </div>
+          <ImageUploadInput
+            label="Product Card & Broadcast Cover Image (Optional)"
+            placeholder="https://example.com/product-cover.jpg"
+            value={broadcastImageUrl}
+            onChange={setBroadcastImageUrl}
+            helperText="Cover photo displayed on Telegram Mini App product cards, details drawer, and automated broadcasts. Upload an image file directly or paste an external image URL."
+          />
 
           {/* Toggles */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">

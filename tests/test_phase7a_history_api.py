@@ -17,10 +17,21 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.db import get_db
-from app.main import app
+from app.main import app, public_rate_limiter, admin_api_rate_limiter, login_rate_limiter
 from app.models import User
 from app.services.customer_auth import create_customer_session_token, get_token_secret
 from app.services.wallet_service import WalletService
+
+
+@pytest.fixture(autouse=True)
+def reset_rate_limiters():
+    public_rate_limiter.reset()
+    admin_api_rate_limiter.reset()
+    login_rate_limiter.reset()
+    yield
+    public_rate_limiter.reset()
+    admin_api_rate_limiter.reset()
+    login_rate_limiter.reset()
 
 
 @pytest.fixture()

@@ -256,10 +256,10 @@ export default function MarketWalletPage() {
                         isCredit ? "text-emerald-400" : "text-rose-400"
                       }`}
                     >
-                      {isCredit ? `+${item.amount}` : item.amount} {item.currency}
+                      {isCredit ? `+${Number(item.amount ?? 0).toFixed(2)}` : Number(item.amount ?? 0).toFixed(2)} {item.currency}
                     </span>
                     <span className="block text-[10px] text-slate-400 font-mono">
-                      {isRTL ? "الرصيد:" : "Bal:"} {item.balance_after}
+                      {isRTL ? "الرصيد:" : "Bal:"} {Number(item.balance_after ?? 0).toFixed(2)}
                     </span>
                   </div>
                 </div>

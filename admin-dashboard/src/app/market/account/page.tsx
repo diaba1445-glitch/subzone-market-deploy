@@ -928,7 +928,13 @@ export default function MarketAccountPage() {
             ) : (
               <div className="space-y-2 divide-y divide-white/5">
                 {walletHistory.items.map((item) => {
-                  const isCredit = item.amount > 0;
+                  const amt = Number(item.amount ?? 0);
+                  const balAfter = Number(item.balance_after ?? 0);
+                  const isCredit = amt > 0;
+                  const displayLabel = isRTL
+                    ? (item.label_ar || item.type?.replace(/_/g, " ") || "معاملة")
+                    : (item.type?.replace(/_/g, " ") || item.label_ar || "Transaction");
+
                   return (
                     <div key={item.id} className="pt-2 flex items-center justify-between gap-3 text-xs">
                       <div className="flex items-center gap-2.5 min-w-0">
@@ -948,7 +954,7 @@ export default function MarketAccountPage() {
                         </div>
                         <div className="min-w-0">
                           <p className="font-semibold text-slate-200 truncate text-xs">
-                            {isRTL ? item.label_ar : item.type.replace(/_/g, " ")}
+                            {displayLabel}
                           </p>
                           <p className="text-[10px] text-slate-400 font-mono">
                             {new Date(item.created_at).toLocaleString(isRTL ? "ar-EG" : "en-US", {
@@ -968,10 +974,10 @@ export default function MarketAccountPage() {
                             isCredit ? "text-emerald-400" : "text-rose-400"
                           )}
                         >
-                          {isCredit ? `+${item.amount.toFixed(2)}` : item.amount.toFixed(2)} {t("currency_egp")}
+                          {isCredit ? `+${amt.toFixed(2)}` : amt.toFixed(2)} {t("currency_egp")}
                         </span>
                         <span className="text-[10px] text-slate-500 font-mono block">
-                          {isRTL ? "الرصيد: " : "Bal: "}{item.balance_after.toFixed(2)}
+                          {isRTL ? "الرصيد: " : "Bal: "}{balAfter.toFixed(2)}
                         </span>
                       </div>
                     </div>

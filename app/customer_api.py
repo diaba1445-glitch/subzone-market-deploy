@@ -566,6 +566,12 @@ def get_market_products(
             )
         )
 
+    results.sort(
+        key=lambda item: 0
+        if (item.in_stock and item.available_quantity > 0)
+        else 1
+    )
+
     return results
 
 
@@ -1322,6 +1328,8 @@ class CustomerWalletHistoryItem(BaseModel):
     currency: str
     created_at: datetime
     description: str | None = None
+    balance_after: Decimal | None = None
+    label_ar: str | None = None
 
 
 class CustomerWalletHistoryResponse(BaseModel):
@@ -1713,6 +1721,8 @@ def get_customer_wallet_history(
                 currency=tx.currency,
                 created_at=tx.created_at,
                 description=tx.description,
+                balance_after=tx.balance_after,
+                label_ar=CUSTOMER_TRANSACTION_LABELS.get(tx.type, label),
             )
         )
 

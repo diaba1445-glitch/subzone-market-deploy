@@ -27,6 +27,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
 import { Dialog } from "@/components/ui/Dialog";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { ImageUploadInput } from "@/components/ui/ImageUploadInput";
 import { formatDate } from "@/lib/utils";
 import {
   Radio,
@@ -267,7 +268,7 @@ export default function BroadcastPage() {
     fd.append("message", messageText.trim());
     if (imageMode === "file" && selectedFile) {
       fd.append("image", selectedFile);
-    } else if (imageMode === "url" && imageUrl.trim()) {
+    } else if (imageUrl.trim()) {
       fd.append("image_url", imageUrl.trim());
     }
     if (buttonText.trim()) fd.append("button_text", buttonText.trim());
@@ -969,71 +970,23 @@ export default function BroadcastPage() {
                 </div>
 
                 {/* Media Attachment Selection */}
-                <div className="space-y-3 pt-2 border-t border-slate-800/80">
-                  <label className="text-xs font-semibold text-slate-300 block">Photo Attachment (Optional)</label>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setImageMode("none")}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
-                        imageMode === "none"
-                          ? "bg-indigo-600/20 border-indigo-500/50 text-indigo-300"
-                          : "bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-850"
-                      }`}
-                    >
-                      No Image
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setImageMode("file")}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
-                        imageMode === "file"
-                          ? "bg-indigo-600/20 border-indigo-500/50 text-indigo-300"
-                          : "bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-850"
-                      }`}
-                    >
-                      Upload File
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setImageMode("url")}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
-                        imageMode === "url"
-                          ? "bg-indigo-600/20 border-indigo-500/50 text-indigo-300"
-                          : "bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-850"
-                      }`}
-                    >
-                      Image URL
-                    </button>
-                  </div>
-
-                  {imageMode === "file" && (
-                    <div className="flex items-center gap-3">
-                      <input
-                        type="file"
-                        ref={fileInputRef}
-                        accept="image/*"
-                        onChange={(e) => {
-                          if (e.target.files && e.target.files[0]) {
-                            const file = e.target.files[0];
-                            setSelectedFile(file);
-                            setImagePreviewUrl(URL.createObjectURL(file));
-                          }
-                        }}
-                        className="text-xs text-slate-400 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-indigo-600 file:text-white hover:file:bg-indigo-500 cursor-pointer"
-                      />
-                    </div>
-                  )}
-
-                  {imageMode === "url" && (
-                    <input
-                      type="url"
-                      value={imageUrl}
-                      onChange={(e) => setImageUrl(e.target.value)}
-                      placeholder="https://example.com/banner.jpg"
-                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
-                    />
-                  )}
+                <div className="space-y-2 pt-2 border-t border-slate-800/80">
+                  <ImageUploadInput
+                    label="Photo Attachment (Optional)"
+                    placeholder="https://example.com/banner.jpg"
+                    value={imageUrl}
+                    onChange={(url) => {
+                      setImageUrl(url);
+                      setImagePreviewUrl(url);
+                      if (url) {
+                        setImageMode("url");
+                      } else {
+                        setImageMode("none");
+                        setSelectedFile(null);
+                      }
+                    }}
+                    helperText="Upload an image file directly or enter a public image URL. Supported formats: PNG, JPEG, WebP, GIF, SVG."
+                  />
                 </div>
 
                 {/* Inline Action Button */}
@@ -1300,16 +1253,13 @@ export default function BroadcastPage() {
             </div>
           </div>
 
-          <div>
-            <label className="text-xs font-semibold text-slate-300 block mb-1">Image URL (Optional)</label>
-            <input
-              type="url"
-              value={editDraftImageUrl}
-              onChange={(e) => setEditDraftImageUrl(e.target.value)}
-              placeholder="https://..."
-              className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
-            />
-          </div>
+          <ImageUploadInput
+            label="Draft Image Attachment (Optional)"
+            placeholder="https://example.com/broadcast.jpg"
+            value={editDraftImageUrl}
+            onChange={setEditDraftImageUrl}
+            helperText="Upload an image file directly or paste an external image URL."
+          />
 
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
             <Button variant="secondary" size="sm" onClick={() => setIsEditDraftOpen(false)}>

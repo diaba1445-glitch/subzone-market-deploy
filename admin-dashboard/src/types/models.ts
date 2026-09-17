@@ -54,6 +54,7 @@ export interface AdminProductListItem {
   has_price_override?: boolean;
   broadcast_image_url?: string | null;
   is_featured?: boolean;
+  stock_override?: number | null;
   pending_approvals_count?: number;
   pending_change_types?: string[];
 }

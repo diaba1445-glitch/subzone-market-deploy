@@ -8,6 +8,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from fastapi.staticfiles import StaticFiles
+
 from .admin.analytics import router as admin_analytics_router
 from .admin.catalog_approvals import router as admin_catalog_approvals_router
 from .admin.categories import router as admin_categories_router
@@ -24,6 +26,7 @@ from .admin.broadcast import router as admin_broadcast_router
 from .admin.campaigns import router as admin_campaigns_router
 from .admin.luck_events import router as admin_luck_events_router
 from .admin.withdrawals import router as admin_withdrawals_router
+from .admin.uploads import router as admin_uploads_router
 from .admin_auth_api import admin_v1_router
 from .customer_api import router as customer_market_router
 from .api import router
@@ -112,6 +115,15 @@ app.include_router(admin_referrals_router)
 app.include_router(admin_broadcast_router)
 app.include_router(admin_campaigns_router)
 app.include_router(admin_luck_events_router)
+from pathlib import Path
+
+upload_dir = Path(settings.upload_dir)
+if not upload_dir.is_absolute():
+    upload_dir = Path.cwd() / upload_dir
+upload_dir.mkdir(parents=True, exist_ok=True)
+app.mount("/uploads", StaticFiles(directory=str(upload_dir)), name="uploads")
+
+app.include_router(admin_uploads_router)
 app.include_router(admin_withdrawals_router)
 app.include_router(customer_market_router)
 

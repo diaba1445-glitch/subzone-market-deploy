@@ -271,11 +271,38 @@ export function TodaysPickManagerModal({
                       </div>
                     </div>
 
-                    {/* Bottom Row: Simulated Buy Button */}
+                    {/* Bottom Row: Stock Indicator Pill + Simulated Buy Button */}
                     <div className="relative z-10 flex items-center justify-between pt-1">
-                      <span className="text-[11px] text-slate-400 font-mono">
-                        Slide {index + 1} of {featuredProducts.length}
-                      </span>
+                      {/* Stock status indicator matching customer storefront */}
+                      <div>
+                        {(() => {
+                          const inStock = prod.is_purchasable ?? (prod.availability && (prod.stock === null || prod.stock === undefined || prod.stock > 0));
+                          const qty = prod.stock_override ?? prod.purchasable_quantity ?? prod.stock ?? 10;
+                          if (!inStock || qty <= 0) {
+                            return (
+                              <span className="inline-flex items-center gap-1.5 text-[10px] text-rose-300 bg-black/60 backdrop-blur-md px-2.5 py-1 rounded-full border border-rose-500/30 font-semibold shadow-sm">
+                                <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
+                                <span>Sold out</span>
+                              </span>
+                            );
+                          }
+                          if (qty <= 10) {
+                            return (
+                              <span className="inline-flex items-center gap-1.5 text-[10px] text-amber-300 bg-black/60 backdrop-blur-md px-2.5 py-1 rounded-full border border-amber-500/35 font-semibold shadow-sm">
+                                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                                <span>{qty} left</span>
+                              </span>
+                            );
+                          }
+                          return (
+                            <span className="inline-flex items-center gap-1.5 text-[10px] text-emerald-300 bg-black/60 backdrop-blur-md px-2.5 py-1 rounded-full border border-emerald-500/30 font-semibold shadow-sm">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                              <span>{qty} in stock</span>
+                            </span>
+                          );
+                        })()}
+                      </div>
+
                       <div className="px-4 py-1.5 rounded-full bg-blue-600 text-white font-bold text-xs shadow-lg shadow-blue-600/40 flex items-center gap-1.5 select-none">
                         <span>Buy now</span>
                         <span>•</span>
