@@ -27,6 +27,9 @@ import {
   LuckEventDetail,
   LuckPlayRequest,
   LuckPlayResponse,
+  CustomerDepositCreateRequest,
+  CustomerDepositItem,
+  CustomerDepositsResponse,
 } from "@/types/market";
 
 // In the browser, relative paths route through the Next.js BFF proxy at /api/v1/...
@@ -292,6 +295,53 @@ export async function playMarketLuckEvent(
   return request<LuckPlayResponse>(`/luck-events/${eventId}/play`, {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Wallet Deposits via Payment Gateway (Sha7nawy)
+// ---------------------------------------------------------------------------
+
+export async function createCustomerDeposit(
+  payload: CustomerDepositCreateRequest
+): Promise<CustomerDepositItem> {
+  return request<CustomerDepositItem>("/me/wallet/deposits", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getCustomerDeposits(
+  page: number = 1,
+  pageSize: number = 20,
+  status?: string
+): Promise<CustomerDepositsResponse> {
+  return request<CustomerDepositsResponse>(
+    "/me/wallet/deposits",
+    {},
+    { page, page_size: pageSize, status: status || undefined }
+  );
+}
+
+export async function getCustomerDepositDetail(
+  id: number
+): Promise<CustomerDepositItem> {
+  return request<CustomerDepositItem>(`/me/wallet/deposits/${id}`);
+}
+
+export async function cancelCustomerDeposit(
+  id: number
+): Promise<CustomerDepositItem> {
+  return request<CustomerDepositItem>(`/me/wallet/deposits/${id}/cancel`, {
+    method: "POST",
+  });
+}
+
+export async function refreshCustomerDeposit(
+  id: number
+): Promise<CustomerDepositItem> {
+  return request<CustomerDepositItem>(`/me/wallet/deposits/${id}/refresh`, {
+    method: "POST",
   });
 }
 

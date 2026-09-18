@@ -37,6 +37,7 @@ from .models import (
     ReferralChance,
     User,
     UserWallet,
+    WalletDeposit,
     WalletTransaction,
     WithdrawalRequest,
 )
@@ -52,9 +53,20 @@ from .services.customer_auth import (
     validate_telegram_init_data,
 )
 from .services.giveaway_service import AttemptResultType, GiveawayService
+from .services.notifications import NotificationService
 from .services.orders import CheckoutError, OrderService
 from .services.promocode_service import PromoCodeService
 from .services.referral_service import ReferralService
+from .services.deposit_service import (
+    DepositError,
+    DepositIdempotencyConflictError,
+    DepositNotFoundError,
+    DepositService,
+    DepositStateError,
+    InvalidDepositAmountError,
+    InvalidDepositMethodError,
+    InvalidDepositPhoneError,
+)
 from .services.wallet_service import (
     InsufficientFundsError,
     WalletError,
@@ -1668,6 +1680,7 @@ CUSTOMER_TRANSACTION_LABELS: dict[str, str] = {
     "WITHDRAWAL_PAID": "اكتمال تحويل الرصيد",
     "ADMIN_CREDIT": "إيداع تسوية إدارية",
     "ADMIN_DEBIT": "خصم تسوية إدارية",
+    "WALLET_DEPOSIT": "شحن المحفظة عبر بوابة الدفع",
 }
 
 
@@ -1934,5 +1947,194 @@ def cancel_customer_withdrawal(
     except Exception:
         db.rollback()
         raise
+
+
+# ---------------------------------------------------------------------------
+# Wallet Deposit via Payment Gateway (Sha7nawy)
+# ---------------------------------------------------------------------------
+
+
+class CustomerDepositCreateRequest(BaseModel):
+    amount: Decimal = Field(..., description="Deposit amount in EGP (5.00 to 10,000.00)")
+    wallet_method: str = Field(..., pattern=r"^(vf_cash|or_cash|et_cash)$", description="vf_cash, or_cash, or et_cash")
+    wallet_number: str = Field(..., description="11-digit Egyptian mobile wallet number (e.g. 01012345678)")
+    idempotency_key: str = Field(..., min_length=8, max_length=64, description="Client-generated unique idempotency key")
+
+
+class CustomerDepositItem(BaseModel):
+    id: int
+    internal_deposit_id: str
+    amount: Decimal
+    currency: str
+    status: str
+    wallet_method: str
+    wallet_number_last4: str
+    created_at: datetime
+    updated_at: datetime
+    completed_at: datetime | None = None
+    instruction: str | None = None
+
+
+class CustomerDepositsResponse(BaseModel):
+    items: list[CustomerDepositItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+def _deposit_to_item(deposit: WalletDeposit, message: str | None = None) -> CustomerDepositItem:
+    wallet_names = {
+        "vf_cash": "فودافون كاش | Vodafone Cash",
+        "or_cash": "أورنج كاش | Orange Cash",
+        "et_cash": "اتصالات كاش | Etisalat Cash",
+    }
+    w_label = wallet_names.get(deposit.wallet_method, deposit.wallet_method)
+    instruction = (
+        f"📱 يرجى فتح هاتفك وتأكيد طلب الدفع بقيمة {deposit.amount:.2f} {deposit.currency} عبر محفظة {w_label}."
+        if deposit.status == "PENDING"
+        else (message or None)
+    )
+    return CustomerDepositItem(
+        id=deposit.id,
+        internal_deposit_id=deposit.internal_deposit_id,
+        amount=deposit.amount,
+        currency=deposit.currency,
+        status=deposit.status,
+        wallet_method=deposit.wallet_method,
+        wallet_number_last4=deposit.wallet_number_last4,
+        created_at=deposit.created_at,
+        updated_at=deposit.updated_at,
+        completed_at=deposit.completed_at,
+        instruction=instruction,
+    )
+
+
+@router.post("/me/wallet/deposits", status_code=status.HTTP_201_CREATED, response_model=CustomerDepositItem)
+def create_customer_deposit(
+    payload: CustomerDepositCreateRequest,
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+) -> CustomerDepositItem:
+    """Initiate a wallet deposit via payment gateway."""
+    settings = get_settings()
+    from .providers.payment_gateway import Sha7nawyPaymentProvider
+    provider = Sha7nawyPaymentProvider(settings)
+
+    sender = None
+    if settings.telegram_bot_token:
+        from .telegram import TelegramClient
+        sender = TelegramClient(settings)
+    notifications = NotificationService(db, sender)
+
+    service = DepositService(db, settings, notifications)
+    try:
+        deposit, message = service.create_deposit_request(
+            customer_id=customer.id,
+            amount=payload.amount,
+            wallet_method=payload.wallet_method,
+            wallet_number=payload.wallet_number,
+            client_idempotency_key=payload.idempotency_key,
+            provider=provider,
+        )
+        return _deposit_to_item(deposit, message)
+    except (InvalidDepositAmountError, InvalidDepositMethodError, InvalidDepositPhoneError) as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    except DepositIdempotencyConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except ProviderError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
+    except Exception as exc:
+        logger.exception("create_customer_deposit_failed")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to initiate deposit")
+
+
+@router.get("/me/wallet/deposits", response_model=CustomerDepositsResponse)
+def list_customer_deposits(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=50),
+    status_filter: str | None = Query(default=None, alias="status"),
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+) -> CustomerDepositsResponse:
+    """Paginated listing of customer's deposits with customer isolation."""
+    service = DepositService(db)
+    deposits, total = service.list_deposits(
+        customer_id=customer.id,
+        page=page,
+        page_size=page_size,
+        status_filter=status_filter,
+    )
+    total_pages = max(1, -(-total // page_size)) if total > 0 else 1
+    return CustomerDepositsResponse(
+        items=[_deposit_to_item(d) for d in deposits],
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+    )
+
+
+@router.get("/me/wallet/deposits/{id}", response_model=CustomerDepositItem)
+def get_customer_deposit_detail(
+    id: int,
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+) -> CustomerDepositItem:
+    """Retrieve specific deposit details with customer isolation."""
+    service = DepositService(db)
+    try:
+        deposit = service.get_deposit(deposit_id=id, customer_id=customer.id)
+        return _deposit_to_item(deposit)
+    except DepositNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+
+@router.post("/me/wallet/deposits/{id}/cancel", response_model=CustomerDepositItem)
+def cancel_customer_deposit_endpoint(
+    id: int,
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+) -> CustomerDepositItem:
+    """Cancel a pending deposit."""
+    service = DepositService(db)
+    try:
+        deposit = service.cancel_deposit(deposit_id=id, customer_id=customer.id)
+        return _deposit_to_item(deposit)
+    except DepositNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except DepositStateError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+@router.post("/me/wallet/deposits/{id}/refresh", response_model=CustomerDepositItem)
+def refresh_customer_deposit_endpoint(
+    id: int,
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+) -> CustomerDepositItem:
+    """Reconcile pending deposit status against payment gateway."""
+    settings = get_settings()
+    from .providers.payment_gateway import Sha7nawyPaymentProvider
+    provider = Sha7nawyPaymentProvider(settings)
+
+    sender = None
+    if settings.telegram_bot_token:
+        from .telegram import TelegramClient
+        sender = TelegramClient(settings)
+    notifications = NotificationService(db, sender)
+
+    service = DepositService(db, settings, notifications)
+    try:
+        deposit, message = service.refresh_deposit_status(
+            deposit_id=id,
+            customer_id=customer.id,
+            provider=provider,
+        )
+        return _deposit_to_item(deposit, message)
+    except DepositNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except DepositError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
 
 

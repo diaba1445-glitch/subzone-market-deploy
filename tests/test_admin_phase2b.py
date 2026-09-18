@@ -708,9 +708,11 @@ class TestAdminPromotions:
         assert r.status_code == 422
 
     def test_no_promocode_endpoints(self, auth_client):
-        """Confirm PromoCode system does not exist — domain gap."""
-        for path in ["/api/v1/admin/promo-codes", "/api/v1/admin/promocodes", "/api/v1/admin/discounts"]:
+        """Confirm legacy/unsupported discount paths do not exist while canonical promocodes endpoint is accessible."""
+        for path in ["/api/v1/admin/promo-codes", "/api/v1/admin/discounts"]:
             assert auth_client.get(path).status_code == 404, f"Unexpected endpoint: {path}"
+        # Canonical endpoint exists and is accessible
+        assert auth_client.get("/api/v1/admin/promocodes").status_code == 200
 
     def test_update_requires_csrf(self, client, admin):
         client.get("/api/v1/admin/auth/csrf")

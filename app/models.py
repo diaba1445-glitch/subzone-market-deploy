@@ -54,6 +54,11 @@ class User(Base):
     last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
     orders: Mapped[list["Order"]] = relationship(back_populates="user")
+    deposits: Mapped[list["WalletDeposit"]] = relationship(
+        back_populates="customer",
+        primaryjoin="User.id == foreign(WalletDeposit.customer_id)",
+        order_by="WalletDeposit.created_at.desc()",
+    )
 
 
 class Category(Base):
@@ -1383,6 +1388,11 @@ class UserWallet(Base):
         primaryjoin="UserWallet.id == foreign(WalletTransaction.wallet_id)",
         order_by="WalletTransaction.wallet_sequence",
     )
+    deposits: Mapped[list["WalletDeposit"]] = relationship(
+        back_populates="wallet",
+        primaryjoin="UserWallet.id == foreign(WalletDeposit.wallet_id)",
+        order_by="WalletDeposit.created_at.desc()",
+    )
 
 
 class WalletTransaction(Base):
@@ -1892,4 +1902,63 @@ class WithdrawalRequest(Base):
                 return f"{masked_iban} / {masked_name}"
             return acc[:4] + "..." + acc[-4:] if len(acc) >= 8 else "***"
         return "***"
+
+
+class WalletDeposit(Base):
+    __tablename__ = "wallet_deposits"
+    __table_args__ = (
+        CheckConstraint("amount > 0.00", name="chk_deposit_amount_positive"),
+        CheckConstraint("currency = 'EGP'", name="chk_deposit_currency_egp"),
+        CheckConstraint(
+            "status IN ('PENDING', 'COMPLETED', 'FAILED', 'CANCELLED')",
+            name="chk_deposit_status_valid",
+        ),
+        CheckConstraint(
+            "wallet_method IN ('vf_cash', 'or_cash', 'et_cash')",
+            name="chk_deposit_wallet_method",
+        ),
+        UniqueConstraint("internal_deposit_id", name="uq_deposit_internal_id"),
+        UniqueConstraint("client_idempotency_key", name="uq_deposit_idempotency"),
+        Index("ix_wallet_deposits_customer_created", "customer_id", text("created_at DESC")),
+        Index("ix_wallet_deposits_status", "status"),
+        Index("ix_wallet_deposits_wallet_id", "wallet_id"),
+        Index(
+            "ix_wallet_deposits_gateway_tx",
+            "gateway_transaction_id",
+            unique=True,
+            sqlite_where=text("gateway_transaction_id IS NOT NULL"),
+            postgresql_where=text("gateway_transaction_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_wallet_deposits_gateway_ref",
+            "gateway_reference",
+            unique=True,
+            sqlite_where=text("gateway_reference IS NOT NULL"),
+            postgresql_where=text("gateway_reference IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    internal_deposit_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    wallet_id: Mapped[int] = mapped_column(ForeignKey("user_wallets.id", ondelete="RESTRICT"), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), default="EGP", server_default="EGP", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="PENDING", server_default="PENDING", nullable=False)
+    wallet_method: Mapped[str] = mapped_column(String(20), nullable=False)
+    wallet_number_last4: Mapped[str] = mapped_column(String(4), nullable=False)
+    gateway_transaction_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    gateway_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    provider_status: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    raw_response: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    client_idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    wallet_tx_id: Mapped[int | None] = mapped_column(ForeignKey("wallet_transactions.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    customer: Mapped["User"] = relationship(back_populates="deposits")
+    wallet: Mapped["UserWallet"] = relationship(back_populates="deposits")
+    wallet_tx: Mapped["WalletTransaction | None"] = relationship()
 

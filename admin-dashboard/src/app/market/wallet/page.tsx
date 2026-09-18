@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Wallet,
   ArrowDownToLine,
+  ArrowUpToLine,
   ShieldCheck,
   History,
   Lock,
@@ -21,20 +22,24 @@ import {
   getCustomerWallet,
   getCustomerWalletHistory,
   getCustomerWithdrawals,
+  getCustomerDeposits,
 } from "@/lib/api/market";
 import {
   CustomerWalletInfo,
   CustomerWalletHistoryResponse,
   CustomerWithdrawalsResponse,
   CustomerWithdrawalItem,
+  CustomerDepositsResponse,
 } from "@/types/market";
 import { WithdrawalModal } from "@/components/market/WithdrawalModal";
+import { DepositModal } from "@/components/market/DepositModal";
 import { ActiveWithdrawalCard } from "@/components/market/ActiveWithdrawalCard";
 import { CustomerWithdrawalHistory } from "@/components/market/CustomerWithdrawalHistory";
 
 export default function MarketWalletPage() {
   const { t, isRTL, haptic } = useTelegram();
   const [isWithdrawalModalOpen, setIsWithdrawalModalOpen] = useState(false);
+  const [isDepositModalOpen, setIsDepositModalOpen] = useState(false);
   const [ledgerPage, setLedgerPage] = useState(1);
   const [activeTab, setActiveTab] = useState<"withdrawals" | "ledger">("withdrawals");
 
@@ -50,6 +55,12 @@ export default function MarketWalletPage() {
     queryFn: () => getCustomerWithdrawals(1, 10),
   });
 
+  // React Query: Active Deposits check
+  const { data: pendingDepositsData } = useQuery<CustomerDepositsResponse>({
+    queryKey: ["market", "deposits", { status: "PENDING" }],
+    queryFn: () => getCustomerDeposits(1, 5, "PENDING"),
+  });
+
   // React Query: Wallet History
   const { data: walletHistory, isLoading: ledgerLoading } = useQuery<CustomerWalletHistoryResponse>({
     queryKey: ["market", "wallet", "history", { page: ledgerPage, pageSize: 20 }],
@@ -58,6 +69,7 @@ export default function MarketWalletPage() {
   });
 
   const availableBalance = Number(wallet?.balance ?? 0);
+  const activePendingDeposit = pendingDepositsData?.items?.[0] || null;
   const lockedBalance = Number(wallet?.locked_balance ?? 0);
 
   // Find active withdrawal if any (REQUESTED, APPROVED, PROCESSING)
@@ -106,31 +118,45 @@ export default function MarketWalletPage() {
           )}
         </div>
 
-        {/* Action Button: Withdraw */}
-        <button
-          type="button"
-          onClick={() => {
-            setIsWithdrawalModalOpen(true);
-            haptic.impact("medium");
-          }}
-          disabled={availableBalance < 50 || !!activeWithdrawal}
-          className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-blue-600 to-primary hover:from-blue-500 hover:to-primary-hover font-bold text-white text-sm transition shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          <ArrowDownToLine className="w-4 h-4" />
-          <span>
-            {activeWithdrawal
-              ? isRTL
-                ? "لديك طلب سحب قيد التنفيذ"
-                : "Active Withdrawal In Progress"
-              : availableBalance < 50
-              ? isRTL
-                ? "الحد الأدنى للسحب 50 ج.م"
-                : "Min. Withdrawal 50 EGP"
-              : isRTL
-              ? "طلب سحب الأرباح"
-              : "Withdraw Funds"}
-          </span>
-        </button>
+        {/* Action Buttons: Deposit & Withdraw */}
+        <div className="grid grid-cols-2 gap-2 mt-4">
+          <button
+            type="button"
+            onClick={() => {
+              setIsDepositModalOpen(true);
+              haptic.impact("medium");
+            }}
+            className="py-3 px-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 font-bold text-white text-xs sm:text-sm transition shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-1.5 min-h-[44px]"
+          >
+            <ArrowUpToLine className="w-4 h-4 shrink-0" />
+            <span>{isRTL ? "إيداع رصيد" : "Deposit Funds"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsWithdrawalModalOpen(true);
+              haptic.impact("medium");
+            }}
+            disabled={availableBalance < 50 || !!activeWithdrawal}
+            className="py-3 px-3 rounded-2xl bg-gradient-to-r from-blue-600 to-primary hover:from-blue-500 hover:to-primary-hover font-bold text-white text-xs sm:text-sm transition shadow-lg shadow-blue-600/30 flex items-center justify-center gap-1.5 min-h-[44px] disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <ArrowDownToLine className="w-4 h-4 shrink-0" />
+            <span>
+              {activeWithdrawal
+                ? isRTL
+                  ? "سحب قيد التنفيذ"
+                  : "Withdrawal in Progress"
+                : availableBalance < 50
+                ? isRTL
+                  ? "الحد الأدنى 50 ج.م"
+                  : "Min. 50 EGP"
+                : isRTL
+                ? "طلب سحب الأرباح"
+                : "Withdraw Funds"}
+            </span>
+          </button>
+        </div>
 
         {/* Stats Row */}
         <div className="grid grid-cols-2 gap-2 mt-4 pt-4 border-t border-white/5 text-xs text-slate-300">
@@ -269,11 +295,47 @@ export default function MarketWalletPage() {
         </div>
       )}
 
+      {/* Active Pending Deposit Notification Banner */}
+      {activePendingDeposit && (
+        <div className="p-4 rounded-3xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+              <ArrowUpToLine className="w-5 h-5 animate-pulse" />
+            </div>
+            <div>
+              <span className="text-xs font-bold text-white block">
+                {isRTL ? "طلب إيداع قيد المتابعة" : "Pending Deposit in Progress"}
+              </span>
+              <span className="text-[11px] text-emerald-400/90 block font-mono">
+                +{Number(activePendingDeposit.amount).toFixed(2)} EGP ({activePendingDeposit.wallet_method.toUpperCase()})
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setIsDepositModalOpen(true);
+              haptic.impact("light");
+            }}
+            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] transition shadow"
+          >
+            {isRTL ? "متابعة الطلب" : "View"}
+          </button>
+        </div>
+      )}
+
       {/* Withdrawal Request Modal */}
       <WithdrawalModal
         isOpen={isWithdrawalModalOpen}
         onClose={() => setIsWithdrawalModalOpen(false)}
         availableBalance={availableBalance}
+      />
+
+      {/* Deposit Request Modal */}
+      <DepositModal
+        isOpen={isDepositModalOpen}
+        onClose={() => setIsDepositModalOpen(false)}
+        currentBalance={availableBalance}
       />
     </div>
   );

@@ -1,0 +1,299 @@
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Any
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.config import Settings, get_settings
+from app.db import Base, get_db
+from app.main import app
+from app.models import User, UserWallet, WalletDeposit, WalletTransaction
+from app.providers.base import PaymentCreateResult, PaymentStatusResult
+from app.providers.payment_gateway import Sha7nawyPaymentProvider
+from app.services.customer_auth import create_customer_session_token, get_token_secret
+
+
+@pytest.fixture
+def api_db():
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    session = TestingSessionLocal()
+
+    # Seed User A and User B
+    user_a = User(
+        id=101,
+        telegram_user_id=111222333,
+        first_name="CustomerA",
+        username="cust_a",
+    )
+    user_b = User(
+        id=102,
+        telegram_user_id=444555666,
+        first_name="CustomerB",
+        username="cust_b",
+    )
+    session.add_all([user_a, user_b])
+    session.flush()
+
+    # Seed Wallets
+    wallet_a = UserWallet(
+        id=201,
+        customer_id=101,
+        currency="EGP",
+        balance=Decimal("0.00"),
+        locked_balance=Decimal("0.00"),
+        total_earned=Decimal("0.00"),
+        total_spent=Decimal("0.00"),
+        next_sequence=1,
+    )
+    wallet_b = UserWallet(
+        id=202,
+        customer_id=102,
+        currency="EGP",
+        balance=Decimal("0.00"),
+        locked_balance=Decimal("0.00"),
+        total_earned=Decimal("0.00"),
+        total_spent=Decimal("0.00"),
+        next_sequence=1,
+    )
+    session.add_all([wallet_a, wallet_b])
+    session.commit()
+
+    yield session
+    session.close()
+    Base.metadata.drop_all(bind=engine)
+
+
+@pytest.fixture
+def test_client_and_auth(api_db: Session):
+    def override_get_db():
+        try:
+            yield api_db
+        finally:
+            pass
+
+    app.dependency_overrides[get_db] = override_get_db
+
+    settings = get_settings()
+    secret = get_token_secret(settings)
+
+    from app.main import public_rate_limiter
+    public_rate_limiter.reset()
+
+    token_a = create_customer_session_token(
+        telegram_user_id=111222333,
+        user_id=101,
+        secret_key=secret,
+        ttl_seconds=3600,
+    )
+    token_b = create_customer_session_token(
+        telegram_user_id=444555666,
+        user_id=102,
+        secret_key=secret,
+        ttl_seconds=3600,
+    )
+
+    client = TestClient(app)
+    yield client, token_a, token_b
+
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def mock_payment_gateway(monkeypatch):
+    def fake_create_payment(self, **kwargs):
+        return PaymentCreateResult(
+            transaction_id="mock-gw-tx-1",
+            reference="SH-MOCK-REF-1",
+            status="pending",
+            amount=kwargs["amount"],
+            message="approve",
+            raw={"id": 1},
+        )
+
+    def fake_get_payment_status(self, *, transaction_id):
+        return PaymentStatusResult(
+            transaction_id=transaction_id,
+            reference="SH-MOCK-REF-1",
+            status="completed",
+            amount=Decimal("50.00"),
+            raw={"status": True},
+        )
+
+    monkeypatch.setattr(Sha7nawyPaymentProvider, "create_payment", fake_create_payment)
+    monkeypatch.setattr(Sha7nawyPaymentProvider, "get_payment_status", fake_get_payment_status)
+
+
+def test_create_deposit_success(test_client_and_auth):
+    client, token_a, _ = test_client_and_auth
+    headers = {"Authorization": f"Bearer {token_a}"}
+
+    payload = {
+        "amount": 50.00,
+        "wallet_method": "vf_cash",
+        "wallet_number": "01012345678",
+        "idempotency_key": "api-test-key-100",
+    }
+
+    res = client.post("/api/v1/market/me/wallet/deposits", json=payload, headers=headers)
+    assert res.status_code == 201, res.text
+    data = res.json()
+    assert data["amount"] == "50.00"
+    assert data["currency"] == "EGP"
+    assert data["status"] == "PENDING"
+    assert data["wallet_method"] == "vf_cash"
+    assert data["wallet_number_last4"] == "5678"
+    assert "01012345678" not in str(data)  # Full phone is never exposed!
+    assert "instruction" in data
+
+
+def test_create_deposit_validation_error(test_client_and_auth):
+    client, token_a, _ = test_client_and_auth
+    headers = {"Authorization": f"Bearer {token_a}"}
+
+    # Amount < 5
+    res = client.post(
+        "/api/v1/market/me/wallet/deposits",
+        json={"amount": 4.00, "wallet_method": "vf_cash", "wallet_number": "01012345678", "idempotency_key": "bad-amt-1"},
+        headers=headers,
+    )
+    assert res.status_code == 422
+
+    # Amount > 10,000
+    res = client.post(
+        "/api/v1/market/me/wallet/deposits",
+        json={"amount": 15000.00, "wallet_method": "vf_cash", "wallet_number": "01012345678", "idempotency_key": "bad-amt-2"},
+        headers=headers,
+    )
+    assert res.status_code == 422
+
+    # Bad wallet method
+    res = client.post(
+        "/api/v1/market/me/wallet/deposits",
+        json={"amount": 50.00, "wallet_method": "credit_card", "wallet_number": "01012345678", "idempotency_key": "bad-m-1"},
+        headers=headers,
+    )
+    assert res.status_code == 422
+
+    # Bad mobile number
+    res = client.post(
+        "/api/v1/market/me/wallet/deposits",
+        json={"amount": 50.00, "wallet_method": "vf_cash", "wallet_number": "01312345678", "idempotency_key": "bad-p-1"},
+        headers=headers,
+    )
+    assert res.status_code == 422
+
+
+def test_create_deposit_idempotency(test_client_and_auth):
+    client, token_a, _ = test_client_and_auth
+    headers = {"Authorization": f"Bearer {token_a}"}
+
+    payload = {
+        "amount": 50.00,
+        "wallet_method": "vf_cash",
+        "wallet_number": "01012345678",
+        "idempotency_key": "idemp-test-replay",
+    }
+
+    res1 = client.post("/api/v1/market/me/wallet/deposits", json=payload, headers=headers)
+    assert res1.status_code == 201
+    dep_id_1 = res1.json()["id"]
+
+    # Replay returns identical deposit
+    res2 = client.post("/api/v1/market/me/wallet/deposits", json=payload, headers=headers)
+    assert res2.status_code == 201
+    assert res2.json()["id"] == dep_id_1
+
+    # Conflict with different amount
+    conflict_payload = dict(payload, amount=100.00)
+    res3 = client.post("/api/v1/market/me/wallet/deposits", json=conflict_payload, headers=headers)
+    assert res3.status_code == 409
+
+
+def test_list_and_get_isolation(test_client_and_auth):
+    client, token_a, token_b = test_client_and_auth
+    headers_a = {"Authorization": f"Bearer {token_a}"}
+    headers_b = {"Authorization": f"Bearer {token_b}"}
+
+    # Customer A creates deposit
+    create_res = client.post(
+        "/api/v1/market/me/wallet/deposits",
+        json={"amount": 50.00, "wallet_method": "vf_cash", "wallet_number": "01012345678", "idempotency_key": "cust-a-dep-1"},
+        headers=headers_a,
+    )
+    assert create_res.status_code == 201
+    dep_a_id = create_res.json()["id"]
+
+    # Customer A lists deposits
+    list_a = client.get("/api/v1/market/me/wallet/deposits", headers=headers_a)
+    assert list_a.status_code == 200
+    assert list_a.json()["total"] == 1
+    assert list_a.json()["items"][0]["id"] == dep_a_id
+
+    # Customer B lists deposits -> empty
+    list_b = client.get("/api/v1/market/me/wallet/deposits", headers=headers_b)
+    assert list_b.status_code == 200
+    assert list_b.json()["total"] == 0
+
+    # Customer A gets own deposit -> 200
+    get_a = client.get(f"/api/v1/market/me/wallet/deposits/{dep_a_id}", headers=headers_a)
+    assert get_a.status_code == 200
+    assert get_a.json()["id"] == dep_a_id
+
+    # Customer B gets Customer A's deposit -> 404 (Isolation)
+    get_b = client.get(f"/api/v1/market/me/wallet/deposits/{dep_a_id}", headers=headers_b)
+    assert get_b.status_code == 404
+
+
+def test_cancel_deposit_and_isolation(test_client_and_auth):
+    client, token_a, token_b = test_client_and_auth
+    headers_a = {"Authorization": f"Bearer {token_a}"}
+    headers_b = {"Authorization": f"Bearer {token_b}"}
+
+    # Customer A creates deposit
+    create_res = client.post(
+        "/api/v1/market/me/wallet/deposits",
+        json={"amount": 50.00, "wallet_method": "vf_cash", "wallet_number": "01012345678", "idempotency_key": "cancel-api-key"},
+        headers=headers_a,
+    )
+    dep_id = create_res.json()["id"]
+
+    # Customer B tries to cancel Customer A's deposit -> 404
+    cancel_b = client.post(f"/api/v1/market/me/wallet/deposits/{dep_id}/cancel", headers=headers_b)
+    assert cancel_b.status_code == 404
+
+    # Customer A cancels own deposit -> 200, CANCELLED
+    cancel_a = client.post(f"/api/v1/market/me/wallet/deposits/{dep_id}/cancel", headers=headers_a)
+    assert cancel_a.status_code == 200
+    assert cancel_a.json()["status"] == "CANCELLED"
+
+
+def test_refresh_deposit_and_isolation(test_client_and_auth):
+    client, token_a, token_b = test_client_and_auth
+    headers_a = {"Authorization": f"Bearer {token_a}"}
+    headers_b = {"Authorization": f"Bearer {token_b}"}
+
+    create_res = client.post(
+        "/api/v1/market/me/wallet/deposits",
+        json={"amount": 50.00, "wallet_method": "vf_cash", "wallet_number": "01012345678", "idempotency_key": "refresh-api-key"},
+        headers=headers_a,
+    )
+    dep_id = create_res.json()["id"]
+
+    # Customer B tries to refresh Customer A's deposit -> 404
+    ref_b = client.post(f"/api/v1/market/me/wallet/deposits/{dep_id}/refresh", headers=headers_b)
+    assert ref_b.status_code == 404
+
+    # Customer A refreshes own deposit -> 200, COMPLETED
+    ref_a = client.post(f"/api/v1/market/me/wallet/deposits/{dep_id}/refresh", headers=headers_a)
+    assert ref_a.status_code == 200
+    assert ref_a.json()["status"] == "COMPLETED"

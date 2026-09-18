@@ -1,0 +1,425 @@
+"""app/services/deposit_service.py
+
+Domain service for Wallet Deposits via Payment Gateway (Sha7nawy).
+Handles:
+  - Deposit request creation and input validation
+  - Provider abstraction interaction (create_payment, get_payment_status)
+  - Strict idempotency checking via client_idempotency_key
+  - Isolated deposit retrieval, listing, and cancellation
+  - Canonical deposit completion and wallet ledger crediting
+  - Resilient status refresh against missing/delayed webhooks
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+import logging
+import re
+import secrets
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from ..config import Settings, get_settings
+from ..logging_config import log_event
+from ..models import PaymentEvent, User, UserWallet, WalletDeposit, WalletTransaction, utc_now
+from ..pricing import money
+from ..providers.base import PaymentProvider, ProviderError
+from .notifications import NotificationService
+from .wallet_service import WalletService, quantize_money
+
+logger = logging.getLogger(__name__)
+
+MIN_DEPOSIT_EGP = Decimal("5.00")
+MAX_DEPOSIT_EGP = Decimal("10000.00")
+ALLOWED_WALLET_METHODS = frozenset({"vf_cash", "or_cash", "et_cash"})
+
+
+class DepositError(Exception):
+    """Base exception for deposit operations."""
+    pass
+
+
+class DepositNotFoundError(DepositError):
+    """Raised when deposit is not found or customer isolation fails."""
+    pass
+
+
+class InvalidDepositAmountError(DepositError):
+    """Raised when deposit amount is invalid or outside limits."""
+    pass
+
+
+class InvalidDepositMethodError(DepositError):
+    """Raised when wallet method is invalid."""
+    pass
+
+
+class InvalidDepositPhoneError(DepositError):
+    """Raised when wallet phone number is invalid."""
+    pass
+
+
+class DepositStateError(DepositError):
+    """Raised when deposit is not in the required state for an operation."""
+    pass
+
+
+class DepositIdempotencyConflictError(DepositError):
+    """Raised when client idempotency key is reused with conflicting parameters."""
+    pass
+
+
+class DepositService:
+    def __init__(
+        self,
+        db: Session,
+        settings: Settings | None = None,
+        notifications: NotificationService | None = None,
+    ) -> None:
+        self.db = db
+        self.settings = settings or get_settings()
+        self.notifications = notifications
+
+    def create_deposit_request(
+        self,
+        customer_id: int,
+        amount: Decimal | str | int | float,
+        wallet_method: str,
+        wallet_number: str,
+        client_idempotency_key: str,
+        provider: PaymentProvider,
+    ) -> tuple[WalletDeposit, str]:
+        """Validate, initiate gateway payment, and persist a pending WalletDeposit."""
+        # 1. Amount validation & quantization
+        try:
+            q_amount = quantize_money(amount)
+        except Exception as exc:
+            raise InvalidDepositAmountError(f"Invalid monetary amount '{amount}': {exc}") from exc
+
+        min_amt = Decimal(str(self.settings.payment_gateway_min_amount)) if self.settings else MIN_DEPOSIT_EGP
+        max_amt = Decimal(str(self.settings.payment_gateway_max_amount)) if self.settings else MAX_DEPOSIT_EGP
+        min_amt = max(min_amt, MIN_DEPOSIT_EGP)
+
+        if q_amount < min_amt:
+            raise InvalidDepositAmountError(f"Deposit amount must be at least {min_amt:.2f} EGP")
+        if q_amount > max_amt:
+            raise InvalidDepositAmountError(f"Deposit amount cannot exceed {max_amt:.2f} EGP")
+
+        # 2. Wallet method validation
+        norm_method = (wallet_method or "").strip().lower()
+        if norm_method not in ALLOWED_WALLET_METHODS:
+            raise InvalidDepositMethodError(
+                f"Invalid wallet method '{wallet_method}'. Must be one of: {', '.join(sorted(ALLOWED_WALLET_METHODS))}"
+            )
+
+        # 3. Egyptian mobile phone validation (11 digits starting with 010, 011, 012, or 015)
+        clean_phone = str(wallet_number or "").strip()
+        if not re.match(r"^01[0125][0-9]{8}$", clean_phone):
+            raise InvalidDepositPhoneError(
+                "Invalid Egyptian wallet number. Must be an 11-digit mobile number starting with 010, 011, 012, or 015."
+            )
+
+        # 4. Customer and Wallet resolution
+        customer = self.db.get(User, customer_id)
+        if customer is None:
+            raise DepositNotFoundError(f"Customer {customer_id} does not exist")
+
+        wallet_svc = WalletService(self.db)
+        wallet = wallet_svc.get_customer_wallet_for_update(customer_id, "EGP")
+        if wallet is None:
+            wallet = wallet_svc.get_or_create_wallet(customer_id, "EGP")
+        if wallet.status != "ACTIVE":
+            raise DepositStateError(f"Wallet is '{wallet.status}'. Deposits are prohibited.")
+
+        # 5. Idempotency pre-check
+        clean_key = str(client_idempotency_key or "").strip()
+        if not clean_key:
+            raise DepositError("Client idempotency key is required")
+
+        existing = self.db.scalar(
+            select(WalletDeposit).where(
+                WalletDeposit.customer_id == customer_id,
+                WalletDeposit.client_idempotency_key == clean_key,
+            )
+        )
+        if existing is not None:
+            if (
+                money(existing.amount) == money(q_amount)
+                and existing.wallet_method == norm_method
+                and existing.wallet_number_last4 == clean_phone[-4:]
+                and existing.customer_id == customer_id
+            ):
+                return existing, "Existing deposit request returned"
+            raise DepositIdempotencyConflictError(
+                f"Idempotency key '{clean_key}' already used with conflicting deposit parameters."
+            )
+
+        # 6. Call Payment Provider
+        internal_deposit_id = f"DEP-{secrets.token_hex(6).upper()}"
+        webhook_url = (
+            f"{self.settings.public_webhook_base_url.rstrip('/')}/webhooks/payment"
+            if self.settings.public_webhook_base_url
+            else ""
+        )
+
+        try:
+            result = provider.create_payment(
+                wallet_number=clean_phone,
+                amount=q_amount,
+                method=norm_method,
+                client=str(customer.telegram_user_id),
+                details=f"Subzone wallet deposit {internal_deposit_id}",
+                webhook_url=webhook_url,
+            )
+            if money(result.amount) != money(q_amount):
+                raise ProviderError("Payment gateway returned an amount different from the deposit request")
+        except Exception as exc:
+            logger.warning(
+                "Failed to create payment gateway request for deposit %s (customer %d): %s",
+                internal_deposit_id,
+                customer_id,
+                exc,
+                exc_info=True,
+            )
+            raise
+
+        # 7. Persist WalletDeposit
+        deposit = WalletDeposit(
+            internal_deposit_id=internal_deposit_id,
+            customer_id=customer_id,
+            wallet_id=wallet.id,
+            amount=q_amount,
+            currency="EGP",
+            status="PENDING" if result.status != "completed" else "COMPLETED",
+            wallet_method=norm_method,
+            wallet_number_last4=clean_phone[-4:],
+            gateway_transaction_id=result.transaction_id,
+            gateway_reference=result.reference,
+            provider_status=result.status,
+            raw_response=result.raw,
+            client_idempotency_key=clean_key,
+            created_at=utc_now(),
+            updated_at=utc_now(),
+        )
+        self.db.add(deposit)
+        self.db.flush()
+
+        # If gateway returned immediately completed (rare/test mock scenario)
+        if result.status == "completed":
+            self.complete_deposit(deposit, claimed_amount=result.amount)
+
+        try:
+            self.db.commit()
+        except IntegrityError:
+            self.db.rollback()
+            existing = self.db.scalar(
+                select(WalletDeposit).where(
+                    WalletDeposit.customer_id == customer_id,
+                    WalletDeposit.client_idempotency_key == clean_key,
+                )
+            )
+            if existing is not None:
+                return existing, "Existing deposit request returned"
+            raise
+        log_event(
+            logger,
+            "WALLET_DEPOSIT_CREATED",
+            deposit_id=internal_deposit_id,
+            customer_id=customer_id,
+            amount=str(q_amount),
+            wallet_method=norm_method,
+            gateway_tx_id=result.transaction_id,
+        )
+        return deposit, result.message
+
+    def get_deposit(self, deposit_id: int, customer_id: int) -> WalletDeposit:
+        """Isolated retrieval of deposit for authenticated customer."""
+        deposit = self.db.scalar(
+            select(WalletDeposit).where(
+                WalletDeposit.id == deposit_id,
+                WalletDeposit.customer_id == customer_id,
+            )
+        )
+        if deposit is None:
+            raise DepositNotFoundError(f"Deposit with id {deposit_id} not found")
+        return deposit
+
+    def list_deposits(
+        self,
+        customer_id: int,
+        page: int = 1,
+        page_size: int = 20,
+        status_filter: str | None = None,
+    ) -> tuple[list[WalletDeposit], int]:
+        """Paginated listing of customer's deposits with customer isolation."""
+        q = select(WalletDeposit).where(WalletDeposit.customer_id == customer_id)
+        if status_filter:
+            norm_status = status_filter.strip().upper()
+            q = q.where(WalletDeposit.status == norm_status)
+
+        total = self.db.scalar(select(func.count()).select_from(q.subquery())) or 0
+        offset = (page - 1) * page_size
+        deposits = list(
+            self.db.scalars(
+                q.order_by(WalletDeposit.created_at.desc())
+                .offset(offset)
+                .limit(page_size)
+            )
+        )
+        return deposits, total
+
+    def cancel_deposit(self, deposit_id: int, customer_id: int) -> WalletDeposit:
+        """Cancel a pending deposit if not yet confirmed by gateway."""
+        deposit = self.db.scalar(
+            select(WalletDeposit)
+            .where(
+                WalletDeposit.id == deposit_id,
+                WalletDeposit.customer_id == customer_id,
+            )
+            .with_for_update()
+        )
+        if deposit is None:
+            raise DepositNotFoundError(f"Deposit with id {deposit_id} not found")
+
+        if deposit.status == "COMPLETED":
+            raise DepositStateError("Payment has already been confirmed and cannot be cancelled.")
+        if deposit.status == "CANCELLED":
+            return deposit
+        if deposit.status != "PENDING":
+            raise DepositStateError(f"Deposit in status '{deposit.status}' cannot be cancelled.")
+
+        deposit.status = "CANCELLED"
+        deposit.failure_reason = "Cancelled by customer"
+        deposit.updated_at = utc_now()
+        self.db.commit()
+        log_event(
+            logger,
+            "WALLET_DEPOSIT_CANCELLED",
+            deposit_id=deposit.internal_deposit_id,
+            customer_id=customer_id,
+        )
+        return deposit
+
+    def refresh_deposit_status(
+        self,
+        deposit_id: int,
+        customer_id: int,
+        provider: PaymentProvider,
+    ) -> tuple[WalletDeposit, str]:
+        """Query gateway to reconcile status against missing/delayed webhooks."""
+        deposit = self.db.scalar(
+            select(WalletDeposit)
+            .where(
+                WalletDeposit.id == deposit_id,
+                WalletDeposit.customer_id == customer_id,
+            )
+            .with_for_update()
+        )
+        if deposit is None:
+            raise DepositNotFoundError(f"Deposit with id {deposit_id} not found")
+
+        if deposit.status == "COMPLETED":
+            return deposit, "Deposit is already completed"
+        if deposit.status in {"CANCELLED", "FAILED"}:
+            return deposit, f"Deposit is {deposit.status}"
+        if not deposit.gateway_transaction_id:
+            return deposit, "No gateway transaction associated with this deposit"
+
+        try:
+            status_result = provider.get_payment_status(transaction_id=deposit.gateway_transaction_id)
+        except Exception as exc:
+            logger.warning(
+                "Gateway status check failed for deposit %s: %s",
+                deposit.internal_deposit_id,
+                exc,
+            )
+            return deposit, "Unable to query payment gateway at this time"
+
+        deposit.provider_status = status_result.status
+        deposit.raw_response = status_result.raw
+
+        if status_result.status == "completed":
+            if money(status_result.amount) != money(deposit.amount):
+                raise DepositError("Gateway amount does not match deposit amount")
+            self.complete_deposit(deposit, claimed_amount=status_result.amount)
+            self.db.commit()
+            return deposit, "Deposit confirmed and credited to your wallet"
+        elif status_result.status in {"failed", "rejected", "cancelled"}:
+            deposit.status = "FAILED"
+            deposit.failure_reason = f"Payment was {status_result.status} by gateway"
+            deposit.updated_at = utc_now()
+            self.db.commit()
+            return deposit, f"Payment was {status_result.status} by gateway"
+
+        deposit.updated_at = utc_now()
+        self.db.commit()
+        return deposit, "Payment is still pending authorization on your phone"
+
+    def complete_deposit(
+        self,
+        deposit: WalletDeposit,
+        claimed_amount: Decimal | None = None,
+        event: PaymentEvent | None = None,
+    ) -> WalletTransaction:
+        """Canonical completion: credits wallet ledger and updates deposit state."""
+        if deposit.status == "COMPLETED":
+            # Idempotent return of existing transaction if already completed
+            if deposit.wallet_tx_id:
+                tx = self.db.get(WalletTransaction, deposit.wallet_tx_id)
+                if tx:
+                    return tx
+
+        if claimed_amount is not None and money(claimed_amount) != money(deposit.amount):
+            raise DepositError(
+                f"Claimed amount {claimed_amount} does not match deposit amount {deposit.amount}"
+            )
+
+        wallet_svc = WalletService(self.db)
+        tx = wallet_svc.credit(
+            wallet_id=deposit.wallet_id,
+            amount=deposit.amount,
+            type="WALLET_DEPOSIT",
+            reference_type="WALLET_DEPOSIT",
+            reference_id=deposit.internal_deposit_id,
+            idempotency_key=deposit.client_idempotency_key,
+            description=f"Deposit via {deposit.wallet_method}",
+            metadata={
+                "gateway_tx_id": deposit.gateway_transaction_id,
+                "gateway_reference": deposit.gateway_reference,
+            },
+        )
+
+        deposit.status = "COMPLETED"
+        deposit.completed_at = utc_now()
+        deposit.updated_at = utc_now()
+        deposit.wallet_tx_id = tx.id
+
+        # Send Telegram push notification if notification sender is available
+        if self.notifications and self.notifications.sender and deposit.customer:
+            telegram_uid = deposit.customer.telegram_user_id
+            if telegram_uid:
+                msg = (
+                    f"✅ <b>تم إيداع الرصيد بنجاح | Deposit Confirmed</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"💰 <b>المبلغ المودع:</b> <code>{deposit.amount:.2f} EGP</code>\n"
+                    f"💳 <b>الرصيد المتاح بالمحفظة:</b> <code>{tx.balance_after:.2f} EGP</code>\n\n"
+                    f"⚡ يمكنك الآن استخدام رصيدك للشراء الفوري من المتجر بضغطة زر!"
+                )
+                try:
+                    self.notifications.sender.send_message(telegram_uid, msg)
+                except Exception as exc:
+                    logger.warning("Failed to send deposit confirmation to telegram_uid %s: %s", telegram_uid, exc)
+
+        log_event(
+            logger,
+            "WALLET_DEPOSIT_CONFIRMED",
+            deposit_id=deposit.internal_deposit_id,
+            customer_id=deposit.customer_id,
+            amount=str(deposit.amount),
+            wallet_tx_id=tx.id,
+            new_balance=str(tx.balance_after),
+        )
+        return tx

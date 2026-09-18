@@ -85,7 +85,7 @@ class WalletFrozenError(WalletError):
 # Approved Operation <-> Transaction Type Sign Matrix
 # ---------------------------------------------------------------------------
 
-ALLOWED_CREDIT_TYPES = frozenset({"LUCK_EVENT_WIN", "ORDER_REFUND", "ADMIN_CREDIT"})
+ALLOWED_CREDIT_TYPES = frozenset({"LUCK_EVENT_WIN", "ORDER_REFUND", "ADMIN_CREDIT", "WALLET_DEPOSIT"})
 ALLOWED_DEBIT_TYPES = frozenset({"STORE_PURCHASE", "ADMIN_DEBIT"})
 ALLOWED_LOCK_TYPES = frozenset({"WITHDRAWAL_LOCK"})
 ALLOWED_UNLOCK_TYPES = frozenset({"WITHDRAWAL_UNLOCK"})
@@ -474,7 +474,7 @@ class WalletService:
                     wallet.total_spent += amount
                 elif type == "WITHDRAWAL_PAID":
                     wallet.total_withdrawn += amount
-                # ORDER_REFUND, WITHDRAWAL_LOCK, WITHDRAWAL_UNLOCK leave lifetime counters unchanged.
+                # ORDER_REFUND, WALLET_DEPOSIT, WITHDRAWAL_LOCK, WITHDRAWAL_UNLOCK leave lifetime counters unchanged.
 
                 self.db.flush()
                 return tx

@@ -351,3 +351,38 @@ export interface LuckPlayResponse {
   wallet_transaction_id: number | null;
   created_at: string;
 }
+
+// ---------------------------------------------------------------------------
+// Wallet Deposits via Payment Gateway
+// ---------------------------------------------------------------------------
+
+export type DepositWalletMethod = "vf_cash" | "or_cash" | "et_cash";
+
+export interface CustomerDepositCreateRequest {
+  amount: number;
+  wallet_method: DepositWalletMethod;
+  wallet_number: string;
+  idempotency_key: string;
+}
+
+export interface CustomerDepositItem {
+  id: number;
+  internal_deposit_id: string;
+  amount: number;
+  currency: string;
+  status: "PENDING" | "COMPLETED" | "FAILED" | "CANCELLED" | string;
+  wallet_method: string;
+  wallet_number_last4: string;
+  created_at: string;
+  updated_at: string;
+  completed_at?: string | null;
+  instruction?: string | null;
+}
+
+export interface CustomerDepositsResponse {
+  items: CustomerDepositItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}

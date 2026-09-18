@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..logging_config import log_event
-from ..models import AuditLog, Order, Payment, PaymentEvent, PaymentTransaction
+from ..models import AuditLog, Order, Payment, PaymentEvent, PaymentTransaction, WalletDeposit
 from ..pricing import money
 from ..providers.base import PaymentProvider, ProviderContractError, ProviderError, PaymentStatusResult
 from ..security import digest_webhook_payload
@@ -86,6 +86,13 @@ class PaymentService:
             self.db.commit()
         payment = self.db.scalar(select(Payment).where((Payment.gateway_transaction_id == tx_id) | (Payment.gateway_reference == reference)))
         if payment is None:
+            deposit = self.db.scalar(
+                select(WalletDeposit)
+                .where((WalletDeposit.gateway_transaction_id == tx_id) | (WalletDeposit.gateway_reference == reference))
+                .with_for_update()
+            )
+            if deposit is not None:
+                return self._process_deposit_webhook(deposit, event, tx_id, reference, claimed_status, transaction, payload)
             event.status = "IGNORED_UNKNOWN_PAYMENT"
             event.processed_at = datetime.now(UTC)
             self.db.commit()
@@ -168,6 +175,88 @@ class PaymentService:
         if claimed_status == "completed" and self.fulfillment:
             self.fulfillment.fulfill_order(order.id)
         return {"ok": True, "duplicate": False, "event_id": event_id, "order_id": order.internal_order_id}
+
+    def _process_deposit_webhook(
+        self,
+        deposit: WalletDeposit,
+        event: PaymentEvent,
+        tx_id: str,
+        reference: str,
+        claimed_status: str,
+        transaction: dict[str, Any],
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        from .deposit_service import DepositService
+
+        event_id = event.event_id
+        if deposit.status == "COMPLETED":
+            event.status = "PROCESSED_COMPLETED"
+            event.processed_at = datetime.now(UTC)
+            self.db.commit()
+            return {"ok": True, "duplicate": True, "event_id": event_id, "deposit_id": deposit.internal_deposit_id}
+
+        if deposit.status == "CANCELLED":
+            event.status = "IGNORED_DEPOSIT_CANCELLED"
+            event.processed_at = datetime.now(UTC)
+            self.db.commit()
+            return {"ok": True, "ignored": True, "reason": "deposit_cancelled", "event_id": event_id}
+
+        try:
+            verified = (
+                self.provider.get_payment_status(transaction_id=tx_id)
+                if self.settings.payment_gateway_webhook_verify_status
+                else None
+            )
+            if verified is not None:
+                if verified.status != claimed_status:
+                    raise PaymentWebhookError("Webhook status does not match provider status")
+                if money(verified.amount) != money(deposit.amount):
+                    raise PaymentWebhookError("Provider amount does not match deposit amount")
+                if verified.reference and deposit.gateway_reference and verified.reference != deposit.gateway_reference:
+                    raise PaymentWebhookError("Provider reference does not match deposit payment")
+
+            body_amount = transaction.get("amount")
+            if body_amount is not None and money(Decimal(str(body_amount))) != money(deposit.amount):
+                raise PaymentWebhookError("Webhook amount does not match deposit amount")
+
+            if claimed_status == "completed":
+                deposit_svc = DepositService(self.db, self.settings, self.notifications)
+                deposit_svc.complete_deposit(deposit, claimed_amount=deposit.amount, event=event)
+                deposit.provider_status = claimed_status
+                deposit.raw_response = payload
+                event.status = "PROCESSED_COMPLETED"
+                event.processed_at = datetime.now(UTC)
+                self.db.commit()
+                return {"ok": True, "duplicate": False, "event_id": event_id, "deposit_id": deposit.internal_deposit_id}
+            elif claimed_status in {"rejected", "failed", "cancelled"}:
+                deposit.status = "FAILED"
+                deposit.provider_status = claimed_status
+                deposit.failure_reason = "Payment rejected by gateway"
+                deposit.updated_at = datetime.now(UTC)
+                event.status = "PROCESSED_FAILED"
+                event.processed_at = datetime.now(UTC)
+                self.db.commit()
+                if self.notifications and self.notifications.sender and deposit.customer and deposit.customer.telegram_user_id:
+                    try:
+                        self.notifications.sender.send_message(
+                            deposit.customer.telegram_user_id,
+                            f"❌ <b>فشلت عملية الإيداع | Deposit Failed</b>\n\n"
+                            f"المبلغ: {deposit.amount:.2f} EGP\n"
+                            f"سبب الفشل: تم رفض عملية الدفع من قبل بوابة الدفع أو المحفظة."
+                        )
+                    except Exception:
+                        pass
+                return {"ok": True, "duplicate": False, "event_id": event_id, "deposit_id": deposit.internal_deposit_id}
+            else:
+                event.status = "RECEIVED_UNSUPPORTED_STATUS"
+                event.processed_at = datetime.now(UTC)
+                self.db.commit()
+                return {"ok": True, "unsupported": True, "event_id": event_id}
+        except Exception as exc:
+            event.status = "FAILED"
+            event.error = str(exc)[:1000]
+            self.db.commit()
+            raise
 
     def _transition(self, order: Order, target: OrderStatus, actor_id: str, event_type: str) -> None:
         if order.status == target.value:

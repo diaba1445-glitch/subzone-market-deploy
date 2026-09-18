@@ -2380,6 +2380,12 @@ class TelegramBot:
                     self._user_states.pop(uid, None)
                     self._handle_promocode_redemption(db, chat_id, user, text)
                     return
+                elif action == "awaiting_deposit_amount":
+                    self._handle_deposit_amount_text(db, chat_id, user, text)
+                    return
+                elif action == "awaiting_deposit_wallet_number":
+                    self._handle_deposit_phone_text(db, chat_id, user, text, st)
+                    return
             else:
                 self._user_states.pop(uid, None)
 
@@ -3068,6 +3074,16 @@ class TelegramBot:
                 self._show_payments(chat_id, message.get("message_id"))
             elif data == "wallet":
                 self._show_wallet(chat_id, db, user, message.get("message_id"))
+            elif data == "wallet:deposit":
+                self._handle_wallet_deposit_init(chat_id, db, user, message.get("message_id"))
+            elif data.startswith("wallet:dep_amt:"):
+                self._handle_wallet_deposit_amount(chat_id, db, user, data[len("wallet:dep_amt:"):], message.get("message_id"))
+            elif data.startswith("wallet:dep_method:"):
+                self._handle_wallet_deposit_method(chat_id, db, user, data[len("wallet:dep_method:"):], message.get("message_id"))
+            elif data.startswith("wallet:dep_refresh:"):
+                self._handle_wallet_deposit_refresh(chat_id, db, user, int(data[len("wallet:dep_refresh:"):]), message.get("message_id"))
+            elif data.startswith("wallet:dep_cancel:"):
+                self._handle_wallet_deposit_cancel(chat_id, db, user, int(data[len("wallet:dep_cancel:"):]), message.get("message_id"))
             elif data == "tickets":
                 self._show_tickets(chat_id, db, user, message.get("message_id"))
             elif data == "luck":
@@ -4588,10 +4604,257 @@ class TelegramBot:
         buttons: list[list[Any]] = []
         if miniapp_base:
             buttons.append([{"text": "💼 فتح المحفظة والسحب | Open Wallet 🚀", "web_app": {"url": f"{miniapp_base}/wallet"}}])
+        buttons.append([("➕ إيداع رصيد | Deposit", "wallet:deposit")])
         buttons.append([("🛍️ المتجر | Store", "store"), ("📦 طلباتي | Orders", "orders")])
         buttons.append([("🎟️ تذاكر الحظ | Tickets", "tickets"), self._support_button("📞 الدعم | Support")])
 
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    def _handle_wallet_deposit_init(self, chat_id: int, db: Any, user: Any, message_id: int | None = None) -> None:
+        """Present deposit amount options (presets and custom)."""
+        text = (
+            "➕ <b>إيداع رصيد بالمحفظة | Deposit Funds</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "اختر المبلغ المراد إيداعه في محفظتك الإلكترونية:\n\n"
+            "• الحد الأدنى للإيداع: 5.00 EGP\n"
+            "• الحد الأقصى للإيداع: 10,000.00 EGP\n"
+            "• يتم الدفع عبر فودافون كاش أو أورنج كاش أو اتصالات كاش.\n"
+        )
+        buttons = [
+            [("50 EGP", "wallet:dep_amt:50"), ("100 EGP", "wallet:dep_amt:100")],
+            [("250 EGP", "wallet:dep_amt:250"), ("500 EGP", "wallet:dep_amt:500")],
+            [("✏️ إدخال مبلغ آخر | Custom Amount", "wallet:dep_amt:custom")],
+            [("◀️ إلغاء والعودة للمحفظة | Back", "wallet")],
+        ]
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    def _handle_wallet_deposit_amount(self, chat_id: int, db: Any, user: Any, amt_str: str, message_id: int | None = None) -> None:
+        """Handle preset selection or prompt for custom amount."""
+        uid = user.telegram_user_id if hasattr(user, "telegram_user_id") else (user.get("id") if isinstance(user, dict) else None)
+        if amt_str == "custom":
+            if uid:
+                self._user_states[uid] = {"action": "awaiting_deposit_amount", "created_at": time.time()}
+            text = (
+                "💰 <b>أدخل المبلغ المراد إيداعه:</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                "أرسل المبلغ بالجنيه المصري (مثال: <code>150</code> أو <code>300.50</code>):\n\n"
+                "<i>الحد الأدنى 5 ج.م — الحد الأقصى 10,000 ج.م</i>"
+            )
+            self._send_or_edit(chat_id, message_id, text, keyboard([[("◀️ إلغاء | Cancel", "wallet")]]))
+            return
+
+        try:
+            amt = Decimal(amt_str)
+        except Exception:
+            self._handle_wallet_deposit_init(chat_id, db, user, message_id)
+            return
+
+        self._show_deposit_method_picker(chat_id, amt, message_id, uid=uid)
+
+    def _show_deposit_method_picker(self, chat_id: int, amount: Decimal, message_id: int | None = None, uid: int | None = None) -> None:
+        """Show payment gateway wallet network options."""
+        if uid:
+            self._user_states[uid] = {
+                "action": "awaiting_deposit_method",
+                "amount": amount,
+                "created_at": time.time(),
+            }
+        text = (
+            f"💳 <b>اختر شبكة الدفع للإيداع:</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"المبلغ المطلوب إيداعه: <b>{amount:.2f} EGP</b>\n\n"
+            f"اختر محفظتك الإلكترونية التي ستدفع منها:"
+        )
+        buttons = [
+            [("🔴 فودافون كاش | Vodafone Cash", f"wallet:dep_method:vf_cash:{amount}")],
+            [("🟠 أورنج كاش | Orange Cash", f"wallet:dep_method:or_cash:{amount}")],
+            [("🟢 اتصالات كاش | Etisalat Cash", f"wallet:dep_method:et_cash:{amount}")],
+            [("◀️ إلغاء | Cancel", "wallet")],
+        ]
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    def _handle_wallet_deposit_method(self, chat_id: int, db: Any, user: Any, data_val: str, message_id: int | None = None) -> None:
+        """Save method and prompt for 11-digit phone number."""
+        parts = data_val.split(":")
+        method = parts[0]
+        amt_val = Decimal(parts[1]) if len(parts) > 1 else Decimal("50.00")
+        uid = user.telegram_user_id if hasattr(user, "telegram_user_id") else (user.get("id") if isinstance(user, dict) else None)
+        if uid:
+            self._user_states[uid] = {
+                "action": "awaiting_deposit_wallet_number",
+                "amount": amt_val,
+                "method": method,
+                "created_at": time.time(),
+            }
+        wallet_names = {
+            "vf_cash": "فودافون كاش",
+            "or_cash": "أورنج كاش",
+            "et_cash": "اتصالات كاش",
+        }
+        w_name = wallet_names.get(method, method)
+        text = (
+            f"📱 <b>إدخال رقم محفظة {w_name}</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"المبلغ: <b>{amt_val:.2f} EGP</b>\n\n"
+            f"يرجى إرسال رقم هاتفك المحمول المكون من 11 رقماً (مثال: <code>01012345678</code>):\n\n"
+            f"⚠️ <i>يُستخدم الرقم حصرياً لإرسال طلب تأكيد الدفع إلى هاتفك.</i>"
+        )
+        self._send_or_edit(chat_id, message_id, text, keyboard([[("◀️ إلغاء | Cancel", "wallet")]]))
+
+    def _handle_deposit_amount_text(self, db: Any, chat_id: int, user: Any, text: str) -> None:
+        """Handle typed custom amount."""
+        uid = user.telegram_user_id if hasattr(user, "telegram_user_id") else (user.get("id") if isinstance(user, dict) else None)
+        clean_str = text.strip().replace(",", ".")
+        try:
+            amt = Decimal(clean_str)
+            if amt < Decimal("5.00") or amt > Decimal("10000.00"):
+                raise ValueError("Outside bounds")
+        except Exception:
+            self.client.send_message(
+                chat_id,
+                "⚠️ مبلغ غير صحيح.\n\nيرجى إرسال رقم بين 5 و 10,000 جنيه مصري (مثال: 150):",
+                keyboard([[("◀️ إلغاء | Cancel", "wallet")]]),
+            )
+            return
+
+        self._show_deposit_method_picker(chat_id, amt, uid=uid)
+
+    def _handle_deposit_phone_text(self, db: Any, chat_id: int, user: Any, text: str, st: dict[str, Any]) -> None:
+        """Process phone number entry and initiate deposit payment."""
+        import uuid
+        import re
+        from .services.deposit_service import DepositService
+        from .providers.payment_gateway import Sha7nawyPaymentProvider
+
+        uid = user.telegram_user_id if hasattr(user, "telegram_user_id") else (user.get("id") if isinstance(user, dict) else None)
+        clean_phone = re.sub(r"\D", "", text.strip())
+        if len(clean_phone) != 11 or not clean_phone.startswith("01"):
+            self.client.send_message(
+                chat_id,
+                "⚠️ رقم محفظة غير صحيح.\n\nيرجى إرسال رقم هاتف مصري مكون من 11 رقماً يبدأ بـ 01 (مثال: 01012345678):",
+                keyboard([[("◀️ إلغاء | Cancel", "wallet")]]),
+            )
+            return
+
+        self._user_states.pop(uid, None)
+        account = db.scalar(select(User).where(User.telegram_user_id == uid)) if uid else None
+        if not account:
+            self.client.send_message(chat_id, "⚠️ حساب المستخدم غير موجود. يرجى البدء بـ /start")
+            return
+
+        amount = st.get("amount", Decimal("50.00"))
+        method = st.get("method", "vf_cash")
+
+        wallet_names = {
+            "vf_cash": "فودافون كاش | Vodafone Cash",
+            "or_cash": "أورنج كاش | Orange Cash",
+            "et_cash": "اتصالات كاش | Etisalat Cash",
+        }
+        w_label = wallet_names.get(method, method)
+
+        provider = Sha7nawyPaymentProvider(self.settings)
+        notifications = NotificationService(db, self.client)
+        svc = DepositService(db, self.settings, notifications)
+
+        try:
+            idempotency_key = f"tg-dep-{uuid.uuid4().hex[:16]}"
+            deposit, message = svc.create_deposit_request(
+                customer_id=account.id,
+                amount=amount,
+                wallet_method=method,
+                wallet_number=clean_phone,
+                client_idempotency_key=idempotency_key,
+                provider=provider,
+            )
+
+            resp_text = (
+                f"📱 <b>تم إنشاء طلب إيداع الرصيد بنجاح!</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
+                f"💰 <b>المبلغ:</b> <code>{deposit.amount:.2f} EGP</code>\n"
+                f"💳 <b>الشبكة:</b> {w_label}\n"
+                f"📱 <b>رقم المحفظة:</b> <code>{clean_phone}</code>\n"
+                f"🆔 <b>رقم العملية:</b> <code>{deposit.internal_deposit_id}</code>\n\n"
+                f"⚡ <b>الخطوة التالية:</b>\n"
+                f"ستصلك رسالة أو إشعار تأكيد على هاتفك من شبكة محفظتك. يرجى إدخال الرقم السري لتأكيد عملية التحويل.\n\n"
+                f"<i>فور تأكيدك، سيتم إضافة الرصيد إلى محفظتك تلقائياً!</i>"
+            )
+            buttons = [
+                [("🔄 التحقق من حالة الإيداع | Check Status", f"wallet:dep_refresh:{deposit.id}")],
+                [("💼 المحفظة | Wallet", "wallet"), ("🛍️ المتجر | Store", "store")],
+            ]
+            self.client.send_message(chat_id, resp_text, keyboard(buttons))
+        except Exception as exc:
+            logger.warning("Telegram wallet deposit creation failed: %s", exc, exc_info=True)
+            self.client.send_message(
+                chat_id,
+                f"❌ تعذر إنشاء طلب الإيداع حالياً: {str(exc)}\n\nيرجى المحاولة لاحقاً أو التواصل مع الدعم.",
+                keyboard([[("💼 المحفظة | Wallet", "wallet"), self._support_button("📞 الدعم | Support")]]),
+            )
+
+    def _handle_wallet_deposit_refresh(self, chat_id: int, db: Any, user: Any, deposit_id: int, message_id: int | None = None) -> None:
+        """Check status of deposit with payment gateway."""
+        from .services.deposit_service import DepositService
+        from .providers.payment_gateway import Sha7nawyPaymentProvider
+
+        uid = user.telegram_user_id if hasattr(user, "telegram_user_id") else (user.get("id") if isinstance(user, dict) else None)
+        account = db.scalar(select(User).where(User.telegram_user_id == uid)) if uid else None
+        if not account:
+            return
+
+        provider = Sha7nawyPaymentProvider(self.settings)
+        notifications = NotificationService(db, self.client)
+        svc = DepositService(db, self.settings, notifications)
+
+        try:
+            deposit, msg = svc.refresh_deposit_status(deposit_id, account.id, provider)
+            if deposit.status == "COMPLETED":
+                text = (
+                    f"✅ <b>تم تأكيد الإيداع بنجاح!</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"💰 تم إضافة <b>{deposit.amount:.2f} EGP</b> إلى رصيدك.\n\n"
+                    f"⚡ يمكنك الآن الشراء مباشرة من المتجر!"
+                )
+                buttons = [[("💼 فتح المحفظة", "wallet"), ("🛍️ المتجر", "store")]]
+            elif deposit.status in {"FAILED", "CANCELLED"}:
+                text = (
+                    f"❌ <b>حالة العملية: {deposit.status}</b>\n\n"
+                    f"المبلغ: {deposit.amount:.2f} EGP\n"
+                    f"السبب: {deposit.failure_reason or 'لم يتم إتمام العملية'}"
+                )
+                buttons = [[("➕ محاولة إيداع جديدة", "wallet:deposit"), ("💼 المحفظة", "wallet")]]
+            else:
+                text = (
+                    f"⏳ <b>الطلب لا يزال قيد الانتظار</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"المبلغ: <b>{deposit.amount:.2f} EGP</b>\n\n"
+                    f"يرجى التأكد من قبول الطلب وإدخال الرقم السري على هاتفك المحمول."
+                )
+                buttons = [
+                    [("🔄 إعادة التحقق | Refresh", f"wallet:dep_refresh:{deposit.id}")],
+                    [("❌ إلغاء الطلب | Cancel", f"wallet:dep_cancel:{deposit.id}")],
+                    [("💼 المحفظة | Wallet", "wallet")],
+                ]
+            self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+        except Exception as exc:
+            self.client.send_message(chat_id, f"⚠️ تعذر تحديث الحالة حالياً: {exc}")
+
+    def _handle_wallet_deposit_cancel(self, chat_id: int, db: Any, user: Any, deposit_id: int, message_id: int | None = None) -> None:
+        """Cancel a pending deposit."""
+        from .services.deposit_service import DepositService
+
+        uid = user.telegram_user_id if hasattr(user, "telegram_user_id") else (user.get("id") if isinstance(user, dict) else None)
+        account = db.scalar(select(User).where(User.telegram_user_id == uid)) if uid else None
+        if not account:
+            return
+
+        svc = DepositService(db, self.settings)
+        try:
+            deposit = svc.cancel_deposit(deposit_id, account.id)
+            text = f"✅ تم إلغاء طلب الإيداع {deposit.internal_deposit_id} بنجاح."
+            buttons = [[("💼 المحفظة | Wallet", "wallet")]]
+            self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+        except Exception as exc:
+            self.client.send_message(chat_id, f"⚠️ تعذر إلغاء الطلب: {exc}")
 
     def _show_tickets(self, chat_id: int, db, user: Any, message_id: int | None = None) -> None:
         """Display customer Lucky Tickets summary and deep link to Mini App."""

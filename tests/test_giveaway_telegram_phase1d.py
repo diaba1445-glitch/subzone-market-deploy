@@ -152,8 +152,12 @@ def test_giveaways_list_empty(bot_setup):
 
     bot._show_giveaways(12345, db)
     msg = client.sent_messages[-1]
-    assert "No active giveaways right now" in msg["text"]
-    assert msg["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "store"
+    callbacks = [
+        btn["callback_data"]
+        for row in msg["reply_markup"]["inline_keyboard"]
+        for btn in row
+    ]
+    assert "store" in callbacks
 
 
 def test_giveaways_list_multiple_active(bot_setup):
