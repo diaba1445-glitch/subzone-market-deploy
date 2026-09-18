@@ -3,7 +3,10 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from sqlalchemy import select
+from datetime import UTC, datetime
+
+from sqlalchemy import delete, exists, not_, select
+from sqlalchemy.orm import Session
 
 from .config import Settings
 from .db import SessionLocal
@@ -18,6 +21,39 @@ from .services.notifications import NotificationService
 from .services.payments import PaymentService
 
 logger = logging.getLogger(__name__)
+
+
+def purge_expired_checkout_sessions(
+    db: Session,
+    now: datetime | None = None,
+    limit: int = 500,
+) -> int:
+    """Purges expired, abandoned checkout sessions to prevent unbounded table growth (GAP-12).
+
+    Safeguards:
+    - Preserves all sessions referenced by orders (prevents ForeignKeyViolation on orders.checkout_session_id).
+    - Excludes terminal order states (ORDER_CREATED, ORDER_COMPLETED).
+    - Batches deletes (default limit 500) to keep transaction duration minimal.
+    """
+    from datetime import UTC, datetime as _dt
+
+    _now = now or _dt.now(UTC)
+    has_order = exists(select(1).where(Order.checkout_session_id == CheckoutSession.id))
+    expired_ids = list(
+        db.scalars(
+            select(CheckoutSession.id).where(
+                CheckoutSession.expires_at < _now,
+                CheckoutSession.state.not_in(["ORDER_CREATED", "ORDER_COMPLETED"]),
+                not_(has_order),
+            ).limit(limit)
+        )
+    )
+    if not expired_ids:
+        return 0
+
+    db.execute(delete(CheckoutSession).where(CheckoutSession.id.in_(expired_ids)))
+    db.commit()
+    return len(expired_ids)
 
 
 async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> None:
@@ -321,23 +357,11 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
         # Limit 500 per tick to avoid long-running deletes on busy tables.
         db = SessionLocal()
         try:
-            from datetime import UTC, datetime as _dt_purge
-            _now_purge = _dt_purge.now(UTC)
-            from sqlalchemy import delete as _delete
-            expired_ids_cs = list(
-                db.scalars(
-                    select(CheckoutSession.id).where(
-                        CheckoutSession.expires_at < _now_purge
-                    ).limit(500)
-                )
-            )
-            if expired_ids_cs:
-                db.execute(
-                    _delete(CheckoutSession).where(CheckoutSession.id.in_(expired_ids_cs))
-                )
-                db.commit()
-                logger.info("checkout_session_purge: deleted=%d", len(expired_ids_cs))
+            deleted_count = purge_expired_checkout_sessions(db)
+            if deleted_count > 0:
+                logger.info("checkout_session_purge: deleted=%d", deleted_count)
         except Exception:
+            db.rollback()
             logger.exception("checkout_session_purge_failed")
         finally:
             db.close()
