@@ -5913,19 +5913,73 @@ class TelegramBot:
         is_admin_user = self._is_admin(uid)
         role = "⭐ Administrator" if is_admin_user else "👤 Customer"
 
+        wallet_balance_str = "0.00 EGP"
+        completed_orders = 0
+        total_orders = 0
+        friends_joined = 0
+        giveaway_tickets = 0
+        available_boxes = 0
+        member_since = "N/A"
+
+        if account:
+            if account.registered_at:
+                member_since = account.registered_at.strftime("%Y-%m-%d")
+
+            try:
+                wallet = db.scalar(select(UserWallet).where(UserWallet.customer_id == account.id, UserWallet.currency == "EGP"))
+                if not wallet:
+                    from .services.wallet_service import WalletService
+                    wallet = WalletService(db).get_or_create_wallet(account.id, "EGP")
+                if wallet:
+                    wallet_balance_str = f"{wallet.balance:.2f} {wallet.currency}"
+            except Exception:
+                pass
+
+            try:
+                total_orders = db.scalar(select(func.count(Order.id)).where(Order.user_id == account.id)) or 0
+                completed_orders = db.scalar(
+                    select(func.count(Order.id)).where(
+                        Order.user_id == account.id,
+                        Order.status == "FULFILLED",
+                    )
+                ) or 0
+            except Exception:
+                pass
+
+            try:
+                from .services.referral_service import ReferralService
+                ref_svc = ReferralService(db, self.settings)
+                dash = ref_svc.get_user_dashboard(uid)
+                friends_joined = dash.get("friends_joined", 0)
+                giveaway_tickets = sum(g.get("available_chances", 0) for g in dash.get("available_giveaways", []))
+                available_boxes = dash.get("available_silver", 0) + dash.get("available_gold", 0)
+            except Exception:
+                pass
+
         text = (
-            f"👤 My Account\n"
+            f"👤 <b>My Account</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"Name:        {name}\n"
-            f"Username:    {uname}\n"
-            f"Telegram ID: {uid}\n"
-            f"Role:        {role}\n"
+            f"<b>Profile Details:</b>\n"
+            f"• <b>Name:</b> {html.escape(name)}\n"
+            f"• <b>Username:</b> {uname}\n"
+            f"• <b>Telegram ID:</b> <code>{uid}</code>\n"
+            f"• <b>Role:</b> {role}\n"
+            f"• <b>Member Since:</b> {member_since}\n\n"
+            f"💳 <b>Wallet & Balance:</b>\n"
+            f"• <b>Available Balance:</b> <code>{wallet_balance_str}</code>\n\n"
+            f"📊 <b>Activity & Rewards:</b>\n"
+            f"• 📦 <b>Orders:</b> {completed_orders} completed ({total_orders} total)\n"
+            f"• 👥 <b>Friends Invited:</b> {friends_joined}\n"
+            f"• 🎟️ <b>Giveaway Tickets:</b> {giveaway_tickets}\n"
+            f"• 🎁 <b>Lucky Mystery Boxes:</b> {available_boxes}\n"
             f"━━━━━━━━━━━━━━━━━━━━"
         )
-        buttons = [
-            [('📦 My Orders', 'orders'), ('🛍️ Store', 'store')],
-            [('👥 Invite & Earn', 'referral_hub')],
-        ]
+        miniapp_base = self.settings.get_effective_miniapp_url()
+        buttons: list[list[Any]] = []
+        if miniapp_base:
+            buttons.append([{"text": "✨ Open Full Profile in Mini App 🚀", "web_app": {"url": f"{miniapp_base}/account"}}])
+        buttons.append([('📦 My Orders', 'orders'), ('🛍️ Store', 'store')])
+        buttons.append([('👥 Invite & Earn', 'referral_hub'), ('🎟️ Giveaways', 'giveaways')])
         if is_admin_user:
             buttons.append([('📊 Pricing Settings', 'admin_pricing')])
         buttons.append([self._support_button('📞 Support')])
