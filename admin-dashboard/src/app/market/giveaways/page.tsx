@@ -31,7 +31,7 @@ import {
 import { PromoRedeemModal } from "@/components/market/PromoRedeemModal";
 
 export default function GiveawaysPage() {
-  const { t, isRTL, haptic } = useTelegram();
+  const { t, isRTL, haptic, isReady } = useTelegram();
   const [giveaways, setGiveaways] = useState<MarketGiveaway[]>([]);
   const [selectedGiveaway, setSelectedGiveaway] = useState<MarketGiveawayDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -61,8 +61,9 @@ export default function GiveawaysPage() {
   }, []);
 
   useEffect(() => {
+    if (!isReady) return; // Fix CRASH-5: wait for auth
     loadGiveaways();
-  }, [loadGiveaways]);
+  }, [loadGiveaways, isReady]);
 
   // Live countdown timer for cooldown
   useEffect(() => {

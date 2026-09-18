@@ -18,6 +18,8 @@ interface TelegramUser {
 interface TelegramContextValue {
   isReady: boolean;
   isInTelegram: boolean;
+  /** True only after the backend token has been successfully obtained */
+  isAuthenticated: boolean;
   user: TelegramUser | null;
   profile: MarketCustomerProfile | null;
   lang: Language;
@@ -279,6 +281,7 @@ const translations: Record<Language, Record<string, string>> = {
 export function TelegramProvider({ children }: { children: React.ReactNode }) {
   const [isReady, setIsReady] = useState(false);
   const [isInTelegram, setIsInTelegram] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [user, setUser] = useState<TelegramUser | null>(null);
   const [profile, setProfile] = useState<MarketCustomerProfile | null>(null);
   const [lang, setLangState] = useState<Language>("ar");
@@ -309,12 +312,14 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
       authenticateTelegramCustomer(tg.initData)
         .then((prof) => {
           setProfile(prof);
+          setIsAuthenticated(true);
           if (prof.language_code) {
             setLangState(prof.language_code.toLowerCase().startsWith("ar") ? "ar" : "en");
           }
         })
         .catch((err) => {
           console.warn("Telegram Mini App customer auth error:", err);
+          setIsAuthenticated(false);
         })
         .finally(() => {
           setIsReady(true);
@@ -326,13 +331,14 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
       const savedLang = localStorage.getItem("subzone_lang") as Language;
       if (savedLang) setLangState(savedLang);
 
-      // Dev mock user
+      // Dev mock user — treated as authenticated for local development
       setUser({
         id: 100001,
         first_name: "Customer",
         username: "subzone_customer",
         language_code: "ar",
       });
+      setIsAuthenticated(true);
       setIsReady(true);
     }
   }, []);
@@ -354,25 +360,29 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
   );
 
   const haptic = useMemo(() => {
-    const tg = typeof window !== "undefined" ? (window as any).Telegram?.WebApp : null;
     return {
+      // Fix CRASH-3: resolve tg at CALL TIME, not at memo creation time.
+      // This ensures haptic works even if Telegram SDK loads after React mount.
       impact: (style: "light" | "medium" | "heavy" | "rigid" | "soft" = "medium") => {
         try {
+          const tg = typeof window !== "undefined" ? (window as unknown as { Telegram?: { WebApp?: { HapticFeedback?: { impactOccurred: (s: string) => void } } } }).Telegram?.WebApp : null;
           tg?.HapticFeedback?.impactOccurred(style);
         } catch {}
       },
       notification: (type: "error" | "success" | "warning") => {
         try {
+          const tg = typeof window !== "undefined" ? (window as unknown as { Telegram?: { WebApp?: { HapticFeedback?: { notificationOccurred: (t: string) => void } } } }).Telegram?.WebApp : null;
           tg?.HapticFeedback?.notificationOccurred(type);
         } catch {}
       },
       selection: () => {
         try {
+          const tg = typeof window !== "undefined" ? (window as unknown as { Telegram?: { WebApp?: { HapticFeedback?: { selectionChanged: () => void } } } }).Telegram?.WebApp : null;
           tg?.HapticFeedback?.selectionChanged();
         } catch {}
       },
     };
-  }, []);
+  }, []); // stable across renders — tg is resolved at call time
 
   const openTelegramLink = useCallback((url: string) => {
     const tg = typeof window !== "undefined" ? (window as any).Telegram?.WebApp : null;
@@ -395,6 +405,7 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
       value={{
         isReady,
         isInTelegram,
+        isAuthenticated,
         user,
         profile,
         lang,

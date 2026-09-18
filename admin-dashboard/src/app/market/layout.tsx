@@ -4,6 +4,7 @@ import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { TelegramProvider, useTelegram } from "@/context/TelegramContext";
+import { MarketErrorBoundary } from "@/components/market/MarketErrorBoundary";
 import { ShoppingBag, Package, Gift, Trophy, Globe, Wallet } from "lucide-react";
 import clsx from "clsx";
 
@@ -78,20 +79,28 @@ function MarketBottomNav() {
   );
 }
 
+/** Thin wrapper that reads isRTL from context and passes it to the class-based ErrorBoundary */
+function MarketErrorBoundaryWithRTL({ children }: { children: React.ReactNode }) {
+  const { isRTL } = useTelegram();
+  return <MarketErrorBoundary isRTL={isRTL}>{children}</MarketErrorBoundary>;
+}
+
 export default function MarketLayout({ children }: { children: React.ReactNode }) {
   return (
     <TelegramProvider>
-      <div className="relative min-h-screen bg-[#07090e] pb-24 text-slate-100 overflow-x-hidden">
-        {/* Ambient background glows */}
-        <div className="pointer-events-none fixed top-0 left-1/2 -translate-x-1/2 w-[500px] h-[250px] bg-gradient-to-b from-primary/15 via-indigo-600/5 to-transparent blur-3xl -z-10" />
-        <div className="pointer-events-none fixed bottom-10 right-0 w-72 h-72 bg-blue-600/10 rounded-full blur-3xl -z-10" />
+      <MarketErrorBoundaryWithRTL>
+        <div className="relative min-h-screen bg-[#07090e] pb-24 text-slate-100 overflow-x-hidden">
+          {/* Ambient background glows */}
+          <div className="pointer-events-none fixed top-0 left-1/2 -translate-x-1/2 w-[500px] h-[250px] bg-gradient-to-b from-primary/15 via-indigo-600/5 to-transparent blur-3xl -z-10" />
+          <div className="pointer-events-none fixed bottom-10 right-0 w-72 h-72 bg-blue-600/10 rounded-full blur-3xl -z-10" />
 
-        {/* Main Content Viewport */}
-        <main className="max-w-lg mx-auto px-4 pt-3">{children}</main>
+          {/* Main Content Viewport */}
+          <main className="max-w-lg mx-auto px-4 pt-3">{children}</main>
 
-        {/* Bottom Nav */}
-        <MarketBottomNav />
-      </div>
+          {/* Bottom Nav */}
+          <MarketBottomNav />
+        </div>
+      </MarketErrorBoundaryWithRTL>
     </TelegramProvider>
   );
 }

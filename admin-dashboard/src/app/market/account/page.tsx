@@ -11,6 +11,7 @@ import {
   getCustomerWalletHistory,
 } from "@/lib/api/market";
 import { getCustomerActiveCampaign } from "@/lib/api/campaigns";
+import { safeCopyToClipboard } from "@/lib/clipboard";
 import {
   MarketAccountInfo,
   MarketConfig,
@@ -56,7 +57,7 @@ import { WithdrawalModal } from "@/components/market/WithdrawalModal";
 import { TicketLedgerDrawer } from "@/components/market/TicketLedgerDrawer";
 
 export default function MarketAccountPage() {
-  const { t, user, lang, setLang, isRTL, haptic, openTelegramLink } = useTelegram();
+  const { t, user, lang, setLang, isRTL, haptic, openTelegramLink, isReady } = useTelegram();
 
   const [account, setAccount] = useState<MarketAccountInfo | null>(null);
   const [config, setConfig] = useState<MarketConfig | null>(null);
@@ -108,10 +109,12 @@ export default function MarketAccountPage() {
   }, []);
 
   useEffect(() => {
+    if (!isReady) return; // Fix CRASH-5: wait for auth before fetching
     loadData();
-  }, [loadData]);
+  }, [loadData, isReady]);
 
   useEffect(() => {
+    if (!isReady) return; // Fix CRASH-5: wait for auth
     if (activeTab === "wallet" && !walletHistory) {
       setWalletHistoryLoading(true);
       getCustomerWalletHistory(1, 30)
@@ -138,7 +141,8 @@ export default function MarketAccountPage() {
   const handleCopyLink = () => {
     if (!referralLink) return;
     haptic.notification("success");
-    navigator.clipboard.writeText(referralLink);
+    // Fix CRASH-2: safe clipboard — never throws in Telegram WebView
+    safeCopyToClipboard(referralLink);
     setCopied(true);
     setTimeout(() => setCopied(false), 2500);
   };

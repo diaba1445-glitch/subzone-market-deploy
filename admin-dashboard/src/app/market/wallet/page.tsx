@@ -37,7 +37,7 @@ import { ActiveWithdrawalCard } from "@/components/market/ActiveWithdrawalCard";
 import { CustomerWithdrawalHistory } from "@/components/market/CustomerWithdrawalHistory";
 
 export default function MarketWalletPage() {
-  const { t, isRTL, haptic } = useTelegram();
+  const { t, isRTL, haptic, isReady } = useTelegram();
   const [isWithdrawalModalOpen, setIsWithdrawalModalOpen] = useState(false);
   const [isDepositModalOpen, setIsDepositModalOpen] = useState(false);
   const [ledgerPage, setLedgerPage] = useState(1);
@@ -47,25 +47,28 @@ export default function MarketWalletPage() {
   const { data: wallet, isLoading: walletLoading } = useQuery<CustomerWalletInfo>({
     queryKey: ["market", "wallet"],
     queryFn: getCustomerWallet,
+    enabled: isReady,
   });
 
   // React Query: Active Withdrawals check
   const { data: withdrawalsData, isLoading: withdrawalsLoading } = useQuery<CustomerWithdrawalsResponse>({
     queryKey: ["market", "withdrawals", { page: 1, pageSize: 10 }],
     queryFn: () => getCustomerWithdrawals(1, 10),
+    enabled: isReady,
   });
 
   // React Query: Active Deposits check
   const { data: pendingDepositsData } = useQuery<CustomerDepositsResponse>({
     queryKey: ["market", "deposits", { status: "PENDING" }],
     queryFn: () => getCustomerDeposits(1, 5, "PENDING"),
+    enabled: isReady,
   });
 
   // React Query: Wallet History
   const { data: walletHistory, isLoading: ledgerLoading } = useQuery<CustomerWalletHistoryResponse>({
     queryKey: ["market", "wallet", "history", { page: ledgerPage, pageSize: 20 }],
     queryFn: () => getCustomerWalletHistory(ledgerPage, 20),
-    enabled: activeTab === "ledger",
+    enabled: isReady && activeTab === "ledger",
   });
 
   const availableBalance = Number(wallet?.balance ?? 0);
@@ -235,12 +238,12 @@ export default function MarketWalletPage() {
                 <div key={i} className="h-16 bg-slate-900/60 rounded-2xl animate-pulse" />
               ))}
             </div>
-          ) : !walletHistory || walletHistory.items.length === 0 ? (
+          ) : !walletHistory || (walletHistory.items?.length ?? 0) === 0 ? (
             <div className="p-6 rounded-2xl bg-slate-900/40 border border-white/5 text-center text-xs text-slate-400">
               {isRTL ? "لا توجد معاملات سابقة بالمحفظة." : "No wallet transactions yet."}
             </div>
           ) : (
-            walletHistory.items.map((item) => {
+            (walletHistory.items ?? []).map((item) => {
               const isCredit = item.amount > 0;
               return (
                 <div

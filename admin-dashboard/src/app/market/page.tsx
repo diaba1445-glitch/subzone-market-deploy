@@ -27,7 +27,7 @@ import clsx from "clsx";
 import { PaymentGuideModal } from "@/components/market/PaymentGuideModal";
 
 export default function MarketHomePage() {
-  const { t, user, isRTL, haptic, lang, setLang } = useTelegram();
+  const { t, user, isRTL, haptic, lang, setLang, isReady } = useTelegram();
 
   const [categories, setCategories] = useState<MarketCategory[]>([]);
   const [products, setProducts] = useState<MarketProduct[]>([]);
@@ -50,6 +50,7 @@ export default function MarketHomePage() {
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
 
   useEffect(() => {
+    if (!isReady) return; // Fix CRASH-5: wait for auth before fetching
     async function loadCatalog() {
       try {
         setLoading(true);
@@ -66,7 +67,7 @@ export default function MarketHomePage() {
       }
     }
     loadCatalog();
-  }, []);
+  }, [isReady]);
 
   // Auto-open product drawer if product_id is specified in deep link or Telegram WebApp start_param
   const hasAutoOpenedRef = React.useRef(false);

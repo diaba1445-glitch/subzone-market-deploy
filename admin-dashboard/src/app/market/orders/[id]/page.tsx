@@ -6,6 +6,7 @@ import Link from "next/link";
 import { getCustomerOrderDetail, cancelCustomerOrder, getMarketConfig } from "@/lib/api/market";
 import { MarketOrderDetail, MarketConfig } from "@/types/market";
 import { useTelegram } from "@/context/TelegramContext";
+import { safeCopyToClipboard } from "@/lib/clipboard";
 import {
   Package,
   CheckCircle2,
@@ -29,12 +30,14 @@ export default function OrderDetailPage() {
   const params = useParams();
   const router = useRouter();
   const orderId = Number(params?.id);
-  const { t, isRTL, haptic, openTelegramLink } = useTelegram();
+  const { t, isRTL, haptic, openTelegramLink, isReady } = useTelegram();
 
   const [order, setOrder] = useState<MarketOrderDetail | null>(null);
   const [config, setConfig] = useState<MarketConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [cancelling, setCancelling] = useState(false);
+  const [confirmingCancel, setConfirmingCancel] = useState(false); // Fix CRASH-4: inline confirm
+  const [cancelError, setCancelError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const fetchOrder = useCallback(async () => {
@@ -50,9 +53,10 @@ export default function OrderDetailPage() {
   }, [orderId]);
 
   useEffect(() => {
+    if (!isReady) return; // Fix CRASH-5: wait for auth before fetching
     fetchOrder();
     getMarketConfig().then(setConfig).catch(() => {});
-  }, [fetchOrder]);
+  }, [fetchOrder, isReady]);
 
   // Real-time auto polling while order is pending or fulfilling
   useEffect(() => {
@@ -76,24 +80,39 @@ export default function OrderDetailPage() {
 
   const copyToClipboard = (text: string, key: string) => {
     haptic.notification("success");
-    navigator.clipboard.writeText(text);
+    // Fix CRASH-2: safe clipboard — never throws in Telegram WebView
+    safeCopyToClipboard(text);
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 2500);
   };
 
-  const handleCancelOrder = async () => {
-    if (!order) return;
-    if (!confirm(isRTL ? "هل أنت متأكد من إلغاء هذا الطلب؟" : "Are you sure you want to cancel this order?")) return;
+  // Fix CRASH-4: first click arms the inline confirm card; confirm click cancels
+  const handleCancelClick = () => {
+    if (cancelling) return;
+    setCancelError(null);
+    setConfirmingCancel(true);
     haptic.impact("medium");
+  };
+
+  const handleConfirmCancel = async () => {
+    if (!order || cancelling) return;
     setCancelling(true);
+    setCancelError(null);
     try {
       await cancelCustomerOrder(order.id);
+      setConfirmingCancel(false);
       await fetchOrder();
-    } catch (err: any) {
-      alert(err.message || "Could not cancel order");
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Could not cancel order";
+      setCancelError(message);
     } finally {
       setCancelling(false);
     }
+  };
+
+  const handleAbortCancel = () => {
+    setConfirmingCancel(false);
+    setCancelError(null);
   };
 
   const BackArrow = isRTL ? ArrowRight : ArrowLeft;
@@ -302,20 +321,49 @@ export default function OrderDetailPage() {
             )}
           </div>
 
-          <div className="pt-2 flex gap-2">
-            <button
-              onClick={handleCancelOrder}
-              disabled={cancelling}
-              className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-rose-400 text-xs font-semibold active:scale-[0.99] transition-all flex items-center justify-center gap-1.5 disabled:opacity-50"
-            >
-              {cancelling ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <XCircle className="w-3.5 h-3.5" />
+          {/* Fix CRASH-4: Inline cancel confirmation — no window.confirm() */}
+          {confirmingCancel ? (
+            <div className="pt-2 rounded-2xl bg-rose-950/30 border border-rose-700/40 p-4 space-y-3">
+              <p className="text-sm font-bold text-rose-300 text-center">
+                {isRTL ? "هل أنت متأكد من إلغاء الطلب؟" : "Cancel this order?"}
+              </p>
+              {cancelError && (
+                <p className="text-xs text-rose-400 text-center">{cancelError}</p>
               )}
-              <span>{t("cancel_order")}</span>
-            </button>
-          </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={handleAbortCancel}
+                  disabled={cancelling}
+                  className="py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-bold transition disabled:opacity-50 min-h-[40px]"
+                >
+                  {isRTL ? "لا، تراجع" : "Keep Order"}
+                </button>
+                <button
+                  onClick={handleConfirmCancel}
+                  disabled={cancelling}
+                  className="py-2.5 rounded-xl bg-rose-700 hover:bg-rose-600 border border-rose-600 text-white text-xs font-bold transition flex items-center justify-center gap-1.5 disabled:opacity-60 min-h-[40px]"
+                >
+                  {cancelling ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <XCircle className="w-3.5 h-3.5" />
+                  )}
+                  {isRTL ? "نعم، إلغاء" : "Confirm Cancel"}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="pt-2 flex gap-2">
+              <button
+                onClick={handleCancelClick}
+                disabled={cancelling}
+                className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-rose-400 text-xs font-semibold active:scale-[0.99] transition-all flex items-center justify-center gap-1.5 disabled:opacity-50"
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                <span>{t("cancel_order")}</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 

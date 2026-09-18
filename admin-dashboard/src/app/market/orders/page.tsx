@@ -19,17 +19,18 @@ import {
 import clsx from "clsx";
 
 export default function MarketOrdersPage() {
-  const { t, isRTL, haptic } = useTelegram();
+  const { t, isRTL, haptic, isReady } = useTelegram();
   const [orders, setOrders] = useState<MarketOrderSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<"all" | "pending" | "completed">("all");
 
   useEffect(() => {
+    if (!isReady) return; // Fix CRASH-5: wait for auth before fetching
     getCustomerOrders()
       .then((data) => setOrders(data))
       .catch((err) => console.error("Failed to load customer orders:", err))
       .finally(() => setLoading(false));
-  }, []);
+  }, [isReady]);
 
   const filteredOrders = orders.filter((o) => {
     if (filter === "pending") {

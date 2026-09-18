@@ -65,7 +65,7 @@ function isPlayable(status: string): boolean {
 }
 
 export function LuckArenaView() {
-  const { isRTL, haptic } = useTelegram();
+  const { isRTL, haptic, isReady } = useTelegram();
   const queryClient = useQueryClient();
 
   // Tab: "events" | "history"
@@ -75,18 +75,20 @@ export function LuckArenaView() {
   const { data: events = [], isLoading: eventsLoading, isError } = useQuery<LuckEventListItem[]>({
     queryKey: ["market", "luck-events"],
     queryFn: getMarketLuckEvents,
+    enabled: isReady,
   });
 
   const { data: ticketBalance } = useQuery<CustomerTicketBalanceResponse>({
     queryKey: ["market", "tickets", "balance"],
     queryFn: getCustomerTicketBalance,
+    enabled: isReady,
   });
 
   // GAP-14: Luck attempt history — only loaded when history tab is active
   const { data: historyData, isLoading: historyLoading } = useQuery<LuckAttemptHistoryResponse>({
     queryKey: ["market", "luck-events", "attempts", { page: historyPage }],
     queryFn: () => getLuckAttemptHistory(historyPage, 15),
-    enabled: activeTab === "history",
+    enabled: isReady && activeTab === "history",
   });
 
   const availableTickets = ticketBalance?.available_tickets ?? 0;
