@@ -162,45 +162,6 @@ class TelegramClient:
     def get_me(self) -> dict[str, Any]:
         return self._call("getMe", {}) or {}
 
-
-_cached_bot_username: str | None = None
-
-
-def get_bot_username(settings: Any, client: Any | None = None) -> str:
-    """Retrieve the canonical Telegram bot username.
-
-    Precedence:
-    1. settings.telegram_bot_username (if configured and not purely numeric)
-    2. Cached in-memory username
-    3. Live Telegram getMe query via client or new TelegramClient
-    4. Fallback safe default: 'SubZonemarket_bot' (NEVER a numeric token prefix)
-    """
-    global _cached_bot_username
-
-    configured = getattr(settings, "telegram_bot_username", "") or ""
-    if isinstance(configured, str):
-        configured = configured.strip().lstrip("@")
-        if configured and not configured.isdigit():
-            return configured
-
-    if _cached_bot_username and not _cached_bot_username.isdigit():
-        return _cached_bot_username
-
-    token = getattr(settings, "telegram_bot_token", "") or ""
-    if token:
-        try:
-            tg = client or TelegramClient(settings)
-            me = tg.get_me()
-            if isinstance(me, dict):
-                uname = me.get("username")
-                if uname and isinstance(uname, str) and not uname.isdigit():
-                    _cached_bot_username = uname.strip().lstrip("@")
-                    return _cached_bot_username
-        except Exception:
-            pass
-
-    return "SubZonemarket_bot"
-
     def send_message(self, telegram_user_id: int, text: str, reply_markup: dict | None = None) -> Any:
         data: dict[str, Any] = {"chat_id": telegram_user_id, "text": text, "parse_mode": "HTML"}
         if reply_markup:
@@ -406,6 +367,45 @@ def get_bot_username(settings: Any, client: Any | None = None) -> str:
         if chat_id is not None:
             data["chat_id"] = chat_id
         return self._call("getChatMenuButton", data) or {}
+
+
+_cached_bot_username: str | None = None
+
+
+def get_bot_username(settings: Any, client: Any | None = None) -> str:
+    """Retrieve the canonical Telegram bot username.
+
+    Precedence:
+    1. settings.telegram_bot_username (if configured and not purely numeric)
+    2. Cached in-memory username
+    3. Live Telegram getMe query via client or new TelegramClient
+    4. Fallback safe default: 'SubZonemarket_bot' (NEVER a numeric token prefix)
+    """
+    global _cached_bot_username
+
+    configured = getattr(settings, "telegram_bot_username", "") or ""
+    if isinstance(configured, str):
+        configured = configured.strip().lstrip("@")
+        if configured and not configured.isdigit():
+            return configured
+
+    if _cached_bot_username and not _cached_bot_username.isdigit():
+        return _cached_bot_username
+
+    token = getattr(settings, "telegram_bot_token", "") or ""
+    if token:
+        try:
+            tg = client or TelegramClient(settings)
+            me = tg.get_me()
+            if isinstance(me, dict):
+                uname = me.get("username")
+                if uname and isinstance(uname, str) and not uname.isdigit():
+                    _cached_bot_username = uname.strip().lstrip("@")
+                    return _cached_bot_username
+        except Exception:
+            pass
+
+    return "SubZonemarket_bot"
 
 
 def configure_bot_commands(settings: Settings, client: TelegramClient | None = None) -> dict[str, Any]:

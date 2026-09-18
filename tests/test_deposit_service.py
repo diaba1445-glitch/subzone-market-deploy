@@ -358,3 +358,45 @@ def test_comprehensive_multi_domain_wallet_reconciliation(db, settings, customer
     assert wallet.balance == Decimal("400.00")       # 500 + 100 + 50 - 200 + 50 - 100 = 400
 
 
+def test_create_deposit_request_auto_creates_wallet(db, settings):
+    """Verify that a brand new user with no wallet row can create a deposit request."""
+    new_user = User(
+        telegram_user_id=999888111,
+        username="no_wallet_user",
+        first_name="No",
+        last_name="Wallet",
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+
+    # Confirm user has no wallet initially
+    initial_wallet = db.scalar(select(UserWallet).where(UserWallet.customer_id == new_user.id))
+    assert initial_wallet is None
+
+    svc = DepositService(db, settings)
+    provider = FakePaymentProvider()
+
+    deposit, instruction = svc.create_deposit_request(
+        customer_id=new_user.id,
+        amount=Decimal("100.00"),
+        wallet_method="vf_cash",
+        wallet_number="01003019281",
+        client_idempotency_key="auto-create-test-1",
+        provider=provider,
+    )
+
+    assert deposit.id is not None
+    assert deposit.status == "PENDING"
+    assert deposit.amount == Decimal("100.00")
+    assert deposit.wallet_id is not None
+
+    # Confirm wallet was auto-created
+    created_wallet = db.get(UserWallet, deposit.wallet_id)
+    assert created_wallet is not None
+    assert created_wallet.customer_id == new_user.id
+    assert created_wallet.currency == "EGP"
+    assert created_wallet.status == "ACTIVE"
+
+
+

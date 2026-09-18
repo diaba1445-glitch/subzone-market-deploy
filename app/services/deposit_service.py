@@ -128,9 +128,8 @@ class DepositService:
             raise DepositNotFoundError(f"Customer {customer_id} does not exist")
 
         wallet_svc = WalletService(self.db)
+        wallet_svc.get_or_create_wallet(customer_id, "EGP")
         wallet = wallet_svc.get_customer_wallet_for_update(customer_id, "EGP")
-        if wallet is None:
-            wallet = wallet_svc.get_or_create_wallet(customer_id, "EGP")
         if wallet.status != "ACTIVE":
             raise DepositStateError(f"Wallet is '{wallet.status}'. Deposits are prohibited.")
 

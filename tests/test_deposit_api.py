@@ -297,3 +297,78 @@ def test_refresh_deposit_and_isolation(test_client_and_auth):
     ref_a = client.post(f"/api/v1/market/me/wallet/deposits/{dep_id}/refresh", headers=headers_a)
     assert ref_a.status_code == 200
     assert ref_a.json()["status"] == "COMPLETED"
+
+
+def test_create_deposit_without_preexisting_wallet(test_client_and_auth, api_db):
+    """Regression test: User with no prior UserWallet record must succeed."""
+    client, _, _ = test_client_and_auth
+    user_c = User(
+        id=103,
+        telegram_user_id=777888999,
+        first_name="CustomerC",
+        username="cust_c",
+    )
+    api_db.add(user_c)
+    api_db.commit()
+
+    settings = get_settings()
+    secret = get_token_secret(settings)
+    token_c = create_customer_session_token(
+        telegram_user_id=777888999,
+        user_id=103,
+        secret_key=secret,
+        ttl_seconds=3600,
+    )
+
+    headers = {"Authorization": f"Bearer {token_c}"}
+    payload = {
+        "amount": 100.00,
+        "wallet_method": "vf_cash",
+        "wallet_number": "01003019281",
+        "idempotency_key": "new-user-dep-1",
+    }
+
+    res = client.post("/api/v1/market/me/wallet/deposits", json=payload, headers=headers)
+    assert res.status_code == 201, res.text
+    data = res.json()
+    assert data["amount"] == "100.00"
+    assert data["status"] == "PENDING"
+    assert data["wallet_method"] == "vf_cash"
+    assert data["wallet_number_last4"] == "9281"
+
+    # Verify wallet was auto-created in database
+    created_wallet = api_db.scalar(select(UserWallet).where(UserWallet.customer_id == 103, UserWallet.currency == "EGP"))
+    assert created_wallet is not None
+    assert created_wallet.status == "ACTIVE"
+
+
+def test_create_deposit_provider_error_handling(test_client_and_auth, monkeypatch):
+    """Test that provider errors return 502/503 and do NOT throw 500 NameError."""
+    from app.providers.base import ProviderError, ProviderNotConfigured
+    client, token_a, _ = test_client_and_auth
+    headers = {"Authorization": f"Bearer {token_a}"}
+
+    def bad_gw(*args, **kwargs):
+        raise ProviderError("Gateway timeout from upstream")
+
+    monkeypatch.setattr(Sha7nawyPaymentProvider, "create_payment", bad_gw)
+    res = client.post(
+        "/api/v1/market/me/wallet/deposits",
+        json={"amount": 50.00, "wallet_method": "vf_cash", "wallet_number": "01012345678", "idempotency_key": "gw-err-key"},
+        headers=headers,
+    )
+    assert res.status_code == 502
+    assert "Gateway timeout" in res.json()["detail"]
+
+    def not_cfg(*args, **kwargs):
+        raise ProviderNotConfigured("Payment gateway not configured")
+
+    monkeypatch.setattr(Sha7nawyPaymentProvider, "create_payment", not_cfg)
+    res2 = client.post(
+        "/api/v1/market/me/wallet/deposits",
+        json={"amount": 50.00, "wallet_method": "vf_cash", "wallet_number": "01012345678", "idempotency_key": "gw-err-key-2"},
+        headers=headers,
+    )
+    assert res2.status_code == 503
+    assert "not configured" in res2.json()["detail"]
+
