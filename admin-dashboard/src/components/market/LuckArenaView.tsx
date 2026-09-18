@@ -159,7 +159,7 @@ export function LuckArenaView() {
 
           <div className="px-3 py-1.5 rounded-2xl bg-amber-500/20 border border-amber-500/30 text-right rtl:text-left">
             <span className="block text-[10px] text-amber-300 font-semibold">
-              {isRTL ? "تذاكرك" : "Your Tickets"}
+              {isRTL ? "تذاكر" : "Tickets"}
             </span>
             <span className="text-sm font-black text-amber-400 flex items-center gap-1 justify-end">
               <Ticket className="w-3.5 h-3.5" />

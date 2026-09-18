@@ -221,17 +221,6 @@ export default function MarketHomePage() {
           >
             {lang === "ar" ? "EN" : "عربي"}
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              haptic.impact("light");
-              setIsPaymentGuideOpen(true);
-            }}
-            className="flex items-center gap-1 text-[11px] text-primary bg-primary/10 hover:bg-primary/20 px-2.5 py-1 rounded-full border border-primary/30 transition-colors"
-          >
-            <Wallet className="w-3.5 h-3.5" />
-            <span>{isRTL ? "دليل الدفع" : "Payment"}</span>
-          </button>
           <div className="flex items-center gap-1 text-[11px] text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
             <ShieldCheck className="w-3.5 h-3.5" />
             <span>{isRTL ? "معتمد" : "Verified"}</span>
