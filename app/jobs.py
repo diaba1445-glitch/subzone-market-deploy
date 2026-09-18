@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from .config import Settings
 from .db import SessionLocal
-from .models import Order, Payment, Provider
+from .models import Order, Payment, Provider, WalletDeposit
 from .providers.insightx import InsightXProvider
 from .providers.payment_gateway import Sha7nawyPaymentProvider
 from .providers.registry import get_supplier_provider
@@ -148,6 +148,67 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
                     logger.warning(
                         "payment_confirmation_poll_failed: payment_id=%s exc_type=%s exc=%s",
                         payment_id,
+                        type(exc).__name__,
+                        str(exc)[:200],
+                        exc_info=True,
+                    )
+                finally:
+                    db.close()
+
+        # ---- WalletDeposit Status Polling (webhook fallback) ----
+        # Reconciles PENDING deposits whose webhook was missed or whose
+        # webhook_url was never sent.  Only polls deposits created more than
+        # 90 seconds ago to avoid racing with a live webhook.
+        if settings.payment_is_configured():
+            from datetime import UTC, datetime, timedelta
+            _deposit_cutoff = datetime.now(UTC) - timedelta(seconds=90)
+            db = SessionLocal()
+            try:
+                deposit_ids = list(
+                    db.scalars(
+                        select(WalletDeposit.id)
+                        .where(
+                            WalletDeposit.status == "PENDING",
+                            WalletDeposit.gateway_transaction_id.is_not(None),
+                            WalletDeposit.created_at < _deposit_cutoff,
+                        )
+                        .limit(50)
+                    )
+                )
+            except Exception:
+                logger.exception("deposit_poll_load_failed")
+                deposit_ids = []
+            finally:
+                db.close()
+
+            if deposit_ids:
+                logger.info("deposit_poll_tick: pending_count=%d", len(deposit_ids))
+            for deposit_id in deposit_ids:
+                db = SessionLocal()
+                try:
+                    from .services.deposit_service import DepositService
+                    from .services.notifications import NotificationService
+                    provider = Sha7nawyPaymentProvider(settings)
+                    notifications = NotificationService(db, sender)
+                    svc = DepositService(db, settings, notifications)
+                    # get_or_create_wallet is not needed here; deposit already has wallet_id
+                    deposit = db.get(WalletDeposit, deposit_id)
+                    if deposit is None or deposit.status != "PENDING":
+                        continue
+                    _, msg = svc.refresh_deposit_status(
+                        deposit_id=deposit_id,
+                        customer_id=deposit.customer_id,
+                        provider=provider,
+                    )
+                    logger.info(
+                        "deposit_poll_reconciled: deposit_id=%s msg=%r",
+                        deposit.internal_deposit_id,
+                        msg,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "deposit_poll_failed: deposit_id=%s exc_type=%s exc=%s",
+                        deposit_id,
                         type(exc).__name__,
                         str(exc)[:200],
                         exc_info=True,
