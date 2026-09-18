@@ -266,8 +266,8 @@ export function WithdrawalModal({
                 </h3>
                 <p className="text-xs text-slate-400">
                   {isRTL
-                    ? `الرصيد المتاح للسحب: ${availableBalance.toFixed(2)} ج.م`
-                    : `Available to withdraw: ${availableBalance.toFixed(2)} EGP`}
+                    ? `الرصيد المتاح للسحب: ${Number(availableBalance).toFixed(2)} ج.م`
+                    : `Available to withdraw: ${Number(availableBalance).toFixed(2)} EGP`}
                 </p>
               </div>
             </div>

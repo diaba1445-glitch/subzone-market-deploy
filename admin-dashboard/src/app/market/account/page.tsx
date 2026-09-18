@@ -87,14 +87,14 @@ export default function MarketAccountPage() {
   const loadData = useCallback(async () => {
     try {
       const [acc, cfg, boxes, campRes, wllt] = await Promise.all([
-        getCustomerAccount(),
-        getMarketConfig(),
+        getCustomerAccount().catch(() => null),
+        getMarketConfig().catch(() => null),
         getLuckyBoxes().catch(() => null),
         getCustomerActiveCampaign().catch(() => null),
         getCustomerWallet().catch(() => null),
       ]);
-      setAccount(acc);
-      setConfig(cfg);
+      if (acc) setAccount(acc);
+      if (cfg) setConfig(cfg);
       if (boxes) setLuckyBoxes(boxes);
       if (campRes) {
         setActiveCampaign(campRes.campaign || null);
@@ -122,7 +122,7 @@ export default function MarketAccountPage() {
         .catch((err) => console.error("Failed to load wallet history:", err))
         .finally(() => setWalletHistoryLoading(false));
     }
-  }, [activeTab, walletHistory]);
+  }, [activeTab, walletHistory, isReady]);
 
   const rawLink = account?.referral_link || "";
   const isInvalidLink = !rawLink || /t\.me\/\d+(\?|$)/.test(rawLink);
@@ -196,12 +196,12 @@ export default function MarketAccountPage() {
   const displayName =
     account?.first_name || user?.first_name || user?.username || "SubZone Customer";
 
-  const silverCount = luckyBoxes?.available_silver ?? account?.available_silver_boxes ?? 0;
-  const goldCount = luckyBoxes?.available_gold ?? account?.available_gold_boxes ?? 0;
+  const silverCount = Number(luckyBoxes?.available_silver ?? account?.available_silver_boxes ?? 0);
+  const goldCount = Number(luckyBoxes?.available_gold ?? account?.available_gold_boxes ?? 0);
   const totalBoxes = silverCount + goldCount;
-  const friendsCount = luckyBoxes?.friends_joined ?? account?.referrals_count ?? 0;
-  const completedOrders = account?.completed_orders_count ?? 0;
-  const totalOrders = account?.orders_count ?? 0;
+  const friendsCount = Number(luckyBoxes?.friends_joined ?? account?.referrals_count ?? 0);
+  const completedOrders = Number(account?.completed_orders_count ?? 0);
+  const totalOrders = Number(account?.orders_count ?? 0);
 
   const supportUrl =
     config?.support_url || `https://t.me/${config?.support_username || "SubZone_Support"}`;
@@ -377,9 +377,9 @@ export default function MarketAccountPage() {
         >
           <Wallet className="w-4 h-4" />
           <span>{isRTL ? "المحفظة" : "Wallet"}</span>
-          {wallet && wallet.balance > 0 && (
+          {wallet && Number(wallet.balance) > 0 && (
             <span className="px-1.5 py-0.2 rounded-full text-[9px] font-extrabold bg-emerald-400 text-slate-950">
-              {wallet.balance.toFixed(0)}
+              {Number(wallet.balance).toFixed(0)}
             </span>
           )}
         </button>
@@ -839,7 +839,7 @@ export default function MarketAccountPage() {
                 {isRTL ? "الرصيد المتاح للاستخدام" : "Available Balance"}
               </span>
               <div className="text-2xl font-black text-white font-mono tracking-tight flex items-baseline gap-1.5">
-                <span className="text-emerald-400">{(wallet?.balance ?? 0).toFixed(2)}</span>
+                <span className="text-emerald-400">{Number(wallet?.balance ?? 0).toFixed(2)}</span>
                 <span className="text-xs text-slate-400 font-sans font-semibold">{t("currency_egp")}</span>
               </div>
             </div>
@@ -849,20 +849,20 @@ export default function MarketAccountPage() {
               <div className="p-2 rounded-xl bg-slate-950/50 border border-white/5">
                 <span className="text-[10px] text-slate-400 block">{isRTL ? "إجمالي الأرباح" : "Total Earned"}</span>
                 <span className="font-mono font-bold text-emerald-300">
-                  +{(wallet?.total_earned ?? 0).toFixed(2)} {t("currency_egp")}
+                  +{Number(wallet?.total_earned ?? 0).toFixed(2)} {t("currency_egp")}
                 </span>
               </div>
               <div className="p-2 rounded-xl bg-slate-950/50 border border-white/5">
                 <span className="text-[10px] text-slate-400 block">{isRTL ? "إجمالي المشتريات" : "Total Spent"}</span>
                 <span className="font-mono font-bold text-rose-300">
-                  -{(wallet?.total_spent ?? 0).toFixed(2)} {t("currency_egp")}
+                  -{Number(wallet?.total_spent ?? 0).toFixed(2)} {t("currency_egp")}
                 </span>
               </div>
-              {(wallet?.locked_balance ?? 0) > 0 && (
+              {Number(wallet?.locked_balance ?? 0) > 0 && (
                 <div className="p-2 rounded-xl bg-slate-950/50 border border-white/5 col-span-2 sm:col-span-1">
                   <span className="text-[10px] text-amber-400 block">{isRTL ? "رصيد معلق" : "Locked Balance"}</span>
                   <span className="font-mono font-bold text-amber-300">
-                    {(wallet?.locked_balance ?? 0).toFixed(2)} {t("currency_egp")}
+                    {Number(wallet?.locked_balance ?? 0).toFixed(2)} {t("currency_egp")}
                   </span>
                 </div>
               )}
@@ -882,12 +882,12 @@ export default function MarketAccountPage() {
                   setIsWithdrawalModalOpen(true);
                   haptic.impact("medium");
                 }}
-                disabled={(wallet?.balance ?? 0) < 50}
+                disabled={Number(wallet?.balance ?? 0) < 50}
                 className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-blue-600 to-primary hover:from-blue-500 hover:to-primary-hover font-bold text-white text-xs transition shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50"
               >
                 <ArrowDownToLine className="w-4 h-4" />
                 <span>
-                  {(wallet?.balance ?? 0) < 50
+                  {Number(wallet?.balance ?? 0) < 50
                     ? isRTL
                       ? "الحد الأدنى للسحب 50 ج.م"
                       : "Min. Withdrawal 50 EGP"
@@ -1138,7 +1138,7 @@ export default function MarketAccountPage() {
       <WithdrawalModal
         isOpen={isWithdrawalModalOpen}
         onClose={() => setIsWithdrawalModalOpen(false)}
-        availableBalance={wallet?.balance ?? 0}
+        availableBalance={Number(wallet?.balance ?? 0)}
         onSuccess={() => {
           loadData();
         }}

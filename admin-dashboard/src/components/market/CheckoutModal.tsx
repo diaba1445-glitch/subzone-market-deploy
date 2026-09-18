@@ -58,7 +58,7 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
   if (!isOpen || !plan) return null;
 
   const isSubzoneWallet = walletMethod === "subzone_wallet";
-  const walletBalance = customerWallet?.balance ?? 0;
+  const walletBalance = Number(customerWallet?.balance ?? 0);
   const hasSufficientBalance = isSubzoneWallet ? walletBalance >= plan.finalAmount : true;
 
   const wallets = [

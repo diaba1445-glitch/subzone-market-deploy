@@ -284,14 +284,29 @@ export async function openLuckyBox(
 }
 
 export async function getCustomerWallet(): Promise<CustomerWalletInfo> {
-  return request<CustomerWalletInfo>("/me/wallet");
+  const data = await request<any>("/me/wallet");
+  return {
+    ...data,
+    balance: Number(data?.balance ?? 0),
+    locked_balance: Number(data?.locked_balance ?? 0),
+    total_earned: Number(data?.total_earned ?? 0),
+    total_spent: Number(data?.total_spent ?? 0),
+  };
 }
 
 export async function getCustomerWalletHistory(
   page: number = 1,
   pageSize: number = 20
 ): Promise<CustomerWalletHistoryResponse> {
-  return request<CustomerWalletHistoryResponse>("/me/wallet/history", {}, { page, page_size: pageSize });
+  const data = await request<any>("/me/wallet/history", {}, { page, page_size: pageSize });
+  return {
+    ...data,
+    items: (data?.items || []).map((it: any) => ({
+      ...it,
+      amount: Number(it?.amount ?? 0),
+      balance_after: Number(it?.balance_after ?? 0),
+    })),
+  };
 }
 
 // ---------------------------------------------------------------------------
