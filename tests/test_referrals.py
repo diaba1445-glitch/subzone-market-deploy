@@ -796,4 +796,21 @@ def test_admin_referral_global_giveaway_settings_endpoint(auth_client, db):
     assert data["tier1_reward_friend"] is True
 
 
+def test_get_bot_username_resolution(settings):
+    from app.telegram import get_bot_username
 
+    # 1. Configured telegram_bot_username takes precedence and strips '@'
+    settings.telegram_bot_username = "@MySpecialBot"
+    assert get_bot_username(settings) == "MySpecialBot"
+
+    # 2. Purely numeric bot username is rejected
+    settings.telegram_bot_username = "8824940430"
+    client = MockTelegramClient()
+    assert get_bot_username(settings, client=client) == "MockSubZoneBot"
+
+    # 3. When no token or client is configured, safe fallback is SubZonemarket_bot (never numeric)
+    settings.telegram_bot_username = ""
+    settings.telegram_bot_token = ""
+    import app.telegram as tg_mod
+    tg_mod._cached_bot_username = None
+    assert get_bot_username(settings, client=None) == "SubZonemarket_bot"

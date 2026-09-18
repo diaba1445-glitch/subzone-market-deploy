@@ -18,7 +18,7 @@ from ..config import Settings, get_settings
 from ..models import AdminAuditLog, AdminUser, BroadcastDraft, BroadcastPreset, Category, Product, User
 from ..pricing import money
 from ..services.admin_audit import log_admin_audit
-from ..telegram import TelegramApiError, TelegramClient
+from ..telegram import TelegramApiError, TelegramClient, get_bot_username
 
 logger = logging.getLogger(__name__)
 
@@ -233,15 +233,7 @@ class BroadcastDraftService:
 
     def _get_bot_username(self) -> str:
         """Helper to get bot username from settings or environment."""
-        if hasattr(self.settings, "telegram_bot_username") and self.settings.telegram_bot_username:
-            return self.settings.telegram_bot_username.lstrip("@")
-        # Try TelegramClient if configured
-        try:
-            tg = TelegramClient(self.settings)
-            me = tg.get_me()
-            return me.get("username", "SubZoneBot")
-        except Exception:
-            return "SubZoneBot"
+        return get_bot_username(self.settings)
 
     # -----------------------------------------------------------------------
     # Event Handlers (Trigger Hooks)

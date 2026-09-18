@@ -121,11 +121,19 @@ export default function MarketAccountPage() {
     }
   }, [activeTab, walletHistory]);
 
+  const rawLink = account?.referral_link || "";
+  const isInvalidLink = !rawLink || /t\.me\/\d+(\?|$)/.test(rawLink);
+  const safeBotUsername =
+    config?.bot_username && !/^\d+$/.test(config.bot_username)
+      ? config.bot_username
+      : "SubZonemarket_bot";
+
   const referralLink =
-    account?.referral_link ||
-    (config?.bot_username && user?.id
-      ? `https://t.me/${config.bot_username}?start=ref_${user.id}`
-      : "");
+    !isInvalidLink
+      ? rawLink
+      : user?.id
+      ? `https://t.me/${safeBotUsername}?start=ref_${user.id}`
+      : "";
 
   const handleCopyLink = () => {
     if (!referralLink) return;

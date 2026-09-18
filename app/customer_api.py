@@ -73,6 +73,7 @@ from .services.wallet_service import (
     WalletFrozenError,
     WalletService,
 )
+from .telegram import get_bot_username
 from .services.withdrawal_service import (
     ActiveWithdrawalExistsError,
     CooldownActiveError,
@@ -444,7 +445,7 @@ def get_market_config(settings: Settings = Depends(get_settings)) -> MarketConfi
         app_name=settings.app_name,
         app_version=settings.app_version,
         currency="EGP",
-        bot_username=settings.telegram_bot_token.split(":")[0] if settings.telegram_bot_token else "SubZoneBot",
+        bot_username=get_bot_username(settings),
         support_username=support_handle,
         support_url=support_url,
         miniapp_url=settings.get_effective_miniapp_url(),
@@ -929,7 +930,7 @@ def get_customer_account(
     ref_svc = ReferralService(db, settings)
     dash = ref_svc.get_user_dashboard(customer.telegram_user_id)
 
-    bot_name = settings.telegram_bot_token.split(":")[0] if settings.telegram_bot_token else "SubZoneBot"
+    bot_name = get_bot_username(settings)
     ref_link = f"https://t.me/{bot_name}?start=ref_{customer.telegram_user_id}"
 
     return MarketAccountResponse(

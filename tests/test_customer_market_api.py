@@ -174,6 +174,10 @@ def client(market_db: Session, monkeypatch):
     )
     from app.config import get_settings
     from app.db import get_db
+    from app.main import login_rate_limiter, public_rate_limiter
+
+    login_rate_limiter.reset()
+    public_rate_limiter.reset()
 
     app.dependency_overrides[get_db] = lambda: market_db
     app.dependency_overrides[get_settings] = lambda: test_settings
@@ -181,6 +185,8 @@ def client(market_db: Session, monkeypatch):
     with TestClient(app) as test_client:
         yield test_client, test_settings
 
+    login_rate_limiter.reset()
+    public_rate_limiter.reset()
     app.dependency_overrides.clear()
 
 
@@ -520,3 +526,31 @@ def test_market_referral_boxes_endpoints(client, market_db: Session):
     assert open_data["ok"] is True
     assert open_data["tier"] == "SILVER"
     assert open_data["box_number"] == 2
+
+
+def test_referral_link_uses_valid_bot_username_never_numeric_token_prefix(client, market_db: Session):
+    test_client, settings = client
+    # Simulate a token with numeric prefix like 8824940430:AAH...
+    settings.telegram_bot_token = "8824940430:AAH_fake_secret_token_12345"
+    settings.telegram_bot_username = "SubZonemarket_bot"
+
+    init_data = _build_valid_init_data(settings.telegram_bot_token, user_id=1042835341)
+    auth_resp = test_client.post("/api/v1/market/auth/telegram", json={"init_data": init_data})
+    assert auth_resp.status_code == 200
+    token = auth_resp.json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Config endpoint check
+    config_resp = test_client.get("/api/v1/market/config")
+    assert config_resp.status_code == 200
+    config = config_resp.json()
+    assert config["bot_username"] == "SubZonemarket_bot"
+    assert not config["bot_username"].isdigit()
+    assert config["bot_username"] != "8824940430"
+
+    # Account endpoint check
+    account_resp = test_client.get("/api/v1/market/account", headers=headers)
+    assert account_resp.status_code == 200
+    acc = account_resp.json()
+    assert acc["referral_link"] == "https://t.me/SubZonemarket_bot?start=ref_1042835341"
+    assert "8824940430" not in acc["referral_link"].split("?")[0]

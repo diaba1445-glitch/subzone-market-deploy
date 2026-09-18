@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     referral_ticket_reward: int = Field(default=2, ge=0)
 
     telegram_bot_token: str = ""
+    telegram_bot_username: str = ""
     telegram_mode: str = "polling"
     telegram_poll_timeout_seconds: int = Field(default=25, ge=1, le=60)
     telegram_webhook_url: str = ""
@@ -241,6 +242,16 @@ class Settings(BaseSettings):
             return int(value)
         except (ValueError, TypeError):
             return 0
+
+    @field_validator("telegram_bot_username", mode="before")
+    @classmethod
+    def parse_telegram_bot_username(cls, value: Any) -> str:
+        if isinstance(value, str):
+            clean = value.strip().lstrip("@")
+            if clean.isdigit():
+                return ""
+            return clean
+        return ""
 
     @field_validator("support_general_thread_id", mode="before")
     @classmethod
