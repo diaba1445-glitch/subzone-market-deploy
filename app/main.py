@@ -183,44 +183,98 @@ app.include_router(admin_deposits_router)
 app.include_router(customer_market_router)
 
 # Tiered rate limiters: login brute-force, admin API, public, luck play (Phase 4)
+# Rate limiter tiers
+# - login:      strict brute-force protection for auth endpoints
+# - admin:      generous quota for authenticated admin dashboard users (keyed by IP)
+# - market:     per-customer quota for Telegram Mini App (keyed by customer JWT, not IP)
+#               Fly.io proxy IPs (100.64.x.x) are shared across many real users — keying
+#               by IP would cause false 429s when multiple users make simultaneous page loads.
+# - market_ip:  secondary IP-level ceiling (fallback when no customer token is present)
+# - public:     catch-all for unauthenticated non-market routes
 public_rate_limiter = RateLimiter(settings.rate_limit_requests, settings.rate_limit_window_seconds)
 admin_api_rate_limiter = RateLimiter(settings.admin_api_rate_limit_requests, settings.admin_api_rate_limit_window_seconds)
 login_rate_limiter = RateLimiter(settings.admin_login_rate_limit_requests, settings.admin_login_rate_limit_window_seconds)
+market_api_rate_limiter = RateLimiter(settings.market_api_rate_limit_requests, settings.market_api_rate_limit_window_seconds)
+market_ip_rate_limiter = RateLimiter(settings.market_ip_rate_limit_requests, settings.market_ip_rate_limit_window_seconds)
 from .customer_api import luck_play_rate_limiter
+
+
+def _extract_client_ip(request: Request) -> str:
+    """Return the real client IP from X-Forwarded-For, falling back to connection host."""
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    if request.client:
+        return request.client.host
+    return "unknown"
+
+
+def _extract_customer_key(request: Request) -> str | None:
+    """Return a rate-limit key derived from the customer's JWT token if present.
+
+    The token is opaque from the middleware's perspective — we do NOT decode or
+    validate it here (that is the route's responsibility). We use it only as a
+    stable per-customer identity for rate limiting purposes.
+    """
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        token = auth[7:].strip()
+        if token:
+            # Use the first 32 chars as a compact key — avoids storing full JWTs in memory
+            return f"mkt:{token[:32]}"
+    return None
 
 
 @app.middleware("http")
 async def request_rate_limit(request: Request, call_next):
-    # Exempt CORS preflight OPTIONS requests from rate limiting
+    # CORS preflight is exempt from all rate limiting
     if request.method == "OPTIONS":
         return await call_next(request)
 
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        client_host = forwarded.split(",")[0].strip()
-    elif request.client:
-        client_host = request.client.host
-    else:
-        client_host = "unknown"
-
+    client_ip = _extract_client_ip(request)
     path = request.url.path
 
-    # Strict brute-force protection for login and Telegram ticket/auth exchange
+    # --- Tier 1: Strict brute-force protection for auth endpoints ---
     if path in {"/api/v1/admin/auth/login", "/api/v1/admin/auth/telegram/exchange", "/api/v1/market/auth/telegram"}:
-        if not login_rate_limiter.allow(f"login:{client_host}"):
+        if not login_rate_limiter.allow(f"login:{client_ip}"):
             return JSONResponse(status_code=429, content={"detail": "Too many login attempts. Please wait."})
-    # Generous quota for authenticated Admin API operations
+
+    # --- Tier 2: Generous quota for Admin API (keyed by IP) ---
     elif path.startswith("/api/v1/admin/") or path.startswith("/api/admin/"):
-        if not admin_api_rate_limiter.allow(f"admin:{client_host}"):
+        if not admin_api_rate_limiter.allow(f"admin:{client_ip}"):
             return JSONResponse(status_code=429, content={"detail": "Admin rate limit exceeded"})
-    # Payment webhooks have signature verification; avoid accidental webhook rate limiting
+
+    # --- Tier 3: Payment webhooks are signature-verified; skip rate limiting ---
     elif path in {"/webhooks/payment", "/api/webhooks/payment"}:
         pass
-    # Public unauthenticated traffic
+
+    # --- Tier 4: Telegram Mini App market routes ---
+    # Key by customer token (per-user), not by IP.
+    # Fly.io routes many real users through a small pool of 100.64.x.x proxy IPs;
+    # IP-keyed limiting here would cause legitimate users to hit 429 during any
+    # simultaneous page load burst (6 parallel requests is normal on page navigation).
+    elif path.startswith("/api/v1/market/"):
+        customer_key = _extract_customer_key(request)
+        if customer_key:
+            # Authenticated customer: per-user quota (120 req/60s)
+            if not market_api_rate_limiter.allow(customer_key):
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Rate limit exceeded. Please slow down."},
+                )
+        else:
+            # Unauthenticated request to market route (e.g., initial auth call after login_rate_limiter)
+            # Use IP-level ceiling to catch scrapers, but with a generous budget
+            if not market_ip_rate_limiter.allow(f"mkt_ip:{client_ip}"):
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Too many requests"},
+                )
+
+    # --- Tier 5: Everything else (static, health checks, unknown routes) ---
     else:
-        if not public_rate_limiter.allow(client_host):
+        if not public_rate_limiter.allow(client_ip):
             return JSONResponse(status_code=429, content={"detail": "Too many requests"})
 
     return await call_next(request)
-
 

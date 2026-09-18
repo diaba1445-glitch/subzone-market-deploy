@@ -186,6 +186,14 @@ class Settings(BaseSettings):
     admin_login_rate_limit_window_seconds: int = Field(default=60, ge=1)
     admin_api_rate_limit_requests: int = Field(default=120, ge=1)
     admin_api_rate_limit_window_seconds: int = Field(default=60, ge=1)
+    # Telegram Mini App: keyed by customer token, not IP.
+    # Each page navigation fires ~6 parallel requests; 120/60s supports heavy usage without false 429s.
+    market_api_rate_limit_requests: int = Field(default=120, ge=10)
+    market_api_rate_limit_window_seconds: int = Field(default=60, ge=1)
+    # Global IP-level ceiling for unauthenticated market traffic (crawlers, scrapers, malicious)
+    # Kept lower than the per-user limit so one IP cannot monopolize the server
+    market_ip_rate_limit_requests: int = Field(default=60, ge=10)
+    market_ip_rate_limit_window_seconds: int = Field(default=60, ge=1)
 
     @staticmethod
     def _parse_id_list(value: Any, field_name: str = "ID list") -> list[int]:
