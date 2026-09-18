@@ -713,6 +713,10 @@ class CatalogService:
                 else:
                     unavailable_count += 1
 
+            # GAP-11: Always stamp the Provider row with the sync time so the admin
+            # dashboard shows an accurate "last synced" timestamp even when
+            # zero products changed.
+            prov.last_synced_at = datetime.now(UTC)
             self.db.commit()
             duration = time.monotonic() - start_time
             return CatalogSyncResult(

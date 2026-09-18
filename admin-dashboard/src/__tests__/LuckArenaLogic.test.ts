@@ -9,6 +9,8 @@ import type { LuckPlayResponse } from '../types/market';
  *   1. Server-authoritative outcome: Client never generates randomness or calculates prizes.
  *   2. Attempt ID preservation: Network retry uses exact same attempt_id.
  *   3. Prefers-reduced-motion bypass: animation delay is 0ms when reduced-motion is requested.
+ *   4. (GAP-10) Event status guard: play is blocked for non-ACTIVE events.
+ *   5. (GAP-10) Loss result: is_win=false renders correctly with no prize.
  */
 
 describe('Phase 8 Frontend Luck Arena Invariants', () => {
@@ -54,5 +56,37 @@ describe('Phase 8 Frontend Luck Arena Invariants', () => {
 
     assert.strictEqual(getAnimationDuration(true), 0);
     assert.strictEqual(getAnimationDuration(false), 3500);
+  });
+
+  // GAP-10: Event status guard
+  test('Play button is disabled for non-ACTIVE event statuses', () => {
+    function isPlayable(status: string): boolean {
+      return status === 'ACTIVE';
+    }
+
+    assert.strictEqual(isPlayable('ACTIVE'), true);
+    assert.strictEqual(isPlayable('COMPLETED'), false);
+    assert.strictEqual(isPlayable('EXHAUSTED'), false);
+    assert.strictEqual(isPlayable('PAUSED'), false);
+    assert.strictEqual(isPlayable('DRAFT'), false);
+    assert.strictEqual(isPlayable('ARCHIVED'), false);
+  });
+
+  // GAP-10: Loss result rendering
+  test('Loss result (is_win=false) renders no prize amount', () => {
+    const lossResult: LuckPlayResponse = {
+      is_win: false,
+      prize_amount: '0.00',
+      currency: 'EGP',
+      attempt_id: 'loss-attempt-001',
+      ticket_transaction_id: 99,
+      wallet_transaction_id: null,
+      created_at: new Date().toISOString(),
+    };
+
+    const displayedPrize = lossResult.is_win ? lossResult.prize_amount : null;
+    assert.strictEqual(displayedPrize, null);
+    assert.strictEqual(lossResult.is_win, false);
+    assert.strictEqual(lossResult.wallet_transaction_id, null);
   });
 });

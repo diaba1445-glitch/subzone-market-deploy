@@ -30,6 +30,7 @@ import {
   CustomerDepositCreateRequest,
   CustomerDepositItem,
   CustomerDepositsResponse,
+  LuckAttemptHistoryResponse,
 } from "@/types/market";
 
 // In the browser, relative paths route through the Next.js BFF proxy at /api/v1/...
@@ -52,6 +53,73 @@ export function getCustomerToken(): string | null {
     if (token) return token;
   }
   return cachedCustomerToken;
+}
+
+// ---------------------------------------------------------------------------
+// Typed error class — carries HTTP status so callers can branch on it
+// ---------------------------------------------------------------------------
+
+export class MarketApiError extends Error {
+  status: number;
+  code?: string;
+  raw?: unknown;
+
+  constructor(status: number, message: string, code?: string, raw?: unknown) {
+    super(message);
+    this.name = "MarketApiError";
+    this.status = status;
+    this.code = code;
+    this.raw = raw;
+  }
+}
+
+/** Extract the best user-facing message from a FastAPI error JSON body. */
+function extractErrorMessage(body: unknown, status: number): { message: string; code?: string } {
+  if (body && typeof body === "object") {
+    const b = body as Record<string, unknown>;
+    const detail = b["detail"];
+
+    // FastAPI validation errors: array of {msg, loc}
+    if (Array.isArray(detail)) {
+      const msgs = detail
+        .map((e: unknown) => {
+          if (e && typeof e === "object") {
+            const err = e as Record<string, unknown>;
+            return String(err["msg"] || "Invalid input");
+          }
+          return "Invalid input";
+        })
+        .join(", ");
+      return { message: msgs };
+    }
+
+    // Structured detail object: {message, code}
+    if (detail && typeof detail === "object") {
+      const d = detail as Record<string, unknown>;
+      return {
+        message: String(d["message"] || d["msg"] || "An error occurred"),
+        code: d["code"] ? String(d["code"]) : undefined,
+      };
+    }
+
+    // Simple string detail
+    if (typeof detail === "string" && detail) {
+      return { message: detail };
+    }
+
+    // Fallback to top-level message field
+    if (typeof b["message"] === "string") {
+      return { message: b["message"] };
+    }
+  }
+
+  // Status-based fallbacks
+  if (status === 401) return { message: "Your session has expired. Please sign in again." };
+  if (status === 403) return { message: "You do not have permission to perform this action." };
+  if (status === 409) return { message: "A conflict occurred. Please refresh and try again." };
+  if (status === 429) return { message: "Too many requests. Please wait a moment and try again." };
+  if (status >= 500) return { message: "A server error occurred. Please try again shortly." };
+  return { message: `Request failed (${status})` };
 }
 
 async function request<T>(
@@ -82,23 +150,33 @@ async function request<T>(
     headers["X-Telegram-Init-Data"] = cachedInitData;
   }
 
-  const res = await fetch(url.toString(), {
-    ...options,
-    headers,
-  });
-
-  if (!res.ok) {
-    let message = `API request failed with status ${res.status}`;
-    try {
-      const errJson = await res.json();
-      message = errJson.detail || errJson.message || message;
-    } catch {
-      // ignore
-    }
-    throw new Error(message);
+  let res: Response;
+  try {
+    res = await fetch(url.toString(), {
+      ...options,
+      headers,
+    });
+  } catch {
+    // Network / DNS / CORS failure
+    throw new MarketApiError(0, "Network error. Please check your connection and try again.");
   }
 
-  return res.json();
+  let body: unknown = null;
+  const rawText = await res.text().catch(() => "");
+  if (rawText && rawText.trim()) {
+    try {
+      body = JSON.parse(rawText);
+    } catch {
+      body = { detail: rawText };
+    }
+  }
+
+  if (!res.ok) {
+    const { message, code } = extractErrorMessage(body, res.status);
+    throw new MarketApiError(res.status, message, code, body);
+  }
+
+  return body as T;
 }
 
 export async function getMarketConfig(): Promise<MarketConfig> {
@@ -345,3 +423,17 @@ export async function refreshCustomerDeposit(
   });
 }
 
+// ---------------------------------------------------------------------------
+// GAP-14: Luck attempt history (GET /me/luck-events/attempts)
+// ---------------------------------------------------------------------------
+
+export async function getLuckAttemptHistory(
+  page: number = 1,
+  pageSize: number = 20
+): Promise<LuckAttemptHistoryResponse> {
+  return request<LuckAttemptHistoryResponse>(
+    "/me/luck-events/attempts",
+    {},
+    { page, page_size: pageSize }
+  );
+}

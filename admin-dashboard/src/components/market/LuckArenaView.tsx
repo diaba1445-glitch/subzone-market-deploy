@@ -7,24 +7,29 @@ import {
   Ticket,
   Trophy,
   Gift,
-  Coins,
   Loader2,
   AlertCircle,
-  CheckCircle2,
   X,
   Play,
   RotateCcw,
+  History,
+  ChevronLeft,
+  ChevronRight,
+  CheckCircle2,
 } from "lucide-react";
 import { useTelegram } from "@/context/TelegramContext";
 import {
   getMarketLuckEvents,
   getCustomerTicketBalance,
   playMarketLuckEvent,
+  getLuckAttemptHistory,
 } from "@/lib/api/market";
 import {
   LuckEventListItem,
   LuckPlayResponse,
   CustomerTicketBalanceResponse,
+  LuckAttemptHistoryItem,
+  LuckAttemptHistoryResponse,
 } from "@/types/market";
 
 function generateAttemptId(): string {
@@ -38,9 +43,34 @@ function generateAttemptId(): string {
   });
 }
 
+/** Map event status to a human-readable badge label */
+function statusLabel(status: string, isRTL: boolean): string {
+  switch (status) {
+    case "ACTIVE":
+      return isRTL ? "نشط" : "Active";
+    case "COMPLETED":
+      return isRTL ? "منتهي" : "Completed";
+    case "EXHAUSTED":
+      return isRTL ? "نفدت الجوائز" : "Prizes Exhausted";
+    case "PAUSED":
+      return isRTL ? "متوقف مؤقتاً" : "Paused";
+    default:
+      return status;
+  }
+}
+
+/** Returns true only when players can actually submit a play */
+function isPlayable(status: string): boolean {
+  return status === "ACTIVE";
+}
+
 export function LuckArenaView() {
   const { isRTL, haptic } = useTelegram();
   const queryClient = useQueryClient();
+
+  // Tab: "events" | "history"
+  const [activeTab, setActiveTab] = useState<"events" | "history">("events");
+  const [historyPage, setHistoryPage] = useState(1);
 
   const { data: events = [], isLoading: eventsLoading, isError } = useQuery<LuckEventListItem[]>({
     queryKey: ["market", "luck-events"],
@@ -50,6 +80,13 @@ export function LuckArenaView() {
   const { data: ticketBalance } = useQuery<CustomerTicketBalanceResponse>({
     queryKey: ["market", "tickets", "balance"],
     queryFn: getCustomerTicketBalance,
+  });
+
+  // GAP-14: Luck attempt history — only loaded when history tab is active
+  const { data: historyData, isLoading: historyLoading } = useQuery<LuckAttemptHistoryResponse>({
+    queryKey: ["market", "luck-events", "attempts", { page: historyPage }],
+    queryFn: () => getLuckAttemptHistory(historyPage, 15),
+    enabled: activeTab === "history",
   });
 
   const availableTickets = ticketBalance?.available_tickets ?? 0;
@@ -63,6 +100,8 @@ export function LuckArenaView() {
   const [wheelSpinning, setWheelSpinning] = useState(false);
 
   const handleOpenPlay = (event: LuckEventListItem) => {
+    // GAP-10: only allow opening play modal for ACTIVE events
+    if (!isPlayable(event.status)) return;
     setSelectedEvent(event);
     setAttemptId(generateAttemptId()); // Fresh attempt ID per session
     setPlayResult(null);
@@ -129,14 +168,42 @@ export function LuckArenaView() {
       queryClient.invalidateQueries({ queryKey: ["market", "wallet"] });
       queryClient.invalidateQueries({ queryKey: ["market", "wallet", "history"] });
       queryClient.invalidateQueries({ queryKey: ["market", "luck-events"] });
-    } catch (err: any) {
+      // GAP-14: Invalidate history so it refreshes when user switches tab
+      queryClient.invalidateQueries({ queryKey: ["market", "luck-events", "attempts"] });
+    } catch (err: unknown) {
       haptic.notification("error");
-      setPlayError(err?.message || (isRTL ? "فشلت المحاولة، يرجى إعادة المحاولة" : "Play attempt failed, please retry"));
+
+      // GAP-10: if event expired/completed in the meantime, refresh event list
+      const isExpiredError =
+        err instanceof Error &&
+        (err.message.toLowerCase().includes("completed") ||
+          err.message.toLowerCase().includes("exhausted") ||
+          err.message.toLowerCase().includes("expired") ||
+          err.message.toLowerCase().includes("not active"));
+      if (isExpiredError) {
+        queryClient.invalidateQueries({ queryKey: ["market", "luck-events"] });
+        setPlayError(
+          isRTL
+            ? "انتهت هذه الفعالية أو نفدت جوائزها. جاري التحديث..."
+            : "This event has ended or prizes are exhausted. Refreshing..."
+        );
+        handleClosePlay();
+      } else {
+        setPlayError(
+          err instanceof Error
+            ? err.message
+            : isRTL
+            ? "فشلت المحاولة، يرجى إعادة المحاولة"
+            : "Play attempt failed, please retry"
+        );
+      }
     } finally {
       setIsPlaying(false);
       setWheelSpinning(false);
     }
   };
+
+  const historyTotalPages = historyData?.total_pages ?? 1;
 
   return (
     <div className="space-y-4" dir={isRTL ? "rtl" : "ltr"}>
@@ -169,82 +236,234 @@ export function LuckArenaView() {
         </div>
       </div>
 
-      {/* Events List */}
-      {eventsLoading ? (
-        <div className="space-y-3">
-          {[1, 2].map((i) => (
-            <div key={i} className="h-32 bg-slate-900/60 rounded-3xl animate-pulse" />
-          ))}
-        </div>
-      ) : isError ? (
-        <div className="p-6 rounded-3xl bg-slate-900/60 border border-white/5 text-center text-xs text-rose-400">
-          {isRTL ? "تعذر تحميل فعاليات الحظ" : "Failed to load Luck Events"}
-        </div>
-      ) : events.length === 0 ? (
-        <div className="p-8 rounded-3xl bg-slate-900/40 border border-white/5 text-center text-xs text-slate-400">
-          {isRTL ? "لا توجد سحوبات حظ نشطة حالياً. ترقبوا قريباً!" : "No active Luck Events at the moment. Stay tuned!"}
-        </div>
-      ) : (
-        <div className="grid gap-3">
-          {events.map((event: LuckEventListItem) => {
-            const canAfford = availableTickets >= event.ticket_cost;
-            return (
-              <div
-                key={event.id}
-                className="relative overflow-hidden rounded-3xl bg-slate-900/80 border border-white/10 p-5 shadow-lg flex flex-col justify-between hover:border-purple-500/30 transition"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2 mb-2">
+      {/* Tab Switcher: Events / History (GAP-14) */}
+      <div className="grid grid-cols-2 gap-1 p-1 bg-slate-900/60 rounded-2xl border border-white/5">
+        <button
+          type="button"
+          onClick={() => { setActiveTab("events"); haptic.selection(); }}
+          className={`py-2 px-3 rounded-xl text-xs font-bold transition min-h-[40px] flex items-center justify-center gap-1.5 ${
+            activeTab === "events"
+              ? "bg-slate-800 text-white shadow"
+              : "text-slate-400 hover:text-white"
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          {isRTL ? "السحوبات" : "Events"}
+        </button>
+        <button
+          type="button"
+          onClick={() => { setActiveTab("history"); haptic.selection(); }}
+          className={`py-2 px-3 rounded-xl text-xs font-bold transition min-h-[40px] flex items-center justify-center gap-1.5 ${
+            activeTab === "history"
+              ? "bg-slate-800 text-white shadow"
+              : "text-slate-400 hover:text-white"
+          }`}
+        >
+          <History className="w-3.5 h-3.5" />
+          {isRTL ? "تاريخ مشاركاتي" : "My History"}
+        </button>
+      </div>
+
+      {/* Events Tab */}
+      {activeTab === "events" && (
+        <>
+          {eventsLoading ? (
+            <div className="space-y-3">
+              {[1, 2].map((i) => (
+                <div key={i} className="h-32 bg-slate-900/60 rounded-3xl animate-pulse" />
+              ))}
+            </div>
+          ) : isError ? (
+            <div className="p-6 rounded-3xl bg-slate-900/60 border border-white/5 text-center text-xs text-rose-400">
+              {isRTL ? "تعذر تحميل فعاليات الحظ" : "Failed to load Luck Events"}
+            </div>
+          ) : events.length === 0 ? (
+            <div className="p-8 rounded-3xl bg-slate-900/40 border border-white/5 text-center text-xs text-slate-400">
+              {isRTL ? "لا توجد سحوبات حظ نشطة حالياً. ترقبوا قريباً!" : "No active Luck Events at the moment. Stay tuned!"}
+            </div>
+          ) : (
+            <div className="grid gap-3">
+              {events.map((event: LuckEventListItem) => {
+                const canAfford = availableTickets >= event.ticket_cost;
+                // GAP-10: disable play for non-ACTIVE events
+                const playable = isPlayable(event.status);
+                const btnEnabled = playable && canAfford;
+                return (
+                  <div
+                    key={event.id}
+                    className="relative overflow-hidden rounded-3xl bg-slate-900/80 border border-white/10 p-5 shadow-lg flex flex-col justify-between hover:border-purple-500/30 transition"
+                  >
                     <div>
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/20 text-purple-400 border border-purple-500/30 mb-1">
-                        {event.status}
-                      </span>
-                      <h4 className="font-bold text-base text-white">{event.name}</h4>
+                      <div className="flex items-start justify-between gap-2 mb-2">
+                        <div>
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border mb-1 ${
+                              playable
+                                ? "bg-purple-500/20 text-purple-400 border-purple-500/30"
+                                : "bg-slate-700/60 text-slate-400 border-slate-600/30"
+                            }`}
+                          >
+                            {statusLabel(event.status, isRTL)}
+                          </span>
+                          <h4 className="font-bold text-base text-white">{event.name}</h4>
+                        </div>
+
+                        <div className="flex items-center gap-1 text-xs font-bold text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-xl border border-amber-500/20">
+                          <Ticket className="w-3.5 h-3.5" />
+                          <span>{event.ticket_cost}</span>
+                          <span className="text-[10px] font-normal text-slate-400">
+                            {isRTL ? "تذكرة" : "tickets"}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-4 text-xs text-slate-400 my-3">
+                        <div className="flex items-center gap-1">
+                          <Gift className="w-3.5 h-3.5 text-blue-400" />
+                          <span>
+                            {isRTL ? "الجوائز المتبقية:" : "Remaining Prizes:"}{" "}
+                            <b className="text-white">{event.remaining_prizes_count}</b>
+                          </span>
+                        </div>
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-1 text-xs font-bold text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-xl border border-amber-500/20">
-                      <Ticket className="w-3.5 h-3.5" />
-                      <span>{event.ticket_cost}</span>
-                      <span className="text-[10px] font-normal text-slate-400">
-                        {isRTL ? "تذكرة" : "tickets"}
+                    <button
+                      type="button"
+                      onClick={() => handleOpenPlay(event)}
+                      disabled={!btnEnabled}
+                      className={`w-full py-3 px-4 rounded-2xl font-bold text-xs transition flex items-center justify-center gap-2 min-h-[44px] ${
+                        btnEnabled
+                          ? "bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white shadow-lg shadow-purple-600/25"
+                          : "bg-slate-800 text-slate-400 border border-white/5 cursor-not-allowed"
+                      }`}
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      <span>
+                        {!playable
+                          ? isRTL
+                            ? statusLabel(event.status, isRTL)
+                            : statusLabel(event.status, isRTL)
+                          : !canAfford
+                          ? isRTL
+                            ? "تذاكر غير كافية"
+                            : "Insufficient Tickets"
+                          : isRTL
+                          ? `العب الآن (${event.ticket_cost} تذكرة)`
+                          : `Play Now (${event.ticket_cost} Tickets)`}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* History Tab (GAP-14) */}
+      {activeTab === "history" && (
+        <div className="space-y-2">
+          {historyLoading ? (
+            <div className="space-y-2">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="h-14 bg-slate-900/60 rounded-2xl animate-pulse" />
+              ))}
+            </div>
+          ) : !historyData || historyData.items.length === 0 ? (
+            <div className="p-8 rounded-3xl bg-slate-900/40 border border-white/5 text-center">
+              <History className="w-8 h-8 text-slate-600 mx-auto mb-2" />
+              <p className="text-xs text-slate-400">
+                {isRTL
+                  ? "لم تشارك في أي سحب بعد.\nستظهر مشاركاتك السابقة هنا."
+                  : "No Luck plays yet.\nYour previous plays will appear here."}
+              </p>
+            </div>
+          ) : (
+            <>
+              {historyData.items.map((item: LuckAttemptHistoryItem) => (
+                <div
+                  key={item.attempt_id}
+                  className="p-3.5 rounded-2xl bg-slate-900/70 border border-white/5 flex items-center justify-between"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div
+                      className={`w-8 h-8 rounded-xl flex items-center justify-center ${
+                        item.is_win
+                          ? "bg-emerald-500/20 text-emerald-400"
+                          : "bg-slate-700/60 text-slate-400"
+                      }`}
+                    >
+                      {item.is_win ? (
+                        <Trophy className="w-4 h-4" />
+                      ) : (
+                        <Gift className="w-4 h-4" />
+                      )}
+                    </div>
+                    <div>
+                      <span className="block text-xs font-semibold text-white">
+                        {item.event_name ||
+                          (isRTL ? "سحب الحظ" : "Luck Event")}
+                      </span>
+                      <span className="block text-[10px] text-slate-400 font-mono">
+                        {new Date(item.created_at).toLocaleDateString(
+                          isRTL ? "ar-EG" : "en-US",
+                          {
+                            month: "short",
+                            day: "numeric",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          }
+                        )}
                       </span>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-4 text-xs text-slate-400 my-3">
-                    <div className="flex items-center gap-1">
-                      <Gift className="w-3.5 h-3.5 text-blue-400" />
-                      <span>
-                        {isRTL ? "الجوائز المتبقية:" : "Remaining Prizes:"}{" "}
-                        <b className="text-white">{event.remaining_prizes_count}</b>
-                      </span>
-                    </div>
+                  <div className="text-right rtl:text-left">
+                    <span
+                      className={`text-sm font-bold ${
+                        item.is_win ? "text-emerald-400" : "text-slate-400"
+                      }`}
+                    >
+                      {item.is_win
+                        ? `+${Number(item.prize_credited).toFixed(2)} ${item.currency}`
+                        : isRTL
+                        ? "لا جائزة"
+                        : "No Prize"}
+                    </span>
+                    <span className="block text-[10px] text-slate-500 font-mono">
+                      -{item.tickets_burned} {isRTL ? "تذكرة" : "tickets"}
+                    </span>
                   </div>
                 </div>
+              ))}
 
-                <button
-                  type="button"
-                  onClick={() => handleOpenPlay(event)}
-                  className={`w-full py-3 px-4 rounded-2xl font-bold text-xs transition flex items-center justify-center gap-2 min-h-[44px] ${
-                    canAfford
-                      ? "bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white shadow-lg shadow-purple-600/25"
-                      : "bg-slate-800 text-slate-400 border border-white/5"
-                  }`}
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>
-                    {canAfford
-                      ? isRTL
-                        ? `العب الآن (${event.ticket_cost} تذكرة)`
-                        : `Play Now (${event.ticket_cost} Tickets)`
-                      : isRTL
-                      ? "تذاكر غير كافية"
-                      : "Insufficient Tickets"}
+              {/* Pagination */}
+              {historyTotalPages > 1 && (
+                <div className="flex items-center justify-between pt-2">
+                  <button
+                    type="button"
+                    disabled={historyPage <= 1}
+                    onClick={() => { setHistoryPage((p) => Math.max(1, p - 1)); haptic.selection(); }}
+                    className="p-2 rounded-xl bg-slate-800 text-slate-300 hover:text-white disabled:opacity-30 transition"
+                  >
+                    {isRTL ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+                  </button>
+                  <span className="text-xs text-slate-400 font-mono">
+                    {historyPage} / {historyTotalPages}
                   </span>
-                </button>
-              </div>
-            );
-          })}
+                  <button
+                    type="button"
+                    disabled={historyPage >= historyTotalPages}
+                    onClick={() => { setHistoryPage((p) => Math.min(historyTotalPages, p + 1)); haptic.selection(); }}
+                    className="p-2 rounded-xl bg-slate-800 text-slate-300 hover:text-white disabled:opacity-30 transition"
+                  >
+                    {isRTL ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
 

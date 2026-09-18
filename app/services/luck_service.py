@@ -488,16 +488,22 @@ class LuckEventService:
         if description is not None:
             event.description = description
 
+        # Validate time window cross-constraint BEFORE mutating the model.
+        # Resolve the effective starts_at and ends_at using the proposed new value
+        # (if supplied by the caller) or the current stored value.
+        proposed_starts = starts_at if starts_at is not None else event.starts_at
+        proposed_ends = ends_at if ends_at is not None else event.ends_at
+        s_utc = _ensure_utc(proposed_starts)
+        e_utc = _ensure_utc(proposed_ends)
+        if s_utc and e_utc and s_utc >= e_utc:
+            raise InvalidConfigurationError("starts_at must be strictly before ends_at.")
+
         if starts_at is not None:
             event.starts_at = starts_at
 
         if ends_at is not None:
             event.ends_at = ends_at
 
-        s_utc = _ensure_utc(event.starts_at)
-        e_utc = _ensure_utc(event.ends_at)
-        if s_utc and e_utc and s_utc >= e_utc:
-            raise InvalidConfigurationError("starts_at must be strictly before ends_at.")
 
         if metadata is not None:
             event.metadata_ = metadata
@@ -734,3 +740,55 @@ class LuckEventService:
                 self._validate_attempt_semantics(existing, customer_id, event_id)
                 return existing
             raise
+
+    # -----------------------------------------------------------------------
+    # Lifecycle Synchronization (GAP-10)
+    # -----------------------------------------------------------------------
+
+    def sync_lifecycle(self) -> int:
+        """Transition expired ACTIVE LuckEvents to COMPLETED.
+
+        Runs under a Rank 3 per-event lock. Safe to call from the periodic
+        jobs loop every tick. Returns the count of events transitioned.
+
+        Transitions:
+          - ACTIVE events whose ends_at < now → COMPLETED
+        """
+        now = utc_now()
+        expired_ids = list(
+            self.db.scalars(
+                select(LuckEvent.id).where(
+                    LuckEvent.status == "ACTIVE",
+                    LuckEvent.ends_at.is_not(None),
+                    LuckEvent.ends_at < now,
+                )
+            )
+        )
+        transitioned = 0
+        for event_id in expired_ids:
+            try:
+                event = self.db.execute(
+                    select(LuckEvent)
+                    .where(LuckEvent.id == event_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                ).scalar_one_or_none()
+                if event is None:
+                    continue
+                # Re-check under lock: another worker may have already transitioned it
+                if event.status != "ACTIVE" or event.ends_at is None or event.ends_at >= now:
+                    continue
+                event.status = "COMPLETED"
+                event.updated_at = now
+                self.db.flush()
+                transitioned += 1
+                logger.info(
+                    "luck_lifecycle_sync_completed: event_id=%s ends_at=%s",
+                    event_id,
+                    event.ends_at,
+                )
+            except Exception:
+                logger.exception("luck_lifecycle_sync_error: event_id=%s", event_id)
+        if transitioned:
+            self.db.commit()
+        return transitioned

@@ -655,18 +655,21 @@ class ReconciliationService:
                     )
 
                 elif tx.type == "LUCK_EVENT_WIN":
-                    attempt = None
-                    try:
-                        attempt = self.db.get(LuckEventAttempt, int(tx.reference_id))
-                    except (ValueError, TypeError):
-                        pass
+                    # reference_type="LUCK_EVENT", reference_id=attempt_id (UUIDv4 string)
+                    attempt = self.db.execute(
+                        select(LuckEventAttempt)
+                        .where(LuckEventAttempt.attempt_id == tx.reference_id)
+                        .limit(1)
+                    ).scalar_one_or_none()
 
-                    attempt_exists = (attempt is not None and tx.reference_type == "luck_event_attempt")
+                    attempt_exists = (
+                        attempt is not None and tx.reference_type == "LUCK_EVENT"
+                    )
                     report.add_check(
                         name=f"Tx {tx.id} Luck Win Entity Check",
                         passed=attempt_exists,
                         details=f"reference_type='{tx.reference_type}', attempt_id={tx.reference_id}",
-                        expected="Existing LuckEventAttempt",
+                        expected="Existing LuckEventAttempt with reference_type='LUCK_EVENT'",
                         actual="Found" if attempt_exists else "Missing/Invalid",
                     )
                     if not attempt_exists or attempt is None:
@@ -681,13 +684,13 @@ class ReconciliationService:
                         actual=tx.available_delta,
                     )
 
-                    win_ok = (attempt.is_winner is True)
+                    win_ok = (attempt.is_win is True)
                     report.add_check(
                         name=f"Tx {tx.id} Luck Win Winner Flag Check",
                         passed=win_ok,
-                        details=f"attempt.is_winner={attempt.is_winner}",
+                        details=f"attempt.is_win={attempt.is_win}",
                         expected=True,
-                        actual=attempt.is_winner,
+                        actual=attempt.is_win,
                     )
 
                     cust_match = (tx.customer_id == attempt.customer_id)

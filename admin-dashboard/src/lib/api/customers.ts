@@ -31,3 +31,38 @@ export async function getCustomerWallet(customerId: number): Promise<AdminCustom
   });
 }
 
+// ---------------------------------------------------------------------------
+// GAP-07: Superadmin wallet adjustment (credit / debit)
+// ---------------------------------------------------------------------------
+
+export interface WalletAdjustmentRequest {
+  adjustment_type: "credit" | "debit";
+  amount: number;
+  reason: string;
+  reference?: string | null;
+}
+
+export interface WalletAdjustmentResult {
+  wallet_id: number;
+  customer_id: number;
+  adjustment_type: "credit" | "debit";
+  amount: number;
+  balance_before: number;
+  balance_after: number;
+  reason: string;
+  reference: string | null;
+  created_at: string;
+}
+
+export async function adminAdjustWallet(
+  customerId: number,
+  payload: WalletAdjustmentRequest
+): Promise<WalletAdjustmentResult> {
+  return apiClient<WalletAdjustmentResult>(
+    `/api/v1/admin/customers/${customerId}/wallet/adjust`,
+    {
+      method: "POST",
+      body: payload,
+    }
+  );
+}

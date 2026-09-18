@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { MarketProduct, MarketCheckoutResult, CustomerWalletInfo } from "@/types/market";
 import { checkoutMarket, getCustomerWallet } from "@/lib/api/market";
@@ -40,6 +40,10 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
   const [isWalletLoading, setIsWalletLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // GAP-12: session-expired recovery state
+  const [sessionExpired, setSessionExpired] = useState(false);
+  // GAP-12: double-submit race guard
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -99,6 +103,9 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
   const handleConfirmCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    // GAP-12: prevent race-condition double submissions
+    if (submittingRef.current) return;
+
     if (!isSubzoneWallet) {
       const cleanNumber = walletNumber.replace(/\D/g, "");
       if (cleanNumber.length !== 11) {
@@ -118,6 +125,7 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
       }
     }
 
+    submittingRef.current = true;
     setLoading(true);
     setError(null);
     haptic.impact("medium");
@@ -136,11 +144,29 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
       onClose();
       // Redirect to the live order tracking view
       router.push(`/market/orders/${result.order_id}`);
-    } catch (err: any) {
+    } catch (err: unknown) {
       haptic.notification("error");
-      setError(err.message || "Failed to process payment request. Please try again.");
+      const errMsg =
+        err instanceof Error ? err.message : "Failed to process payment request. Please try again.";
+
+      // GAP-12: detect session-expired / resource-gone responses
+      const isSessionExpired =
+        (err instanceof Error &&
+          (errMsg.toLowerCase().includes("session") ||
+            errMsg.toLowerCase().includes("expired") ||
+            errMsg.toLowerCase().includes("not found") ||
+            errMsg.toLowerCase().includes("no longer"))) ||
+        // MarketApiError status check
+        (err instanceof Error && "status" in err && ([404, 410] as number[]).includes((err as unknown as { status: number }).status));
+
+      if (isSessionExpired) {
+        setSessionExpired(true);
+      } else {
+        setError(errMsg);
+      }
     } finally {
       setLoading(false);
+      submittingRef.current = false;
     }
   };
 
@@ -175,6 +201,31 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
         </div>
 
         {/* Modal Form */}
+        {/* GAP-12: Session-expired recovery view */}
+        {sessionExpired ? (
+          <div className="p-6 text-center space-y-4">
+            <div className="w-14 h-14 mx-auto rounded-full bg-amber-500/20 flex items-center justify-center text-amber-400">
+              <AlertCircle className="w-7 h-7" />
+            </div>
+            <div className="space-y-1">
+              <h4 className="font-bold text-sm text-white">
+                {isRTL ? "انتهت صلاحية جلسة الدفع" : "Checkout Session Expired"}
+              </h4>
+              <p className="text-xs text-slate-400">
+                {isRTL
+                  ? "انتهت صلاحية هذه الجلسة. يرجى إغلاق هذه النافذة والبدء من جديد."
+                  : "This checkout session is no longer valid. Please close and start your order again."}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full py-3 rounded-2xl bg-slate-700 hover:bg-slate-600 font-bold text-sm text-white transition"
+            >
+              {isRTL ? "إغلاق والبدء من جديد" : "Close & Start Over"}
+            </button>
+          </div>
+        ) : (
         <form onSubmit={handleConfirmCheckout} className="p-4 space-y-4">
           {/* Wallet Method Options */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -315,6 +366,7 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
             )}
           </button>
         </form>
+        )}
       </div>
     </div>
   );

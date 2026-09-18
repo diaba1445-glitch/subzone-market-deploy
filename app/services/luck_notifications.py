@@ -28,6 +28,7 @@ from ..models import LuckEventAttempt, NotificationDelivery, User
 logger = logging.getLogger(__name__)
 
 NOTIFICATION_TYPE_LUCK_WIN = "LUCK_EVENT_WIN"
+NOTIFICATION_TYPE_LUCK_LOSS = "LUCK_EVENT_LOSS"
 MAX_DELIVERY_ATTEMPTS = 5
 LUCK_NOTIFICATION_STALE_SECONDS_DEFAULT = 120
 
@@ -116,12 +117,61 @@ def enqueue_luck_win_notification(
         raise
 
 
+def enqueue_luck_loss_notification(
+    db: Session,
+    attempt: "LuckEventAttempt",
+    customer: "User",
+    settings: Any = None,
+) -> "NotificationDelivery | None":
+    """Enqueue a loss notification in the outbox inside the active financial transaction.
+
+    MUST be called inside the active SQLAlchemy Session/transaction of POST /play.
+    Does NOT commit. Does NOT call Telegram API.
+    Uses a SAVEPOINT with strict constraint discrimination.
+    """
+    if not customer.telegram_user_id:
+        return None
+
+    idempotency_key = f"luck_loss:{attempt.attempt_id}"
+    sp = db.begin_nested()
+    try:
+        delivery = NotificationDelivery(
+            notification_type=NOTIFICATION_TYPE_LUCK_LOSS,
+            idempotency_key=idempotency_key,
+            order_id=None,
+            channel="telegram",
+            recipient=str(customer.telegram_user_id),
+            status="PENDING",
+            payload={
+                "attempt_id": attempt.attempt_id,
+                "event_id": attempt.event_id,
+                "tickets_burned": attempt.tickets_burned,
+                "currency": attempt.currency,
+            },
+        )
+        db.add(delivery)
+        db.flush()
+        sp.commit()
+        return delivery
+    except IntegrityError as exc:
+        sp.rollback()
+        if _is_notification_idempotency_violation(exc):
+            logger.info("luck_loss_notification_already_enqueued: attempt_id=%s", attempt.attempt_id)
+            return None
+        logger.error(
+            "luck_loss_notification_unexpected_integrity_error: attempt_id=%s exc=%s",
+            attempt.attempt_id,
+            exc,
+        )
+        raise
+
+
 async def deliver_pending_luck_notifications(
     db: Session,
     sender: Any,
     settings: Any,
 ) -> int:
-    """Deliver pending LUCK_EVENT_WIN notifications via Telegram client outbox worker."""
+    """Deliver pending LUCK_EVENT_WIN and LUCK_EVENT_LOSS notifications via Telegram outbox worker."""
     if sender is None:
         return 0
 
@@ -133,7 +183,9 @@ async def deliver_pending_luck_notifications(
         db.scalars(
             select(NotificationDelivery.id)
             .where(
-                NotificationDelivery.notification_type == NOTIFICATION_TYPE_LUCK_WIN,
+                NotificationDelivery.notification_type.in_(
+                    [NOTIFICATION_TYPE_LUCK_WIN, NOTIFICATION_TYPE_LUCK_LOSS]
+                ),
                 NotificationDelivery.channel == "telegram",
                 or_(
                     and_(
@@ -191,16 +243,25 @@ async def deliver_pending_luck_notifications(
         try:
             recipient_id = int(delivery.recipient)
             payload = delivery.payload or {}
-            prize_amount = html.escape(str(payload.get("prize_amount") or "0.00"))
             currency = html.escape(str(payload.get("currency") or "EGP"))
 
-            message_text = (
-                f"🎉 <b>تهانينا! لقد فزت في سحب الحظ! / Congratulations! You won in the Lucky Draw!</b>\n\n"
-                f"🎁 <b>قيمة الجائزة / Prize Amount:</b> {prize_amount} {currency}\n"
-                f"💰 تمت إضافة المبلغ مباشرة إلى محفظتك في متجر سب زون.\n"
-                f"The amount has been credited directly to your Subzone wallet.\n\n"
-                f"استمتع بالتسوق معنا! / Enjoy shopping with us! ✨"
-            )
+            if delivery.notification_type == NOTIFICATION_TYPE_LUCK_WIN:
+                prize_amount = html.escape(str(payload.get("prize_amount") or "0.00"))
+                message_text = (
+                    f"🎉 <b>تهانينا! لقد فزت في سحب الحظ! / Congratulations! You won in the Lucky Draw!</b>\n\n"
+                    f"🎁 <b>قيمة الجائزة / Prize Amount:</b> {prize_amount} {currency}\n"
+                    f"💰 تمت إضافة المبلغ مباشرة إلى محفظتك في متجر سب زون.\n"
+                    f"The amount has been credited directly to your Subzone wallet.\n\n"
+                    f"استمتع بالتسوق معنا! / Enjoy shopping with us! ✨"
+                )
+            else:  # LUCK_EVENT_LOSS
+                tickets_burned = html.escape(str(payload.get("tickets_burned") or "0"))
+                message_text = (
+                    f"🎲 <b>حظ أوفر في المرة القادمة! / Better luck next time!</b>\n\n"
+                    f"🎟️ <b>التذاكر المستخدمة / Tickets used:</b> {tickets_burned}\n"
+                    f"استمر في التسوق لكسب المزيد من التذاكر وحاول مرة أخرى!\n"
+                    f"Keep shopping to earn more tickets and try again! 🛍️"
+                )
 
             await asyncio.to_thread(
                 sender.send_message,

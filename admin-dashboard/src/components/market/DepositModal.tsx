@@ -19,6 +19,7 @@ import {
   createCustomerDeposit,
   refreshCustomerDeposit,
   cancelCustomerDeposit,
+  MarketApiError,
 } from "@/lib/api/market";
 import {
   CustomerDepositItem,
@@ -240,9 +241,35 @@ export function DepositModal({
       } else {
         haptic.impact("light");
       }
-    } catch (err: any) {
-      setError(err?.message || (isRTL ? "فشل بدء عملية الإيداع" : "Failed to initiate deposit"));
+    } catch (err: unknown) {
       haptic.notification("error");
+      if (err instanceof MarketApiError) {
+        if (err.status === 409) {
+          // GAP-05: Existing PENDING deposit
+          setError(
+            isRTL
+              ? "لديك طلب إيداع قيد الانتظار بالفعل. يرجى الانتظار حتى تتم معالجته قبل إنشاء طلب جديد."
+              : "You already have a pending deposit. Please wait for it to be processed before creating another."
+          );
+        } else if (
+          err.status === 422 &&
+          (err.message.toLowerCase().includes("cap") ||
+            err.message.toLowerCase().includes("limit") ||
+            err.message.toLowerCase().includes("daily") ||
+            err.message.toLowerCase().includes("24"))
+        ) {
+          // GAP-15: Rolling 24h deposit cap
+          setError(
+            isRTL
+              ? "تم الوصول إلى الحد الأقصى للإيداع. لقد وصلت إلى الحد اليومي للإيداع خلال الـ 24 ساعة الماضية."
+              : "Daily deposit limit reached. You have reached the maximum deposit limit for the last 24 hours."
+          );
+        } else {
+          setError(err.message || (isRTL ? "فشل بدء عملية الإيداع" : "Failed to initiate deposit"));
+        }
+      } else {
+        setError(isRTL ? "فشل بدء عملية الإيداع" : "Failed to initiate deposit");
+      }
     } finally {
       setLoading(false);
     }
@@ -262,7 +289,16 @@ export function DepositModal({
         queryClient.invalidateQueries({ queryKey: ["market", "wallet", "history"] });
         if (onSuccess) onSuccess(updated);
       } else if (updated.status === "FAILED" || updated.status === "CANCELLED") {
-        setError(isRTL ? "فشلت عملية الإيداع أو تم إلغاؤها" : "Deposit failed or cancelled");
+        const reason = updated.failure_reason;
+        setError(
+          reason
+            ? isRTL
+              ? `فشلت عملية الإيداع: ${reason}`
+              : `Deposit failed: ${reason}`
+            : isRTL
+            ? "فشلت عملية الإيداع أو تم إلغاؤها"
+            : "Deposit failed or cancelled"
+        );
       }
     } catch (err: any) {
       setError(err?.message || "Failed to check status");

@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from .config import Settings
 from .db import SessionLocal
-from .models import Order, Payment, Provider, WalletDeposit
+from .models import CheckoutSession, Order, Payment, Provider, WalletDeposit
 from .providers.insightx import InsightXProvider
 from .providers.payment_gateway import Sha7nawyPaymentProvider
 from .providers.registry import get_supplier_provider
@@ -205,6 +205,17 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
                         msg,
                     )
                 except Exception as exc:
+                    # GAP-13: Persist failure_reason so admins can diagnose stuck deposits.
+                    try:
+                        from datetime import UTC, datetime as _dt
+                        from .models import utc_now
+                        _dep = db.get(WalletDeposit, deposit_id)
+                        if _dep and _dep.status == "PENDING":
+                            _dep.failure_reason = f"Poll failed ({type(exc).__name__}): {str(exc)[:200]}"
+                            _dep.updated_at = utc_now()
+                            db.commit()
+                    except Exception:
+                        pass  # best-effort; don't mask the original
                     logger.warning(
                         "deposit_poll_failed: deposit_id=%s exc_type=%s exc=%s",
                         deposit_id,
@@ -221,6 +232,18 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
             GiveawayService(db, settings).sync_giveaway_lifecycle()
         except Exception:
             logger.exception("giveaway_lifecycle_sync_job_failed")
+        finally:
+            db.close()
+
+        # ---- Luck Event Lifecycle Synchronization (GAP-10) ----
+        db = SessionLocal()
+        try:
+            from .services.luck_service import LuckEventService
+            count = LuckEventService(db, settings).sync_lifecycle()
+            if count:
+                logger.info("luck_lifecycle_sync_job_ok: transitioned=%d", count)
+        except Exception:
+            logger.exception("luck_lifecycle_sync_job_failed")
         finally:
             db.close()
 
@@ -292,6 +315,32 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
                 logger.exception("withdrawal_notification_worker_failed")
             finally:
                 db.close()
+
+        # ---- Expired CheckoutSession Purge (GAP-12) ----
+        # Removes expired checkout_sessions to prevent unbounded table growth.
+        # Limit 500 per tick to avoid long-running deletes on busy tables.
+        db = SessionLocal()
+        try:
+            from datetime import UTC, datetime as _dt_purge
+            _now_purge = _dt_purge.now(UTC)
+            from sqlalchemy import delete as _delete
+            expired_ids_cs = list(
+                db.scalars(
+                    select(CheckoutSession.id).where(
+                        CheckoutSession.expires_at < _now_purge
+                    ).limit(500)
+                )
+            )
+            if expired_ids_cs:
+                db.execute(
+                    _delete(CheckoutSession).where(CheckoutSession.id.in_(expired_ids_cs))
+                )
+                db.commit()
+                logger.info("checkout_session_purge: deleted=%d", len(expired_ids_cs))
+        except Exception:
+            logger.exception("checkout_session_purge_failed")
+        finally:
+            db.close()
 
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=settings.fulfillment_poll_seconds)

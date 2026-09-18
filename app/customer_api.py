@@ -59,6 +59,7 @@ from .services.orders import CheckoutError, OrderService
 from .services.promocode_service import PromoCodeService
 from .services.referral_service import ReferralService
 from .services.deposit_service import (
+    DepositConcurrentError,
     DepositError,
     DepositIdempotencyConflictError,
     DepositNotFoundError,
@@ -1230,7 +1231,7 @@ def get_active_campaign(
 
 from datetime import UTC
 from .security import RateLimiter
-from .services.luck_notifications import enqueue_luck_win_notification
+from .services.luck_notifications import enqueue_luck_win_notification, enqueue_luck_loss_notification
 from .services.luck_service import (
     AttemptConflictError,
     AttemptWalletMismatchError,
@@ -1252,7 +1253,12 @@ UUIDV4_REGEX = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 )
 
-# Process-local sliding window rate limiter: 5 fresh plays / 60 seconds per customer per event
+# Process-local sliding window rate limiter: 5 fresh plays / 60 seconds per customer per event.
+# GAP-04 KNOWN LIMITATION: This counter is in-memory and per-process. In multi-worker deployments
+# (e.g. Railway with multiple replicas), each worker has its own counter so the effective
+# limit is 5 × N plays per minute across N workers. The database-level attempt_id idempotency
+# is the real financial-correctness guard; this limiter is a UX convenience only.
+# A Redis-backed counter would be required for a strict cross-process limit.
 luck_play_rate_limiter = RateLimiter(limit=5, window_seconds=60)
 
 
@@ -1589,13 +1595,90 @@ def play_luck_event(
             headers={"X-Error-Code": "INTERNAL_ERROR"},
         )
 
-    # 6. Enqueue win notification in savepoint inside caller transaction
+    # 6. Enqueue outcome notification in savepoint inside caller transaction
     if attempt.is_win:
         enqueue_luck_win_notification(db, attempt, customer, settings)
+    else:
+        enqueue_luck_loss_notification(db, attempt, customer, settings)
 
     # 7. Single atomic commit
     db.commit()
     return _build_play_response(attempt, event_meta.name)
+
+
+class LuckAttemptHistoryItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    attempt_id: str
+    event_id: int
+    event_name: str | None = None
+    is_win: bool
+    tickets_burned: int
+    prize_credited: Decimal
+    currency: str
+    created_at: datetime
+
+
+class LuckAttemptHistoryResponse(BaseModel):
+    items: list[LuckAttemptHistoryItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+@router.get("/me/luck-events/attempts", response_model=LuckAttemptHistoryResponse)
+def get_customer_luck_attempt_history(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=50),
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+) -> LuckAttemptHistoryResponse:
+    """Paginated luck event play history for the authenticated customer.
+
+    Returns all attempts (wins and losses) newest first.
+    """
+    base_q = (
+        select(LuckEventAttempt)
+        .where(LuckEventAttempt.customer_id == customer.id)
+    )
+    total = db.scalar(select(func.count()).select_from(base_q.subquery())) or 0
+    offset = (page - 1) * page_size
+    attempts = list(
+        db.scalars(
+            base_q.order_by(LuckEventAttempt.created_at.desc())
+            .offset(offset)
+            .limit(page_size)
+        )
+    )
+
+    items = []
+    for a in attempts:
+        event_name: str | None = None
+        if a.event_id:
+            evt = db.get(LuckEvent, a.event_id)
+            event_name = evt.name if evt else None
+        items.append(
+            LuckAttemptHistoryItem(
+                attempt_id=a.attempt_id,
+                event_id=a.event_id,
+                event_name=event_name,
+                is_win=a.is_win,
+                tickets_burned=a.tickets_burned,
+                prize_credited=a.prize_credited,
+                currency=a.currency,
+                created_at=a.created_at,
+            )
+        )
+
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    return LuckAttemptHistoryResponse(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+    )
 
 
 @router.get("/me/tickets", response_model=CustomerTicketBalanceResponse)
@@ -2042,6 +2125,8 @@ def create_customer_deposit(
         return _deposit_to_item(deposit, message)
     except (InvalidDepositAmountError, InvalidDepositMethodError, InvalidDepositPhoneError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    except DepositConcurrentError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     except DepositIdempotencyConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     except DepositStateError as exc:

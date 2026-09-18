@@ -1,10 +1,11 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
-import { getCustomer, getCustomerWallet } from "@/lib/api/customers";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAuth } from "@/context/AuthContext";
+import { getCustomer, getCustomerWallet, adminAdjustWallet, WalletAdjustmentRequest } from "@/lib/api/customers";
 import { AdminCustomerDetail, AdminCustomerOrderSummary, AdminCustomerWalletDetail } from "@/types/models";
 import { formatMoney, formatDate } from "@/lib/utils";
 import { getOrderStatusBadgeVariant } from "@/components/orders/OrderTransitionDialog";
@@ -28,11 +29,25 @@ import {
   Wallet,
   ArrowDownLeft,
   ArrowUpRight,
+  PlusCircle,
+  MinusCircle,
 } from "lucide-react";
 
 export default function CustomerDetailPage() {
   const params = useParams();
   const customerId = Number(params?.id);
+  const { user } = useAuth();
+  const isSuperadmin = user?.role === "superadmin";
+  const queryClient = useQueryClient();
+
+  // GAP-07: Wallet adjustment form state
+  const [showAdjust, setShowAdjust] = useState(false);
+  const [adjustType, setAdjustType] = useState<"credit" | "debit">("credit");
+  const [adjustAmount, setAdjustAmount] = useState("");
+  const [adjustReason, setAdjustReason] = useState("");
+  const [adjustLoading, setAdjustLoading] = useState(false);
+  const [adjustError, setAdjustError] = useState<string | null>(null);
+  const [adjustSuccess, setAdjustSuccess] = useState<string | null>(null);
 
   const {
     data: customer,
@@ -112,6 +127,44 @@ export default function CustomerDetailPage() {
     : `Customer #${customer.id}`;
 
   const recentOrders = customer.recent_orders ?? [];
+
+  // GAP-07: Wallet adjustment submit handler
+  const handleAdjustWallet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = parseFloat(adjustAmount);
+    if (isNaN(amt) || amt <= 0) {
+      setAdjustError("Please enter a valid positive amount.");
+      return;
+    }
+    if (!adjustReason.trim()) {
+      setAdjustError("A reason is required for all wallet adjustments.");
+      return;
+    }
+    setAdjustLoading(true);
+    setAdjustError(null);
+    setAdjustSuccess(null);
+    try {
+      const result = await adminAdjustWallet(customerId, {
+        adjustment_type: adjustType,
+        amount: amt,
+        reason: adjustReason.trim(),
+      } as WalletAdjustmentRequest);
+      setAdjustSuccess(
+        `${adjustType === "credit" ? "Credited" : "Debited"} ${result.amount.toFixed(2)} EGP. ` +
+          `New balance: ${result.balance_after.toFixed(2)} EGP.`
+      );
+      setAdjustAmount("");
+      setAdjustReason("");
+      setShowAdjust(false);
+      queryClient.invalidateQueries({ queryKey: ["customer-wallet", customerId] });
+    } catch (err: unknown) {
+      setAdjustError(
+        err instanceof Error ? err.message : "Wallet adjustment failed. Please retry."
+      );
+    } finally {
+      setAdjustLoading(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -376,6 +429,102 @@ export default function CustomerDetailPage() {
               </span>
             </div>
           </div>
+
+          {/* GAP-07: Superadmin Wallet Adjustment — visible to superadmin only */}
+          {isSuperadmin && (
+            <div className="border border-amber-800/40 rounded-xl overflow-hidden bg-amber-950/10">
+              <div className="px-4 py-2.5 flex items-center justify-between border-b border-amber-800/30">
+                <span className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
+                  <Wallet className="w-3.5 h-3.5" />
+                  Superadmin: Manual Wallet Adjustment
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => { setShowAdjust((v) => !v); setAdjustError(null); setAdjustSuccess(null); }}
+                  className="h-7 px-2 text-xs border-amber-700/50 text-amber-300 hover:text-white"
+                >
+                  {showAdjust ? "Cancel" : "Adjust Balance"}
+                </Button>
+              </div>
+
+              {adjustSuccess && (
+                <div className="px-4 py-3 text-xs text-emerald-400 bg-emerald-950/20 border-b border-emerald-800/30 font-mono">
+                  ✓ {adjustSuccess}
+                </div>
+              )}
+
+              {showAdjust && (
+                <form onSubmit={handleAdjustWallet} className="p-4 space-y-3">
+                  {adjustError && (
+                    <div className="p-2.5 rounded-lg bg-rose-950/30 border border-rose-700/40 text-xs text-rose-400">
+                      {adjustError}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAdjustType("credit")}
+                      className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-bold transition border ${
+                        adjustType === "credit"
+                          ? "bg-emerald-600 border-emerald-500 text-white"
+                          : "bg-slate-900 border-slate-700 text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      <PlusCircle className="w-3.5 h-3.5" /> Credit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAdjustType("debit")}
+                      className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-bold transition border ${
+                        adjustType === "debit"
+                          ? "bg-rose-600 border-rose-500 text-white"
+                          : "bg-slate-900 border-slate-700 text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      <MinusCircle className="w-3.5 h-3.5" /> Debit
+                    </button>
+                  </div>
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    placeholder="Amount (EGP)"
+                    value={adjustAmount}
+                    onChange={(e) => setAdjustAmount(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs font-mono focus:outline-none focus:border-amber-500/60 placeholder-slate-600"
+                    required
+                  />
+                  <input
+                    type="text"
+                    placeholder="Reason (required for audit trail)"
+                    value={adjustReason}
+                    onChange={(e) => setAdjustReason(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs focus:outline-none focus:border-amber-500/60 placeholder-slate-600"
+                    required
+                    maxLength={250}
+                  />
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    disabled={adjustLoading || !adjustAmount || !adjustReason.trim()}
+                    className={`w-full ${adjustType === "credit" ? "bg-emerald-700 hover:bg-emerald-600" : "bg-rose-700 hover:bg-rose-600"}`}
+                  >
+                    {adjustLoading
+                      ? "Processing..."
+                      : adjustType === "credit"
+                      ? `Credit ${parseFloat(adjustAmount || "0").toFixed(2)} EGP`
+                      : `Debit ${parseFloat(adjustAmount || "0").toFixed(2)} EGP`}
+                  </Button>
+                  <p className="text-[10px] text-amber-400/70 text-center">
+                    ⚠ Irreversible ledger entry. Confirm amount and reason before submitting.
+                  </p>
+                </form>
+              )}
+            </div>
+          )}
 
           {/* Recent Wallet Transactions Table */}
           <div className="border border-slate-800/80 rounded-xl overflow-hidden">

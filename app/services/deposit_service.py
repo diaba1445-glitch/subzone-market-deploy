@@ -67,6 +67,16 @@ class DepositStateError(DepositError):
     pass
 
 
+class DepositConcurrentError(DepositError):
+    """Raised when a customer already has an active PENDING deposit."""
+    pass
+
+
+class DepositDailyCapExceededError(DepositError):
+    """Raised when the rolling 24h deposit cap would be exceeded."""
+    pass
+
+
 class DepositIdempotencyConflictError(DepositError):
     """Raised when client idempotency key is reused with conflicting parameters."""
     pass
@@ -154,6 +164,42 @@ class DepositService:
                 return existing, "Existing deposit request returned"
             raise DepositIdempotencyConflictError(
                 f"Idempotency key '{clean_key}' already used with conflicting deposit parameters."
+            )
+
+        # 5b. Concurrent PENDING deposit guard (GAP-05)
+        # A customer may not open a second PENDING deposit while one is already in flight
+        # (different idempotency key). This prevents duplicate gateway debits when the
+        # webhook races or the customer retaps rapidly.
+        active_pending = self.db.scalar(
+            select(WalletDeposit).where(
+                WalletDeposit.customer_id == customer_id,
+                WalletDeposit.status == "PENDING",
+                WalletDeposit.client_idempotency_key != clean_key,
+            ).limit(1)
+        )
+        if active_pending is not None:
+            raise DepositConcurrentError(
+                "You already have a pending deposit in progress. "
+                "Please wait for it to complete or cancel it before creating a new one."
+            )
+
+        # 5c. Rolling 24h deposit cap (GAP-15)
+        # Sum of PENDING + COMPLETED deposits in the last 24 hours must not exceed the cap.
+        from datetime import timedelta
+        _24h_ago = datetime.now(UTC) - timedelta(hours=24)
+        daily_cap = Decimal(str(getattr(self.settings, "deposit_daily_cap_egp", "10000.00")))
+        recent_total = self.db.scalar(
+            select(func.coalesce(func.sum(WalletDeposit.amount), Decimal("0.00"))).where(
+                WalletDeposit.customer_id == customer_id,
+                WalletDeposit.status.in_(["PENDING", "COMPLETED"]),
+                WalletDeposit.created_at >= _24h_ago,
+            )
+        ) or Decimal("0.00")
+        if recent_total + q_amount > daily_cap:
+            remaining = max(daily_cap - recent_total, Decimal("0.00"))
+            raise InvalidDepositAmountError(
+                f"Rolling 24-hour deposit limit of {daily_cap:.2f} EGP reached. "
+                f"You may deposit up to {remaining:.2f} EGP more today."
             )
 
         # 6. Call Payment Provider

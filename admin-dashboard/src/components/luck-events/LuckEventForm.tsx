@@ -113,6 +113,17 @@ function LuckEventFormContent({
     e.preventDefault();
     setErrorMsg(null);
     setIsStaleToken(false);
+
+    // GAP-06: Client-side date cross-validation
+    if (startsAt && endsAt) {
+      const startMs = new Date(startsAt).getTime();
+      const endMs = new Date(endsAt).getTime();
+      if (!isNaN(startMs) && !isNaN(endMs) && endMs <= startMs) {
+        setErrorMsg("End date must be after the start date.");
+        return;
+      }
+    }
+
     setIsSubmitting(true);
 
     try {

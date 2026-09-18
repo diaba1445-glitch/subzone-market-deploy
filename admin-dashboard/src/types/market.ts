@@ -377,10 +377,35 @@ export interface CustomerDepositItem {
   updated_at: string;
   completed_at?: string | null;
   instruction?: string | null;
+  /** GAP-13: Backend-recorded failure reason for FAILED deposits */
+  failure_reason?: string | null;
 }
 
 export interface CustomerDepositsResponse {
   items: CustomerDepositItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+// ---------------------------------------------------------------------------
+// GAP-14: Luck attempt history types
+// ---------------------------------------------------------------------------
+
+export interface LuckAttemptHistoryItem {
+  attempt_id: string;
+  event_id: number;
+  event_name: string | null;
+  is_win: boolean;
+  tickets_burned: number;
+  prize_credited: number | string;
+  currency: string;
+  created_at: string;
+}
+
+export interface LuckAttemptHistoryResponse {
+  items: LuckAttemptHistoryItem[];
   total: number;
   page: number;
   page_size: number;
