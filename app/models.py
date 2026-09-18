@@ -1918,7 +1918,7 @@ class WalletDeposit(Base):
             name="chk_deposit_wallet_method",
         ),
         UniqueConstraint("internal_deposit_id", name="uq_deposit_internal_id"),
-        UniqueConstraint("client_idempotency_key", name="uq_deposit_idempotency"),
+        UniqueConstraint("customer_id", "client_idempotency_key", name="uq_deposit_idempotency"),
         Index("ix_wallet_deposits_customer_created", "customer_id", text("created_at DESC")),
         Index("ix_wallet_deposits_status", "status"),
         Index("ix_wallet_deposits_wallet_id", "wallet_id"),

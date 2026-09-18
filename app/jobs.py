@@ -183,11 +183,10 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
 
             if deposit_ids:
                 logger.info("deposit_poll_tick: pending_count=%d", len(deposit_ids))
+            from .services.deposit_service import DepositService  # BUG-13: import once outside loop
             for deposit_id in deposit_ids:
                 db = SessionLocal()
                 try:
-                    from .services.deposit_service import DepositService
-                    from .services.notifications import NotificationService
                     provider = Sha7nawyPaymentProvider(settings)
                     notifications = NotificationService(db, sender)
                     svc = DepositService(db, settings, notifications)

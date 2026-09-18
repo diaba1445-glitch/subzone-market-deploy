@@ -208,7 +208,12 @@ class PaymentService:
                 else None
             )
             if verified is not None:
-                if verified.status != claimed_status:
+                # BUG-07: Normalize both sides of the status comparison so that
+                # gateway aliases like "success" don't cause a false mismatch.
+                _COMPLETED_ALIASES = {"completed", "success", "paid", "captured"}
+                verified_norm = "completed" if verified.status.lower() in _COMPLETED_ALIASES else verified.status.lower()
+                claimed_norm = "completed" if claimed_status.lower() in _COMPLETED_ALIASES else claimed_status.lower()
+                if verified_norm != claimed_norm:
                     raise PaymentWebhookError("Webhook status does not match provider status")
                 if money(verified.amount) != money(deposit.amount):
                     raise PaymentWebhookError("Provider amount does not match deposit amount")

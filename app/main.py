@@ -28,6 +28,7 @@ from .admin.broadcast import router as admin_broadcast_router
 from .admin.campaigns import router as admin_campaigns_router
 from .admin.luck_events import router as admin_luck_events_router
 from .admin.withdrawals import router as admin_withdrawals_router
+from .admin.deposits import router as admin_deposits_router
 from .admin.uploads import router as admin_uploads_router
 from .admin_auth_api import admin_v1_router
 from .customer_api import router as customer_market_router
@@ -57,6 +58,36 @@ async def lifespan(app: FastAPI):
             logging.getLogger(__name__).warning("Failed to bootstrap admin user during startup", exc_info=True)
         finally:
             db.close()
+
+    # ---- Startup configuration sanity checks ----
+    _log = logging.getLogger(__name__)
+    if settings.payment_is_configured() and not settings.public_webhook_base_url:
+        # BUG-06: Without a webhook URL, ALL deposits rely solely on background polling
+        # (90s minimum delay) or manual customer "Check Status". Deposits cannot be
+        # confirmed in real time.
+        _log.warning(
+            "CONFIG_WARNING: payment gateway is configured but PUBLIC_WEBHOOK_BASE_URL is not set. "
+            "Deposit webhooks will NOT be registered with Sha7nawy. "
+            "All deposits will rely on background polling only."
+        )
+    if settings.is_production() and not settings.admin_cookie_secure:
+        # BUG-12: Admin session cookies sent over HTTP can be intercepted.
+        _log.warning(
+            "SECURITY_WARNING: app_env=production but ADMIN_COOKIE_SECURE is False. "
+            "Admin session cookies will be transmitted without the Secure flag. "
+            "Set ADMIN_COOKIE_SECURE=true in production."
+        )
+    if settings.is_production():
+        # BUG-14: localhost CORS origins must not remain in production.
+        _origins = settings.get_cors_allowed_origins()
+        _localhost_origins = [o for o in _origins if "localhost" in o or "127.0.0.1" in o]
+        if _localhost_origins:
+            _log.warning(
+                "SECURITY_WARNING: app_env=production but CORS_ALLOWED_ORIGINS contains localhost origins: %s. "
+                "Update CORS_ALLOWED_ORIGINS to your production domain.",
+                _localhost_origins,
+            )
+    # ---- End startup checks ----
 
     stop_event = asyncio.Event()
     tasks: list[asyncio.Task] = []
@@ -146,6 +177,7 @@ async def get_uploaded_asset(filename: str, db: Session = Depends(get_db)):
 
 app.include_router(admin_uploads_router)
 app.include_router(admin_withdrawals_router)
+app.include_router(admin_deposits_router)
 app.include_router(customer_market_router)
 
 # Tiered rate limiters: login brute-force, admin API, public, luck play (Phase 4)

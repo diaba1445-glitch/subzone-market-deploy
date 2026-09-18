@@ -162,10 +162,16 @@ class Settings(BaseSettings):
         path = parsed.path.rstrip("/")
 
         segments = [s for s in path.split("/") if s]
+
+        # BUG-10 fix: only strip a trailing 'wallet' segment (i.e. the URL was set to
+        # something like /wallet or /app/wallet by the operator). Stripping any 'wallet'
+        # segment unconditionally can silently rewrite legitimate routes.
+        if segments and segments[-1] == "wallet":
+            segments = segments[:-1]
+
+        # Deduplicate consecutive 'market' segments (defensive against double-appends).
         cleaned_segments: list[str] = []
         for s in segments:
-            if s == "wallet":
-                continue
             if s == "market" and cleaned_segments and cleaned_segments[-1] == "market":
                 continue
             cleaned_segments.append(s)

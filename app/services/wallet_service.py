@@ -475,6 +475,8 @@ class WalletService:
                 elif type == "WITHDRAWAL_PAID":
                     wallet.total_withdrawn += amount
                 # ORDER_REFUND, WALLET_DEPOSIT, WITHDRAWAL_LOCK, WITHDRAWAL_UNLOCK leave lifetime counters unchanged.
+                # NOTE: WALLET_DEPOSIT intentionally excluded from total_earned — deposits are
+                # funding (balance replenishment), not earnings. total_earned tracks reward credits only.
 
                 self.db.flush()
                 return tx

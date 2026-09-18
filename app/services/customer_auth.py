@@ -132,8 +132,26 @@ def verify_customer_session_token(
 
 
 def get_token_secret(settings: Settings) -> str:
-    """Resolve secret key for customer session tokens."""
-    return settings.telegram_miniapp_jwt_secret or settings.telegram_bot_token or "subzone_miniapp_default_secret"
+    """Resolve secret key for customer session tokens.
+
+    Priority:
+      1. TELEGRAM_MINIAPP_JWT_SECRET   (dedicated, recommended)
+      2. TELEGRAM_BOT_TOKEN            (acceptable fallback — token is already secret)
+      3. Raise in production; warn+use insecure default in development only.
+    """
+    secret = settings.telegram_miniapp_jwt_secret or settings.telegram_bot_token
+    if not secret:
+        if settings.is_production():
+            raise RuntimeError(
+                "TELEGRAM_MINIAPP_JWT_SECRET or TELEGRAM_BOT_TOKEN must be configured "
+                "in production. Customer session signing has no valid secret."
+            )
+        logger.critical(
+            "SECURITY: No TELEGRAM_MINIAPP_JWT_SECRET or TELEGRAM_BOT_TOKEN set. "
+            "Using an insecure hardcoded secret — DO NOT use in production."
+        )
+        return "subzone_miniapp_default_secret__dev_only"
+    return secret
 
 
 def get_current_customer(

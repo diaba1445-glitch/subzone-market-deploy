@@ -257,6 +257,15 @@ class DepositService:
         q = select(WalletDeposit).where(WalletDeposit.customer_id == customer_id)
         if status_filter:
             norm_status = status_filter.strip().upper()
+            # BUG-09: Validate against the allowed set — reject invalid values instead
+            # of silently returning an empty list.
+            _VALID_DEPOSIT_STATUSES = {"PENDING", "COMPLETED", "FAILED", "CANCELLED"}
+            if norm_status not in _VALID_DEPOSIT_STATUSES:
+                from fastapi import HTTPException, status as http_status
+                raise HTTPException(
+                    status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Invalid status filter '{status_filter}'. Allowed values: {sorted(_VALID_DEPOSIT_STATUSES)}",
+                )
             q = q.where(WalletDeposit.status == norm_status)
 
         total = self.db.scalar(select(func.count()).select_from(q.subquery())) or 0
