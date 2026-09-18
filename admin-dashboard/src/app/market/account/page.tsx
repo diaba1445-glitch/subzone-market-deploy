@@ -55,6 +55,7 @@ import { PromoRedeemModal } from "@/components/market/PromoRedeemModal";
 import { PaymentGuideModal } from "@/components/market/PaymentGuideModal";
 import { WithdrawalModal } from "@/components/market/WithdrawalModal";
 import { TicketLedgerDrawer } from "@/components/market/TicketLedgerDrawer";
+import { RewardsGuideModal } from "@/components/market/RewardsGuideModal";
 
 export default function MarketAccountPage() {
   const { t, user, lang, setLang, isRTL, haptic, openTelegramLink, isReady } = useTelegram();
@@ -78,6 +79,8 @@ export default function MarketAccountPage() {
   const [isPaymentGuideOpen, setIsPaymentGuideOpen] = useState(false);
   const [isWithdrawalModalOpen, setIsWithdrawalModalOpen] = useState(false);
   const [isTicketDrawerOpen, setIsTicketDrawerOpen] = useState(false);
+  const [isRewardsGuideOpen, setIsRewardsGuideOpen] = useState(false);
+  const [guideDefaultTopic, setGuideDefaultTopic] = useState<"boxes" | "giveaways" | "luck" | "referral">("boxes");
 
   // Mystery Box Picker state
   const [selectedBoxTier, setSelectedBoxTier] = useState<"SILVER" | "GOLD" | null>(null);
@@ -561,16 +564,30 @@ export default function MarketAccountPage() {
                 <Gift className="w-4 h-4 text-amber-400" />
                 <span>{t("lucky_box_title")}</span>
               </div>
-              <span
-                className={clsx(
-                  "text-[11px] font-semibold px-2 py-0.5 rounded-full border",
-                  totalBoxes > 0
-                    ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
-                    : "bg-slate-800/80 text-slate-400 border-white/5"
-                )}
-              >
-                {totalBoxes} {isRTL ? "صندوق متاح" : "available"}
-              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    haptic.impact("light");
+                    setGuideDefaultTopic("boxes");
+                    setIsRewardsGuideOpen(true);
+                  }}
+                  className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border border-white/10 flex items-center gap-1 transition"
+                >
+                  <HelpCircle className="w-3 h-3 text-amber-400" />
+                  <span>{isRTL ? "كيف تعمل؟" : "How it works"}</span>
+                </button>
+                <span
+                  className={clsx(
+                    "text-[11px] font-semibold px-2 py-0.5 rounded-full border",
+                    totalBoxes > 0
+                      ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                      : "bg-slate-800/80 text-slate-400 border-white/5"
+                  )}
+                >
+                  {totalBoxes} {isRTL ? "صندوق متاح" : "available"}
+                </span>
+              </div>
             </div>
 
             <p className="text-xs text-slate-300 leading-relaxed">
@@ -1124,6 +1141,36 @@ export default function MarketAccountPage() {
             </div>
           </button>
 
+          {/* Rewards & Games Guide Card */}
+          <button
+            onClick={() => {
+              haptic.impact("light");
+              setGuideDefaultTopic("boxes");
+              setIsRewardsGuideOpen(true);
+            }}
+            className="w-full p-4 rounded-3xl bg-gradient-to-r from-amber-500/10 via-purple-500/10 to-indigo-500/10 hover:from-amber-500/15 hover:via-purple-500/15 hover:to-indigo-500/15 border border-amber-500/30 text-start flex items-center justify-between gap-3 transition-all active:scale-[0.99] shadow-xl group"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-500 to-purple-600 flex items-center justify-center text-white shrink-0 group-hover:scale-105 transition-transform shadow-md shadow-amber-500/20">
+                <Sparkles className="w-6 h-6" />
+              </div>
+              <div className="min-w-0">
+                <span className="font-extrabold text-xs text-white block">
+                  {isRTL ? "🎮 دليل المكافآت والفعاليات" : "🎮 Rewards & Games Guide"}
+                </span>
+                <span className="text-[11px] text-slate-300 block truncate mt-0.5">
+                  {isRTL
+                    ? "شرح شامل لصناديق الحظ، السحوبات، حلبة الحظ ونظام الإحالة"
+                    : "Learn how Mystery Boxes, Giveaways, Luck Events & Referrals work"}
+                </span>
+              </div>
+            </div>
+
+            <div className="w-8 h-8 rounded-xl bg-slate-800 flex items-center justify-center text-slate-300 group-hover:bg-primary group-hover:text-white transition-colors shrink-0">
+              <ChevronIcon className="w-4 h-4" />
+            </div>
+          </button>
+
           {/* Customer Support Card */}
           <div className="p-4 rounded-3xl bg-slate-900/80 border border-white/10 shadow-xl space-y-3">
             <div className="flex items-center justify-between">
@@ -1205,6 +1252,12 @@ export default function MarketAccountPage() {
       <TicketLedgerDrawer
         isOpen={isTicketDrawerOpen}
         onClose={() => setIsTicketDrawerOpen(false)}
+      />
+
+      <RewardsGuideModal
+        isOpen={isRewardsGuideOpen}
+        onClose={() => setIsRewardsGuideOpen(false)}
+        defaultTopic={guideDefaultTopic}
       />
     </div>
   );
