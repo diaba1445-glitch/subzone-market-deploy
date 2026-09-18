@@ -160,6 +160,7 @@ export interface MarketAccountInfo {
   referral_reward_balance: string;
   available_silver_boxes: number;
   available_gold_boxes: number;
+  available_giveaway_tickets?: number;
 }
 
 export interface MarketWalletConfig {
@@ -226,6 +227,7 @@ export interface LuckyBoxesInfo {
   available_gold: number;
   friends_joined: number;
   friends_purchased: number;
+  available_giveaway_tickets?: number;
 }
 
 export interface OpenLuckyBoxResult {

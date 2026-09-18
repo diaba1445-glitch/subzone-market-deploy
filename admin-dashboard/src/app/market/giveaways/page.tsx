@@ -16,12 +16,15 @@ import {
   ChevronRight,
   Flame,
   Tag,
+  Ticket,
 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { useTelegram } from "@/context/TelegramContext";
 import {
   getMarketGiveaways,
   getMarketGiveawayDetail,
   pickGiveawayTicket,
+  getLuckyBoxes,
 } from "@/lib/api/market";
 import {
   MarketGiveaway,
@@ -29,6 +32,7 @@ import {
   GiveawayPickResult,
 } from "@/types/market";
 import { PromoRedeemModal } from "@/components/market/PromoRedeemModal";
+import { EventsSubNav } from "@/components/market/EventsSubNav";
 
 export default function GiveawaysPage() {
   const { t, isRTL, haptic, isReady } = useTelegram();
@@ -39,6 +43,14 @@ export default function GiveawaysPage() {
   const [pickResult, setPickResult] = useState<GiveawayPickResult | null>(null);
   const [cooldownSeconds, setCooldownSeconds] = useState<number>(0);
   const [isRedeemOpen, setIsRedeemOpen] = useState(false);
+
+  const { data: boxesInfo } = useQuery({
+    queryKey: ["market", "referrals", "boxes"],
+    queryFn: getLuckyBoxes,
+    enabled: isReady,
+  });
+
+  const giveawayTickets = boxesInfo?.available_giveaway_tickets ?? (selectedGiveaway?.available_chances ?? 0);
 
   const loadGiveaways = useCallback(async () => {
     try {
@@ -139,10 +151,12 @@ export default function GiveawaysPage() {
   const claimedSet = new Set(selectedGiveaway?.claimed_ticket_numbers || []);
 
   return (
-    <div className="min-h-screen bg-slate-950 pb-24 text-slate-100" dir={isRTL ? "rtl" : "ltr"}>
-      {/* Header Banner */}
-      <div className="relative overflow-hidden bg-gradient-to-b from-primary/15 via-slate-900/60 to-slate-950 px-4 pt-6 pb-6 border-b border-white/5">
-        <div className="absolute top-0 right-1/4 w-72 h-44 bg-primary/20 blur-3xl pointer-events-none rounded-full" />
+    <div className="space-y-4 pb-12" dir={isRTL ? "rtl" : "ltr"}>
+      <EventsSubNav />
+
+      {/* Header Banner Card */}
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#1e1710] via-slate-900 to-slate-950 p-5 border border-amber-500/20 shadow-xl shadow-amber-950/10">
+        <div className="absolute top-0 right-1/4 w-72 h-44 bg-amber-500/10 blur-3xl pointer-events-none rounded-full" />
 
         <div className="flex items-center justify-between gap-4 mb-4">
           <div className="flex items-center gap-3">
@@ -163,16 +177,22 @@ export default function GiveawaysPage() {
             </div>
           </div>
 
-          <button
-            onClick={() => {
-              haptic.impact("light");
-              setIsRedeemOpen(true);
-            }}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 text-xs font-bold transition shadow-sm"
-          >
-            <Tag className="w-3.5 h-3.5" />
-            <span>{isRTL ? "كود هدية" : "Redeem Code"}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs font-bold shadow-inner">
+              <Ticket className="w-3.5 h-3.5" />
+              <span>{giveawayTickets}</span>
+            </div>
+            <button
+              onClick={() => {
+                haptic.impact("light");
+                setIsRedeemOpen(true);
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 text-xs font-bold transition shadow-sm"
+            >
+              <Tag className="w-3.5 h-3.5" />
+              <span>{isRTL ? "كود هدية" : "Redeem Code"}</span>
+            </button>
+          </div>
         </div>
 
         {/* Giveaway Selector Pills if multiple */}
@@ -198,7 +218,7 @@ export default function GiveawaysPage() {
         )}
       </div>
 
-      <div className="px-4 pt-4 space-y-4 max-w-lg mx-auto">
+      <div className="space-y-4">
         {loading && !selectedGiveaway ? (
           <div className="flex flex-col items-center justify-center py-20 text-slate-500 gap-3">
             <RefreshCw className="w-8 h-8 animate-spin text-primary" />
@@ -206,12 +226,26 @@ export default function GiveawaysPage() {
           </div>
         ) : !selectedGiveaway ? (
           <div className="text-center py-16 px-4 bg-slate-900/50 rounded-3xl border border-white/5">
-            <Gift className="w-12 h-12 mx-auto text-slate-600 mb-3" />
-            <h3 className="font-bold text-slate-300 text-sm mb-1">
+            <Gift className="w-12 h-12 mx-auto text-amber-400 mb-3" />
+            {giveawayTickets > 0 && (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs font-bold mb-3">
+                <Ticket className="w-3.5 h-3.5" />
+                <span>
+                  {isRTL
+                    ? `لديك ${giveawayTickets} تذكرة سحب محفوظة`
+                    : `You have ${giveawayTickets} saved giveaway tickets`}
+                </span>
+              </div>
+            )}
+            <h3 className="font-bold text-slate-200 text-sm mb-1">
               {isRTL ? "لا توجد سحوبات نشطة الآن" : "No active giveaways right now"}
             </h3>
-            <p className="text-xs text-slate-500 mb-4">
-              {isRTL
+            <p className="text-xs text-slate-400 max-w-xs mx-auto mb-4 leading-relaxed">
+              {giveawayTickets > 0
+                ? isRTL
+                  ? "تذاكرك محفوظة بأمان في حسابك، وسيتم إطلاق سحوبات على جوائز واشتراكات قريباً لتتمكن من استخدامها!"
+                  : "Your tickets are safely saved and ready to use once new giveaways launch soon!"
+                : isRTL
                 ? "تابعنا قريباً، سيتم إطلاق سحوبات على اشتراكات ChatGPT و Canva والمزيد!"
                 : "Check back soon! New giveaways for ChatGPT, Canva & more will be live."}
             </p>

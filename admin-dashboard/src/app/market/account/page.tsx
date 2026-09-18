@@ -199,6 +199,7 @@ export default function MarketAccountPage() {
   const silverCount = Number(luckyBoxes?.available_silver ?? account?.available_silver_boxes ?? 0);
   const goldCount = Number(luckyBoxes?.available_gold ?? account?.available_gold_boxes ?? 0);
   const totalBoxes = silverCount + goldCount;
+  const giveawayTickets = Number(luckyBoxes?.available_giveaway_tickets ?? account?.available_giveaway_tickets ?? 0);
   const friendsCount = Number(luckyBoxes?.friends_joined ?? account?.referrals_count ?? 0);
   const completedOrders = Number(account?.completed_orders_count ?? 0);
   const totalOrders = Number(account?.orders_count ?? 0);
@@ -718,6 +719,63 @@ export default function MarketAccountPage() {
               </div>
             )}
           </div>
+
+          {/* Giveaway Tickets Card */}
+          {giveawayTickets > 0 ? (
+            <div className="p-4 rounded-3xl bg-gradient-to-br from-amber-500/15 via-slate-900/90 to-slate-900/80 border border-amber-500/30 shadow-xl space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-white font-bold text-sm">
+                  <Ticket className="w-4 h-4 text-amber-400" />
+                  <span>{isRTL ? "تذاكر السحوبات المجانية" : "Free Giveaway Tickets"}</span>
+                </div>
+                <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm">
+                  {giveawayTickets} {isRTL ? "تذكرة متاحة" : "available"}
+                </span>
+              </div>
+
+              <p className="text-xs text-slate-300 leading-relaxed">
+                {isRTL
+                  ? "لديك تذاكر سحب مجانية حصلت عليها من دعوة الأصدقاء! يمكنك استخدامها للمشاركة في سحوبات المتجر واختيار رقمك المحظوظ."
+                  : "You have free giveaway tickets earned from inviting friends! Use them to enter store giveaways and pick your lucky number."}
+              </p>
+
+              <Link
+                href="/market/giveaways"
+                onClick={() => haptic.impact("medium")}
+                className="w-full py-2.5 px-4 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition-all active:scale-[0.98]"
+              >
+                <span>{isRTL ? "المشاركة في السحوبات الآن" : "Enter Giveaways Now"}</span>
+                <ChevronIcon className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+          ) : (
+            <Link
+              href="/market/giveaways"
+              onClick={() => haptic.selection()}
+              className="w-full p-3.5 rounded-2xl bg-slate-900/60 hover:bg-slate-900/90 border border-white/5 hover:border-amber-500/30 text-start flex items-center justify-between gap-3 transition-all active:scale-[0.99] group"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 shrink-0 group-hover:scale-105 transition-transform">
+                  <Ticket className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <span className="font-bold text-xs text-white block">
+                    {isRTL ? "السحوبات المجانية" : "Free Giveaways"}
+                  </span>
+                  <span className="text-[11px] text-slate-400 block truncate">
+                    {isRTL
+                      ? "سحوبات المتجر على اشتراكات وجوائز قيمة"
+                      : "Store giveaways on premium subscriptions & prizes"}
+                  </span>
+                </div>
+              </div>
+
+              <div className="px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-slate-300 text-xs font-semibold flex items-center gap-1 shrink-0 group-hover:border-amber-500/30 group-hover:text-amber-300 transition-colors">
+                <span>{isRTL ? "عرض السحوبات" : "View"}</span>
+                <ChevronIcon className="w-3.5 h-3.5" />
+              </div>
+            </Link>
+          )}
 
           {/* Referral Hub Card (Invite Friends & Earn) */}
           <div className="p-4 rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900/90 to-slate-950 border border-indigo-500/30 shadow-xl space-y-3.5">

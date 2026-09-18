@@ -281,6 +281,7 @@ class MarketAccountResponse(BaseModel):
     referral_reward_balance: Decimal = Decimal("0.00")
     available_silver_boxes: int = 0
     available_gold_boxes: int = 0
+    available_giveaway_tickets: int = 0
 
 
 class MarketConfigResponse(BaseModel):
@@ -347,6 +348,7 @@ class LuckyBoxesResponse(BaseModel):
     available_gold: int = 0
     friends_joined: int = 0
     friends_purchased: int = 0
+    available_giveaway_tickets: int = 0
 
 
 class OpenLuckyBoxRequest(BaseModel):
@@ -934,6 +936,7 @@ def get_customer_account(
 
     bot_name = get_bot_username(settings)
     ref_link = f"https://t.me/{bot_name}?start=ref_{customer.telegram_user_id}"
+    total_gw_tickets = sum(g.get("available_chances", 0) for g in dash.get("available_giveaways", []))
 
     return MarketAccountResponse(
         user_id=customer.id,
@@ -949,6 +952,7 @@ def get_customer_account(
         referral_reward_balance=Decimal(str(dash["friends_purchased"])),
         available_silver_boxes=dash["available_silver"],
         available_gold_boxes=dash["available_gold"],
+        available_giveaway_tickets=total_gw_tickets,
     )
 
 
@@ -1145,11 +1149,13 @@ def get_lucky_boxes(
     """Retrieve available Silver & Gold mystery boxes count for customer."""
     ref_svc = ReferralService(db, settings)
     dash = ref_svc.get_user_dashboard(customer.telegram_user_id)
+    total_gw_tickets = sum(g.get("available_chances", 0) for g in dash.get("available_giveaways", []))
     return LuckyBoxesResponse(
         available_silver=dash["available_silver"],
         available_gold=dash["available_gold"],
         friends_joined=dash["friends_joined"],
         friends_purchased=dash["friends_purchased"],
+        available_giveaway_tickets=total_gw_tickets,
     )
 
 

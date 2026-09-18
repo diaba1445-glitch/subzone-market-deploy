@@ -21,7 +21,7 @@ function MarketBottomNav() {
     },
     {
       href: "/market/luck",
-      label: isRTL ? "الحظ" : "Luck",
+      label: isRTL ? "الفعاليات" : "Event",
       icon: Trophy,
       active: pathname.startsWith("/market/luck") || pathname.startsWith("/market/giveaways"),
     },
