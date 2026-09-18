@@ -925,7 +925,7 @@ export default function MarketAccountPage() {
                 <Loader2 className="w-5 h-5 text-primary animate-spin" />
                 <p className="text-xs text-slate-400">{isRTL ? "جاري تحميل سجل الحركات..." : "Loading transaction history..."}</p>
               </div>
-            ) : !walletHistory || walletHistory.items.length === 0 ? (
+            ) : !walletHistory || (walletHistory.items?.length ?? 0) === 0 ? (
               <div className="py-8 text-center space-y-1.5">
                 <div className="w-10 h-10 rounded-2xl bg-slate-800 border border-white/5 flex items-center justify-center text-slate-400 mx-auto">
                   <Coins className="w-5 h-5" />
@@ -939,7 +939,7 @@ export default function MarketAccountPage() {
               </div>
             ) : (
               <div className="space-y-2 divide-y divide-white/5">
-                {walletHistory.items.map((item) => {
+                {(walletHistory.items ?? []).map((item) => {
                   const amt = Number(item.amount ?? 0);
                   const balAfter = Number(item.balance_after ?? 0);
                   const isCredit = amt > 0;

@@ -19,13 +19,14 @@ import { getCustomerWithdrawals } from "@/lib/api/market";
 import { CustomerWithdrawalsResponse, CustomerWithdrawalItem } from "@/types/market";
 
 export function CustomerWithdrawalHistory() {
-  const { isRTL, haptic } = useTelegram();
+  const { isRTL, haptic, isReady } = useTelegram();
   const [page, setPage] = useState(1);
   const pageSize = 10;
 
   const { data, isLoading, isError, refetch, isFetching } = useQuery<CustomerWithdrawalsResponse>({
     queryKey: ["market", "withdrawals", { page, pageSize }],
     queryFn: () => getCustomerWithdrawals(page, pageSize),
+    enabled: isReady,
   });
 
   const getDestinationIcon = (type: string) => {
@@ -119,13 +120,13 @@ export function CustomerWithdrawalHistory() {
             {isRTL ? "إعادة المحاولة" : "Retry"}
           </button>
         </div>
-      ) : !data || data.items.length === 0 ? (
+      ) : !data || (data.items?.length ?? 0) === 0 ? (
         <div className="p-6 rounded-2xl bg-slate-900/40 border border-white/5 text-center text-xs text-slate-400">
           {isRTL ? "لا توجد عمليات سحب سابقة." : "No withdrawal history yet."}
         </div>
       ) : (
         <div className="space-y-2">
-          {data.items.map((item: CustomerWithdrawalItem) => (
+          {(data.items ?? []).map((item: CustomerWithdrawalItem) => (
             <div
               key={item.id}
               className="p-3.5 rounded-2xl bg-slate-900/70 border border-white/5 flex items-center justify-between hover:border-white/10 transition"

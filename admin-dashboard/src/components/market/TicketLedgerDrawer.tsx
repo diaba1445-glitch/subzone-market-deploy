@@ -134,12 +134,12 @@ export function TicketLedgerDrawer({ isOpen, onClose }: TicketLedgerDrawerProps)
                 <div key={i} className="h-12 bg-slate-800/40 rounded-xl animate-pulse" />
               ))}
             </div>
-          ) : !historyData || historyData.items.length === 0 ? (
+          ) : !historyData || (historyData.items?.length ?? 0) === 0 ? (
             <div className="py-8 text-center text-xs text-slate-400">
               {isRTL ? "لا توجد حركات تذاكر سابقة." : "No ticket activity yet."}
             </div>
           ) : (
-            historyData.items.map((entry: CustomerTicketLedgerEntry) => {
+            (historyData.items ?? []).map((entry: CustomerTicketLedgerEntry) => {
               const isEarn = entry.delta > 0;
               return (
                 <div
