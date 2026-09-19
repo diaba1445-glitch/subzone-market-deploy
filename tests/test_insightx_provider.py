@@ -796,3 +796,7 @@ class TestBaseUrlHealthAndTestMode:
         assert order.delivery.code_count == 2
         assert order.delivery.codes == ["TEST-A014-0001", "TEST-B014-0002"]
 
+    def test_legacy_railway_url_auto_migrated(self):
+        s = Settings(insightx_api_base_url="https://insightxstore-bot-production.up.railway.app")
+        assert s.insightx_api_base_url == "https://api.insightxpro.store"
+

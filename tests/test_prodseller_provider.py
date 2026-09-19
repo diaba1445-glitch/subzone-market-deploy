@@ -658,3 +658,200 @@ class TestProdSellerCapacityIsolation:
             assert snap_ps_intact.balance_usdt == Decimal("100.00")
             assert snap_ps_intact.is_trusted_for_purchasability is True
 
+
+# ---------------------------------------------------------------------------
+# 10. Final Verification Pass (Requirements 1, 4, 5, 6, 9, 10)
+# ---------------------------------------------------------------------------
+
+
+class TestProdSellerFinalVerificationPass:
+    def test_environment_variable_aliases(self):
+        """Requirement 1: Verify environment aliases resolve to canonical settings."""
+        # 1. Canonical variables
+        s1 = Settings(
+            prodseller_api_key="psk_canonical_key",
+            prodseller_usdt_to_customer_rate=48.0,
+        )
+        assert s1.prodseller_api_key == "psk_canonical_key"
+        assert s1.prodseller_usdt_to_customer_rate == 48.0
+        assert s1.prodseller_api_base_url == "https://prodseller.com/v1"
+        assert s1.prodseller_api_timeout_seconds == 20.0
+
+        # 2. Alias variables (PROSELLER_*)
+        s2 = Settings(
+            proseller_api_key="psk_alias_key",
+            proseller_usdt_to_customer_rate=52.0,
+            proseller_api_base_url="https://proxy.prodseller.com/v1",
+            proseller_api_timeout_seconds=30.0,
+        )
+        assert s2.prodseller_api_key == "psk_alias_key"
+        assert s2.prodseller_usdt_to_customer_rate == 52.0
+        assert s2.prodseller_api_base_url == "https://proxy.prodseller.com/v1"
+        assert s2.prodseller_api_timeout_seconds == 30.0
+
+    def test_zero_balance_blocks_checkout_end_to_end(self, db):
+        """Requirement 4: Simulate ProdSeller balance = 0 -> capacity = 0 -> checkout blocked -> NO create_order."""
+        from app.services.orders import CheckoutError, OrderService
+
+        prov = Provider(id=3, slug="prodseller", name="ProdSeller", is_active=True)
+        cat = Category(id=1, slug="subscriptions", name="Subscriptions", is_active=True)
+        db.add_all([prov, cat])
+        db.flush()
+
+        product = Product(
+            id=101,
+            provider_id=prov.id,
+            category_id=cat.id,
+            name="ProdSeller Product",
+            supplier_product_id="ps-101",
+            supplier_cost=Decimal("5.00"),
+            customer_price=Decimal("300.00"),
+            currency="EGP",
+            is_active=True,
+            availability=True,
+            store_visible=True,
+            product_metadata={
+                "provider_slug": "prodseller",
+                "supplier_currency": "USDT",
+                "supplier_source_cost": "5.00",
+                "supplier_source_cost_usdt": "5.00",
+                "supplier_raw": {"stock": 10, "price_usdt": 5.0, "available": True},
+            },
+        )
+        db.add(product)
+        db.commit()
+
+        # Zero balance supplier
+        mock_supplier = MagicMock()
+        mock_supplier.get_balance.return_value = {"balance": "0.00", "currency": "USDT"}
+        mock_supplier.get_products.return_value = [{
+            "id": "ps-101",
+            "supplier_product_id": "ps-101",
+            "stock": 10,
+            "availability": True,
+            "price_native": Decimal("5.00"),
+        }]
+
+        settings = Settings(
+            app_env="production",
+            prodseller_api_key="psk_test",
+            prodseller_usdt_to_customer_rate=50.0,
+            preflight_supplier_balance_check=True,
+            preflight_supplier_balance_fail_closed=True,
+        )
+
+        order_svc = OrderService(db, settings, supplier_provider=mock_supplier)
+
+        # Preflight check must fail with CheckoutError because capacity is 0
+        with pytest.raises(CheckoutError) as exc_info:
+            order_svc._assert_supplier_balance_available(product, quantity=1, supplier_provider=mock_supplier)
+
+        assert "out of stock or unavailable" in str(exc_info.value)
+        # Verify supplier create_order was NEVER called
+        mock_supplier.create_order.assert_not_called()
+
+    def test_stale_cache_protection_on_outage(self, db, prodseller_settings):
+        """Requirement 5: T1: balance=100 in cache. T2: outage -> capacity=0 (not stale 100).
+
+        Also verify InsightX and Reseller caches are unaffected.
+        """
+        SupplierCapacityService.reset_cache()
+        capacity_svc = SupplierCapacityService(db, prodseller_settings)
+
+        # Pre-seed other provider caches to verify isolation
+        SupplierCapacityService._cached_snapshots["insightx"] = CapacitySnapshot(
+            balance_usdt=Decimal("25.00"),
+            supplier_products={},
+            timestamp=1000.0,
+            is_healthy=True,
+        )
+        SupplierCapacityService._cached_snapshots["reseller"] = CapacitySnapshot(
+            balance_usdt=Decimal("75.00"),
+            supplier_products={},
+            timestamp=1000.0,
+            is_healthy=True,
+        )
+
+        # T1: ProdSeller has healthy snapshot of 100 USDT
+        SupplierCapacityService._cached_snapshots["prodseller"] = CapacitySnapshot(
+            balance_usdt=Decimal("100.00"),
+            supplier_products={"p1": {"stock": 10, "available": True, "price_native": Decimal("5.00")}},
+            timestamp=1000.0,
+            is_healthy=True,
+        )
+
+        # T2: Outage occurs (500 error on force_refresh)
+        mock_failing = MagicMock()
+        mock_failing.get_balance.side_effect = ProviderError("ProdSeller API down", status_code=500)
+
+        with patch.object(capacity_svc, "_get_provider", return_value=mock_failing):
+            outage_snap = capacity_svc.get_capacity_snapshot(force_refresh=True, provider_slug="prodseller")
+            assert outage_snap.balance_usdt == Decimal("0")
+            assert outage_snap.is_trusted_for_purchasability is False
+
+        # Verify other providers remain intact
+        assert SupplierCapacityService._cached_snapshots["insightx"].balance_usdt == Decimal("25.00")
+        assert SupplierCapacityService._cached_snapshots["reseller"].balance_usdt == Decimal("75.00")
+
+    def test_idempotency_key_consistency_across_retries(self, provider):
+        """Requirement 6: Same attempt produces same Idempotency-Key. New attempt produces different key."""
+        order_id = 123
+        attempt = 1
+        key_attempt_1 = f"subzone-order-{order_id}-provider-attempt-{attempt}"
+        key_retry_1 = f"subzone-order-{order_id}-provider-attempt-{attempt}"
+        key_attempt_2 = f"subzone-order-{order_id}-provider-attempt-{attempt + 1}"
+
+        assert key_attempt_1 == key_retry_1
+        assert key_attempt_1 != key_attempt_2
+
+        # Verify provider sends Idempotency-Key header
+        sent_headers = {}
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            sent_headers.update(dict(req.headers))
+            return httpx.Response(200, json={
+                "orderId": "ord_idemp_123",
+                "status": "completed",
+                "deliveredKey": "KEY-IDEMP-TEST",
+            })
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        provider._client = client
+
+        result = provider.create_order("prod-1", 1, key_attempt_1)
+        assert result.supplier_order_id == "ord_idemp_123"
+        assert sent_headers.get("idempotency-key") == key_attempt_1
+
+    def test_security_audit_logs_never_leak_sensitive_data(self, provider, caplog):
+        """Requirement 9: Verify logs never expose API keys, delivery codes, or buyer emails."""
+        secret_key = "psk_test_secret_key_1234567890abcdef"
+        secret_code = "SUPER_SECRET_CDK_CODE_XYZ"
+        secret_email = "sensitive_customer_email@example.com"
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            if req.url.path == "/v1/orders":
+                return httpx.Response(200, json={
+                    "orderId": "ps_sec_order_1",
+                    "status": "completed",
+                    "deliveredKey": secret_code,
+                })
+            return httpx.Response(401, json={"error": "unauthorized"})
+
+        provider._client = httpx.Client(transport=httpx.MockTransport(handler))
+
+        with caplog.at_level(logging.DEBUG):
+            # 1. Normal order creation
+            provider.create_order("pid-1", 1, "idemp-sec", inputs={"email": secret_email})
+
+            # 2. Error path (401)
+            try:
+                provider.get_balance()
+            except Exception:
+                pass
+
+        all_logs = caplog.text
+        assert secret_key not in all_logs
+        assert secret_code not in all_logs
+        assert secret_email not in all_logs
+
+

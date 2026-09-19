@@ -96,7 +96,18 @@ This document provides a comprehensive, authoritative reference for all environm
 
 ---
 
-## 7. Web Admin Dashboard & Security
+## 7. Supplier Provider C (ProdSeller / ProSeller)
+
+| Variable | Type | Default | Required | Description |
+| :--- | :--- | :--- | :---: | :--- |
+| `PRODSELLER_API_BASE_URL`<br>*(alias: `PROSELLER_API_BASE_URL`)* | `str` | `https://prodseller.com/v1` | No | API endpoint base URL for Provider C. |
+| `PRODSELLER_API_KEY`<br>*(alias: `PROSELLER_API_KEY`)* | `str` (Secret) | `""` | Cond. | API key (`psk_...`) for Provider C. Never print or log. |
+| `PRODSELLER_API_TIMEOUT_SECONDS`<br>*(alias: `PROSELLER_API_TIMEOUT_SECONDS`)* | `float` | `20.0` | No | Outbound HTTP timeout for Provider C requests. |
+| `PRODSELLER_USDT_TO_CUSTOMER_RATE`<br>*(alias: `PROSELLER_USDT_TO_CUSTOMER_RATE`)* | `float` | `0.0` | Recommended / Optional | Operational exchange rate converting ProdSeller's USDT prices to customer EGP. Falls back to `INSIGHTX_USDT_TO_CUSTOMER_RATE` if 0. If neither rate is configured, products remain unavailable (fail-closed). Explicitly configuring this rate is recommended for independent pricing control. |
+
+---
+
+## 8. Web Admin Dashboard & Security
 
 | Variable | Type | Default | Required | Description |
 | :--- | :--- | :--- | :---: | :--- |

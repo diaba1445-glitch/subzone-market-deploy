@@ -4,7 +4,7 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Any
 
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -75,11 +75,26 @@ class Settings(BaseSettings):
     # Base URL: https://prodseller.com/v1
     # Auth: X-API-Key: psk_<token>
     # Endpoints: /v1/products, /v1/balance, /v1/orders, /v1/orders/{id}
-    # API key stored in PRODSELLER_API_KEY env var. Never print or log.
-    prodseller_api_base_url: str = "https://prodseller.com/v1"
-    prodseller_api_key: str = ""
-    prodseller_api_timeout_seconds: float = Field(default=20, gt=0, le=120)
-    prodseller_usdt_to_customer_rate: float = Field(default=0, ge=0)
+    # API key stored in PRODSELLER_API_KEY (or PROSELLER_API_KEY) env var. Never print or log.
+    prodseller_api_base_url: str = Field(
+        default="https://prodseller.com/v1",
+        validation_alias=AliasChoices("prodseller_api_base_url", "proseller_api_base_url"),
+    )
+    prodseller_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("prodseller_api_key", "proseller_api_key"),
+    )
+    prodseller_api_timeout_seconds: float = Field(
+        default=20,
+        gt=0,
+        le=120,
+        validation_alias=AliasChoices("prodseller_api_timeout_seconds", "proseller_api_timeout_seconds"),
+    )
+    prodseller_usdt_to_customer_rate: float = Field(
+        default=0,
+        ge=0,
+        validation_alias=AliasChoices("prodseller_usdt_to_customer_rate", "proseller_usdt_to_customer_rate"),
+    )
     # ---- End ProdSeller configuration ----
 
 
@@ -291,6 +306,17 @@ class Settings(BaseSettings):
             return result if result != 0 else None
         except (ValueError, TypeError):
             return None
+
+    @field_validator("insightx_api_base_url", mode="before")
+    @classmethod
+    def parse_insightx_api_base_url(cls, value: Any) -> str:
+        """Ensure deprecated Railway URL is automatically migrated to new production base URL."""
+        if isinstance(value, str):
+            clean = value.strip()
+            if "insightxstore-bot-production.up.railway.app" in clean or not clean:
+                return "https://api.insightxpro.store"
+            return clean
+        return "https://api.insightxpro.store"
 
     def effective_support_group_chat_id(self) -> int:
         """Resolves the purchase notification destination chat ID.
