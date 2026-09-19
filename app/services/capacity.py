@@ -175,6 +175,8 @@ class SupplierCapacityService:
     # Provider slug constant for InsightX (source of truth for existing products)
     _INSIGHTX_SLUG = "insightx"
     _RESELLER_SLUG = "reseller"
+    _PRODSELLER_SLUG = "prodseller"
+
 
     @classmethod
     def reset_cache(cls, provider_slug: str | None = None) -> None:
@@ -201,11 +203,30 @@ class SupplierCapacityService:
         """Return True if the specified provider is configured in settings."""
         if self.supplier_provider is not None:
             return True
-        if provider_slug == self._INSIGHTX_SLUG:
+        from ..providers.registry import normalize_provider_slug
+        slug = normalize_provider_slug(provider_slug)
+        if slug == self._INSIGHTX_SLUG:
             return self.settings.supplier_is_configured()
-        elif provider_slug == self._RESELLER_SLUG:
+        elif slug == self._RESELLER_SLUG:
             return self.settings.reseller_is_configured()
+        elif slug == self._PRODSELLER_SLUG:
+            return self.settings.prodseller_is_configured()
         return False
+
+    def _resolve_provider_slug(self, product: Product) -> str:
+        """Resolve the canonical provider slug for a product."""
+        from ..providers.registry import normalize_provider_slug
+        if product.provider and product.provider.slug:
+            return normalize_provider_slug(product.provider.slug)
+        meta = product.product_metadata or {}
+        prov_slug = meta.get("provider_slug")
+        if prov_slug:
+            return normalize_provider_slug(prov_slug)
+        if self._is_reseller_product(product):
+            return self._RESELLER_SLUG
+        if self._is_prodseller_product(product):
+            return self._PRODSELLER_SLUG
+        return self._INSIGHTX_SLUG
 
     def _is_reseller_product(self, product: Product) -> bool:
         """Return True if this product belongs to Provider B (Reseller API).
@@ -222,11 +243,25 @@ class SupplierCapacityService:
             or (product.provider and getattr(product.provider, "slug", "") == "reseller")
         )
 
+    def _is_prodseller_product(self, product: Product) -> bool:
+        """Return True if this product belongs to Provider C (ProdSeller)."""
+        from ..providers.registry import normalize_provider_slug
+        if product.provider and normalize_provider_slug(getattr(product.provider, "slug", "")) == self._PRODSELLER_SLUG:
+            return True
+        meta = product.product_metadata or {}
+        return bool(
+            meta.get("prodseller_slug")
+            or meta.get("prodseller_raw_price")
+            or (meta.get("provider_slug") and normalize_provider_slug(meta.get("provider_slug")) == self._PRODSELLER_SLUG)
+        )
+
     def _get_provider(self, *args, **kwargs) -> SupplierProvider | None:
         """Return the provider adapter instance for the given provider slug."""
         if self.supplier_provider is not None:
             return self.supplier_provider
-        provider_slug = args[0] if args else kwargs.get("provider_slug", self._INSIGHTX_SLUG)
+        from ..providers.registry import normalize_provider_slug
+        raw_slug = args[0] if args else kwargs.get("provider_slug", self._INSIGHTX_SLUG)
+        provider_slug = normalize_provider_slug(raw_slug)
         if provider_slug == self._INSIGHTX_SLUG:
             if not self.settings.supplier_is_configured():
                 return None
@@ -243,7 +278,16 @@ class SupplierCapacityService:
                 if getattr(ResellerAPIProvider.get_balance, "__qualname__", "") == "ResellerAPIProvider.get_balance":
                     return None
             return ResellerAPIProvider(self.settings)
+        elif provider_slug == self._PRODSELLER_SLUG:
+            if not self.settings.prodseller_is_configured():
+                return None
+            from ..providers.prodseller import ProdSellerProvider
+            if os.environ.get("PYTEST_CURRENT_TEST"):
+                if getattr(ProdSellerProvider.get_balance, "__qualname__", "") == "ProdSellerProvider.get_balance":
+                    return None
+            return ProdSellerProvider(self.settings)
         return None
+
 
     # Aliases kept for callers that explicitly name the InsightX context or slug.
     _get_insightx_provider = _get_provider
@@ -269,12 +313,18 @@ class SupplierCapacityService:
                 return money(Decimal(str(raw_price)))
             except (ValueError, TypeError):
                 pass
+        if self._is_prodseller_product(product) and self.settings.prodseller_usdt_to_customer_rate > 0:
+            try:
+                return money(product.supplier_cost / Decimal(str(self.settings.prodseller_usdt_to_customer_rate)))
+            except Exception:
+                pass
         if self.settings.insightx_usdt_to_customer_rate > 0:
             try:
                 return money(product.supplier_cost / Decimal(str(self.settings.insightx_usdt_to_customer_rate)))
             except Exception:
                 pass
         return None
+
 
     def extract_supplier_cost(self, product: Product) -> Decimal | None:
         """Extract the unit supplier acquisition cost in the supplier's native currency."""
@@ -470,8 +520,9 @@ class SupplierCapacityService:
 
     def _compute_product_capacity_from_snapshot(self, product: Product, snapshot: CapacitySnapshot | None) -> ProductCapacity:
         cost = self.extract_supplier_cost(product)
-        slug = self._RESELLER_SLUG if self._is_reseller_product(product) else self._INSIGHTX_SLUG
+        slug = self._resolve_provider_slug(product)
         is_configured = self._is_provider_configured(slug)
+
         fail_closed = self.settings.preflight_supplier_balance_fail_closed
         is_production_configured = is_configured and (
             self.settings.is_production()
@@ -665,29 +716,26 @@ class SupplierCapacityService:
         )
 
     def get_product_capacity(self, product: Product, live: bool = False) -> ProductCapacity:
-        """Calculate capacity for a single product using its provider's balance and stock."""
-        slug = self._RESELLER_SLUG if self._is_reseller_product(product) else self._INSIGHTX_SLUG
+        """Fetch or query capacity for a single product (used in checkout / preflight)."""
+        slug = self._resolve_provider_slug(product)
         snapshot = self.get_capacity_snapshot(force_refresh=live, provider_slug=slug)
         return self._compute_product_capacity_from_snapshot(product, snapshot)
 
     def get_category_capacities(self, products: list[Product]) -> dict[int, ProductCapacity]:
         """Fetch snapshot once per provider and compute capacity for every product in the list."""
-        insightx_snapshot = None
-        reseller_snapshot = None
-        has_insightx = any(not self._is_reseller_product(p) for p in products)
-        has_reseller = any(self._is_reseller_product(p) for p in products)
-
-        if has_insightx:
-            insightx_snapshot = self.get_capacity_snapshot(force_refresh=False, provider_slug=self._INSIGHTX_SLUG)
-        if has_reseller:
-            reseller_snapshot = self.get_capacity_snapshot(force_refresh=False, provider_slug=self._RESELLER_SLUG)
+        provider_slugs = {self._resolve_provider_slug(p) for p in products}
+        snapshots: dict[str, CapacitySnapshot | None] = {}
+        for s in provider_slugs:
+            snapshots[s] = self.get_capacity_snapshot(force_refresh=False, provider_slug=s)
 
         capacities: dict[int, ProductCapacity] = {}
         for p in products:
-            snap = reseller_snapshot if self._is_reseller_product(p) else insightx_snapshot
+            slug = self._resolve_provider_slug(p)
+            snap = snapshots.get(slug)
             capacities[p.id] = self._compute_product_capacity_from_snapshot(p, snap)
 
-        balance_usdt = insightx_snapshot.balance_usdt if insightx_snapshot else Decimal("0")
+        ix_snap = snapshots.get(self._INSIGHTX_SLUG)
+        balance_usdt = ix_snap.balance_usdt if ix_snap else Decimal("0")
         with_stock = sum(1 for c in capacities.values() if c.supplier_stock is None or c.supplier_stock > 0)
         without_stock = len(capacities) - with_stock
         n_available = sum(1 for c in capacities.values() if c.supplier_available)
@@ -707,4 +755,3 @@ class SupplierCapacityService:
             n_purchasable,
         )
         return capacities
-

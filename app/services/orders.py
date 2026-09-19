@@ -177,6 +177,29 @@ class OrderService:
             return money((product.supplier_cost * quantity) / Decimal(str(self.settings.insightx_usdt_to_customer_rate)))
         return None
 
+    def _resolve_exchange_rate_snapshot(self, product: Product) -> Decimal | None:
+        """Resolve the effective exchange rate snapshot for an order."""
+        prov_slug = product.provider.slug if product.provider else ""
+        if prov_slug in ("prodseller", "proseller"):
+            if self.settings and self.settings.prodseller_usdt_to_customer_rate > 0:
+                return money(self.settings.prodseller_usdt_to_customer_rate)
+            elif self.settings and self.settings.insightx_usdt_to_customer_rate > 0:
+                return money(self.settings.insightx_usdt_to_customer_rate)
+        elif prov_slug == "reseller":
+            if self.settings and self.settings.reseller_api_unit_price_egp_rate > 0:
+                return money(self.settings.reseller_api_unit_price_egp_rate)
+        elif self.settings and self.settings.insightx_usdt_to_customer_rate > 0:
+            return money(self.settings.insightx_usdt_to_customer_rate)
+
+        meta = product.product_metadata or {}
+        if meta.get("exchange_rate_at_sync"):
+            try:
+                return money(Decimal(str(meta["exchange_rate_at_sync"])))
+            except (ValueError, TypeError):
+                pass
+        return None
+
+
     def _assert_supplier_balance_available(
         self, product: Product, quantity: int, supplier_provider: SupplierProvider | None = None
     ) -> None:
@@ -186,9 +209,10 @@ class OrderService:
 
         from .capacity import SupplierCapacityService, is_supplier_network_error
         capacity_svc = SupplierCapacityService(self.db, self.settings, supplier_provider=supplier_provider or self.supplier_provider)
-        slug = capacity_svc._RESELLER_SLUG if capacity_svc._is_reseller_product(product) else capacity_svc._INSIGHTX_SLUG
+        slug = capacity_svc._resolve_provider_slug(product)
         if not capacity_svc._is_provider_configured(slug):
             return
+
 
         try:
             capacity = capacity_svc.get_product_capacity(product, live=True)
@@ -373,15 +397,8 @@ class OrderService:
                 except (ValueError, TypeError):
                     pass
 
-            if product.provider and product.provider.slug == "reseller" and self.settings.reseller_api_unit_price_egp_rate > 0:
-                exchange_rate_snapshot = money(self.settings.reseller_api_unit_price_egp_rate)
-            elif self.settings.insightx_usdt_to_customer_rate > 0:
-                exchange_rate_snapshot = money(self.settings.insightx_usdt_to_customer_rate)
-            elif meta.get("exchange_rate_at_sync"):
-                try:
-                    exchange_rate_snapshot = money(Decimal(str(meta["exchange_rate_at_sync"])))
-                except (ValueError, TypeError):
-                    pass
+            exchange_rate_snapshot = self._resolve_exchange_rate_snapshot(product)
+
 
             if supplier_cost_usdt is None and exchange_rate_snapshot is not None and exchange_rate_snapshot > Decimal("0") and product.supplier_cost > Decimal("0"):
                 supplier_cost_usdt = money(product.supplier_cost / exchange_rate_snapshot)
@@ -587,15 +604,8 @@ class OrderService:
             except (ValueError, TypeError):
                 pass
 
-        if product.provider and product.provider.slug == "reseller" and self.settings.reseller_api_unit_price_egp_rate > 0:
-            exchange_rate_snapshot = money(self.settings.reseller_api_unit_price_egp_rate)
-        elif self.settings.insightx_usdt_to_customer_rate > 0:
-            exchange_rate_snapshot = money(self.settings.insightx_usdt_to_customer_rate)
-        elif meta.get("exchange_rate_at_sync"):
-            try:
-                exchange_rate_snapshot = money(Decimal(str(meta["exchange_rate_at_sync"])))
-            except (ValueError, TypeError):
-                pass
+        exchange_rate_snapshot = self._resolve_exchange_rate_snapshot(product)
+
 
         if supplier_cost_usdt is None and exchange_rate_snapshot is not None and exchange_rate_snapshot > Decimal("0") and product.supplier_cost > Decimal("0"):
             supplier_cost_usdt = money(product.supplier_cost / exchange_rate_snapshot)
@@ -781,15 +791,8 @@ class OrderService:
                 except (ValueError, TypeError):
                     pass
 
-            if product.provider and product.provider.slug == "reseller" and self.settings and self.settings.reseller_api_unit_price_egp_rate > 0:
-                exchange_rate_snapshot = money(self.settings.reseller_api_unit_price_egp_rate)
-            elif self.settings and self.settings.insightx_usdt_to_customer_rate > 0:
-                exchange_rate_snapshot = money(self.settings.insightx_usdt_to_customer_rate)
-            elif meta.get("exchange_rate_at_sync"):
-                try:
-                    exchange_rate_snapshot = money(Decimal(str(meta["exchange_rate_at_sync"])))
-                except (ValueError, TypeError):
-                    pass
+            exchange_rate_snapshot = self._resolve_exchange_rate_snapshot(product)
+
 
             if supplier_cost_usdt is None and exchange_rate_snapshot is not None and exchange_rate_snapshot > Decimal("0") and product.supplier_cost > Decimal("0"):
                 supplier_cost_usdt = money(product.supplier_cost / exchange_rate_snapshot)
@@ -881,15 +884,8 @@ class OrderService:
             except (ValueError, TypeError):
                 pass
 
-        if product.provider and product.provider.slug == "reseller" and self.settings and self.settings.reseller_api_unit_price_egp_rate > 0:
-            exchange_rate_snapshot = money(self.settings.reseller_api_unit_price_egp_rate)
-        elif self.settings and self.settings.insightx_usdt_to_customer_rate > 0:
-            exchange_rate_snapshot = money(self.settings.insightx_usdt_to_customer_rate)
-        elif meta.get("exchange_rate_at_sync"):
-            try:
-                exchange_rate_snapshot = money(Decimal(str(meta["exchange_rate_at_sync"])))
-            except (ValueError, TypeError):
-                pass
+        exchange_rate_snapshot = self._resolve_exchange_rate_snapshot(product)
+
 
         if supplier_cost_usdt is None and exchange_rate_snapshot is not None and exchange_rate_snapshot > Decimal("0") and product.supplier_cost > Decimal("0"):
             supplier_cost_usdt = money(product.supplier_cost / exchange_rate_snapshot)
@@ -978,15 +974,8 @@ class OrderService:
             except (ValueError, TypeError):
                 pass
 
-        if product.provider and product.provider.slug == "reseller" and self.settings and self.settings.reseller_api_unit_price_egp_rate > 0:
-            exchange_rate_snapshot = money(self.settings.reseller_api_unit_price_egp_rate)
-        elif self.settings and self.settings.insightx_usdt_to_customer_rate > 0:
-            exchange_rate_snapshot = money(self.settings.insightx_usdt_to_customer_rate)
-        elif meta.get("exchange_rate_at_sync"):
-            try:
-                exchange_rate_snapshot = money(Decimal(str(meta["exchange_rate_at_sync"])))
-            except (ValueError, TypeError):
-                pass
+        exchange_rate_snapshot = self._resolve_exchange_rate_snapshot(product)
+
 
         if supplier_cost_usdt is None and exchange_rate_snapshot is not None and exchange_rate_snapshot > Decimal("0") and product.supplier_cost > Decimal("0"):
             supplier_cost_usdt = money(product.supplier_cost / exchange_rate_snapshot)

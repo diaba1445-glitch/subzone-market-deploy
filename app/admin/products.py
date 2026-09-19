@@ -144,6 +144,10 @@ def list_products(
     snap_res = capacity_svc.get_capacity_snapshot(provider_slug="reseller")
     if snap_res and snap_res.balance_usdt is not None:
         provider_balances["reseller"] = f"{snap_res.balance_usdt:.2f} EGP"
+    snap_ps = capacity_svc.get_capacity_snapshot(provider_slug="prodseller")
+    if snap_ps and snap_ps.balance_usdt is not None:
+        provider_balances["prodseller"] = f"{snap_ps.balance_usdt:.2f} USDT"
+
 
     q = select(Product)
 

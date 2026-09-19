@@ -110,7 +110,7 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
 
             if any_synced:
                 last_sync = now
-        if settings.supplier_is_configured() or settings.reseller_is_configured():
+        if settings.supplier_is_configured() or settings.reseller_is_configured() or settings.prodseller_is_configured():
             # Phase 3: FulfillmentService resolves the correct provider per order
             # via SupplierOrder.provider_id -> ProviderRegistry. No hardcoded provider.
             db = SessionLocal()

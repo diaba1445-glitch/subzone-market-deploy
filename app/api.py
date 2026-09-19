@@ -69,7 +69,9 @@ def health(db: Session = Depends(get_db)) -> dict:
             "payment_configured": settings.payment_is_configured(),
             "supplier_configured": settings.supplier_is_configured(),
             "reseller_configured": settings.reseller_is_configured(),
+            "prodseller_configured": settings.prodseller_is_configured(),
         },
+
         "timestamp": datetime.now(UTC).isoformat(),
     }
 
@@ -199,9 +201,12 @@ def admin_catalog_sync(
 
     # Determine which providers to sync.
     if provider:
-        prov_rows = list(db.scalars(select(Provider).where(Provider.slug == provider, Provider.is_active.is_(True))))
+        from .providers.registry import normalize_provider_slug
+        norm_slug = normalize_provider_slug(provider)
+        prov_rows = list(db.scalars(select(Provider).where(Provider.slug == norm_slug, Provider.is_active.is_(True))))
         if not prov_rows:
             raise HTTPException(status_code=404, detail=f"Provider {provider!r} not found or inactive")
+
     else:
         prov_rows = list(db.scalars(select(Provider).where(Provider.is_active.is_(True))))
 

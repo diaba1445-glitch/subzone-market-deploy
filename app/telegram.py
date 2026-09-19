@@ -896,13 +896,18 @@ class TelegramBot:
             #   /sync            — sync all configured providers
             #   /sync insightx   — sync InsightX (Provider A) only
             #   /sync reseller   — sync Reseller API (Provider B) only
-            requested_slug = parts[1].lower() if len(parts) > 1 else None
-            if requested_slug and requested_slug not in {"insightx", "reseller"}:
-                self.client.send_message(
-                    chat_id,
-                    "⚠️ Unknown provider.\n\nUsage:\n/sync — all providers\n/sync insightx — Provider A\n/sync reseller — Provider B"
-                )
-                return
+            #   /sync prodseller — sync ProdSeller (Provider C) only
+            raw_slug = parts[1].lower() if len(parts) > 1 else None
+            requested_slug = None
+            if raw_slug:
+                from .providers.registry import normalize_provider_slug
+                requested_slug = normalize_provider_slug(raw_slug)
+                if requested_slug not in {"insightx", "reseller", "prodseller"}:
+                    self.client.send_message(
+                        chat_id,
+                        "⚠️ Unknown provider.\n\nUsage:\n/sync — all providers\n/sync insightx — Provider A\n/sync reseller — Provider B\n/sync prodseller — Provider C"
+                    )
+                    return
 
             # Build list of (Provider row, supplier instance) to sync.
             # Use the already-open db session (from db_factory) — this is
@@ -933,9 +938,10 @@ class TelegramBot:
                 self.client.send_message(
                     chat_id,
                     "⚠️ No configured providers to sync.\n\n"
-                    "Set INSIGHTX_API_KEY or RESELLER_API_KEY to enable catalog sync."
+                    "Set INSIGHTX_API_KEY, RESELLER_API_KEY, or PRODSELLER_API_KEY to enable catalog sync."
                 )
                 return
+
 
             # Run sync for each provider and collect results.
             sync_results = []

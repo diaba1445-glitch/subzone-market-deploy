@@ -394,8 +394,17 @@ class CatalogService:
                         raise ProviderNotConfigured("Reseller API key/base URL are not configured")
                     from ..providers.reseller import ResellerAPIProvider
                     self.supplier = ResellerAPIProvider(self.settings)
+                elif prov.slug in ("prodseller", "proseller"):
+                    if not self.settings.prodseller_is_configured():
+                        raise ProviderNotConfigured("ProdSeller API key/base URL are not configured")
+                    from ..providers.prodseller import ProdSellerProvider
+                    self.supplier = ProdSellerProvider(self.settings)
                 else:
-                    raise ProviderNotConfigured(f"No configured supplier for provider slug: {prov.slug!r}")
+                    from ..providers.registry import get_supplier_provider
+                    try:
+                        self.supplier = get_supplier_provider(prov, self.settings)
+                    except Exception as exc:
+                        raise ProviderNotConfigured(f"No configured supplier for provider slug: {prov.slug!r}") from exc
 
             raw_products = self.supplier.get_products()
             fetched_count = len(raw_products)
@@ -417,6 +426,7 @@ class CatalogService:
 
                 # ---- Currency conversion per provider ----
                 # InsightX: USDT prices converted via insightx_usdt_to_customer_rate.
+                # ProdSeller: USDT prices converted via prodseller_usdt_to_customer_rate (or fallback to insightx_usdt_to_customer_rate).
                 # Reseller API: RESELLER_NATIVE prices converted via reseller_api_unit_price_egp_rate.
                 # If the required rate is 0 (unconfigured), the product is synced
                 # but marked unavailable (fail-closed — same pattern as gateway fee).
@@ -425,11 +435,33 @@ class CatalogService:
 
                 if source_currency == self.settings.default_currency:
                     cost = source_cost
-                elif source_currency == "USDT" and self.settings.insightx_usdt_to_customer_rate > 0:
-                    rate_decimal = Decimal(str(self.settings.insightx_usdt_to_customer_rate))
-                    cost = money(source_cost * rate_decimal)
-                    cost_usdt = source_cost
-                    rate = rate_decimal
+                elif source_currency == "USDT":
+                    effective_rate: Decimal | None = None
+                    if prov.slug in ("prodseller", "proseller"):
+                        if self.settings.prodseller_usdt_to_customer_rate > 0:
+                            effective_rate = Decimal(str(self.settings.prodseller_usdt_to_customer_rate))
+                        elif self.settings.insightx_usdt_to_customer_rate > 0:
+                            effective_rate = Decimal(str(self.settings.insightx_usdt_to_customer_rate))
+                    elif self.settings.insightx_usdt_to_customer_rate > 0:
+                        effective_rate = Decimal(str(self.settings.insightx_usdt_to_customer_rate))
+
+                    if effective_rate is not None and effective_rate > Decimal("0"):
+                        cost = money(source_cost * effective_rate)
+                        cost_usdt = source_cost
+                        rate = effective_rate
+                    elif prov.slug in ("prodseller", "proseller"):
+                        # Rate not configured — fail-closed: sync product but mark unavailable.
+                        cost = source_cost
+                        cost_usdt = source_cost
+                        rate = None
+                        raw = {**raw, "availability": False, "_rate_unconfigured": True}
+                    else:
+                        # InsightX-specific: provide the exact env var name for actionability.
+                        raise ProviderContractError(
+                            f"Supplier price currency {source_currency} differs from customer currency "
+                            f"{self.settings.default_currency}; "
+                            "configure INSIGHTX_USDT_TO_CUSTOMER_RATE before catalog sync"
+                        )
                 elif source_currency == "RESELLER_NATIVE":
                     # Reseller API price — requires reseller_api_unit_price_egp_rate.
                     if self.settings.reseller_api_unit_price_egp_rate > 0:
@@ -448,17 +480,11 @@ class CatalogService:
                         # so that the pricing path below still runs (for suggested_price).
                         raw = {**raw, "availability": False, "_rate_unconfigured": True}
                 else:
-                    if source_currency == "USDT":
-                        # InsightX-specific: provide the exact env var name for actionability.
-                        raise ProviderContractError(
-                            f"Supplier price currency {source_currency} differs from customer currency "
-                            f"{self.settings.default_currency}; "
-                            "configure INSIGHTX_USDT_TO_CUSTOMER_RATE before catalog sync"
-                        )
                     raise ProviderContractError(
                         f"[{prov.slug}] price currency {source_currency} differs from customer currency "
                         f"{self.settings.default_currency}; configure the appropriate exchange rate"
                     )
+
 
                 category_name = str(raw.get("category") or raw.get("category_name") or "Digital Products")
 

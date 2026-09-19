@@ -69,6 +69,18 @@ class Settings(BaseSettings):
     reseller_api_unit_price_egp_rate: float = Field(default=0, ge=0)
     # ---- End Reseller API configuration ----
 
+    # ---- ProdSeller (Provider C) configuration ----
+    # Base URL: https://prodseller.com/v1
+    # Auth: X-API-Key: psk_<token>
+    # Endpoints: /v1/products, /v1/balance, /v1/orders, /v1/orders/{id}
+    # API key stored in PRODSELLER_API_KEY env var. Never print or log.
+    prodseller_api_base_url: str = "https://prodseller.com/v1"
+    prodseller_api_key: str = ""
+    prodseller_api_timeout_seconds: float = Field(default=20, gt=0, le=120)
+    prodseller_usdt_to_customer_rate: float = Field(default=0, ge=0)
+    # ---- End ProdSeller configuration ----
+
+
     # Declared as Any so pydantic-settings does not attempt JSON-decoding before the
     # field validator runs.  The parse_admin_ids / parse_support_admin_ids validators
     # below normalise the raw env string ("1,2,3" or "[1,2,3]" or bare int) to list[int].
@@ -322,6 +334,11 @@ class Settings(BaseSettings):
     def reseller_is_configured(self) -> bool:
         """Returns True if the Reseller API (Provider B) is configured."""
         return bool(self.reseller_api_base_url and self.reseller_api_key)
+
+    def prodseller_is_configured(self) -> bool:
+        """Returns True if the ProdSeller (Provider C) supplier is configured."""
+        return bool(self.prodseller_api_base_url and self.prodseller_api_key)
+
 
     def get_cors_allowed_origins(self) -> list[str]:
         if not self.cors_allowed_origins:

@@ -21,11 +21,19 @@ if TYPE_CHECKING:
     from ..models import Provider as ProviderRow
 
 
-def get_supplier_provider(provider: "ProviderRow", settings: Settings) -> SupplierProvider:
-    """Return a configured SupplierProvider instance for the given Provider DB row.
+def normalize_provider_slug(slug: str) -> str:
+    """Normalize provider slug or alias to canonical slug."""
+    s = (slug or "").strip().lower()
+    if s == "proseller":
+        return "prodseller"
+    return s
+
+
+def get_supplier_provider(provider: "ProviderRow | str", settings: Settings) -> SupplierProvider:
+    """Return a configured SupplierProvider instance for the given Provider DB row or slug.
 
     Args:
-        provider: A ``Provider`` ORM row from the ``supplier_providers`` table.
+        provider: A ``Provider`` ORM row from the ``supplier_providers`` table, or a slug string.
         settings: Application settings.
 
     Returns:
@@ -35,7 +43,8 @@ def get_supplier_provider(provider: "ProviderRow", settings: Settings) -> Suppli
         ValueError: If ``provider.slug`` is not a known, registered provider.
         RuntimeError: If the provider is not configured in settings.
     """
-    slug = provider.slug
+    raw_slug = provider.slug if hasattr(provider, "slug") else str(provider)
+    slug = normalize_provider_slug(raw_slug)
 
     if slug == "insightx":
         if not settings.supplier_is_configured():
@@ -55,7 +64,17 @@ def get_supplier_provider(provider: "ProviderRow", settings: Settings) -> Suppli
         from .reseller import ResellerAPIProvider
         return ResellerAPIProvider(settings)
 
+    if slug == "prodseller":
+        if not settings.prodseller_is_configured():
+            raise RuntimeError(
+                "ProdSeller provider is not configured. "
+                "Set PRODSELLER_API_KEY and PRODSELLER_API_BASE_URL."
+            )
+        from .prodseller import ProdSellerProvider
+        return ProdSellerProvider(settings)
+
     raise ValueError(
-        f"Unknown provider slug: {slug!r}. "
+        f"Unknown provider slug: {raw_slug!r}. "
         "Register it in app/providers/registry.py."
     )
+

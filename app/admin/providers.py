@@ -98,7 +98,7 @@ def get_provider_wallets(
     for prov in providers:
         # Determine exchange rate to EGP if configured
         rate_to_egp: Decimal | None = None
-        default_currency = "USDT" if prov.slug == "insightx" else "USD"
+        default_currency = "USDT" if prov.slug in ("insightx", "prodseller") else "USD"
 
         if prov.slug == "insightx":
             is_configured = settings.supplier_is_configured()
@@ -108,6 +108,12 @@ def get_provider_wallets(
             is_configured = settings.reseller_is_configured()
             if settings.reseller_api_unit_price_egp_rate > 0:
                 rate_to_egp = Decimal(str(settings.reseller_api_unit_price_egp_rate))
+        elif prov.slug in ("prodseller", "proseller"):
+            is_configured = settings.prodseller_is_configured()
+            if settings.prodseller_usdt_to_customer_rate > 0:
+                rate_to_egp = Decimal(str(settings.prodseller_usdt_to_customer_rate))
+            elif settings.insightx_usdt_to_customer_rate > 0:
+                rate_to_egp = Decimal(str(settings.insightx_usdt_to_customer_rate))
         else:
             is_configured = True
 
@@ -165,7 +171,7 @@ def get_provider_wallets(
             bal_dec = money(Decimal(str(raw_bal)))
 
             # Normalize currency display
-            if prov.slug == "insightx":
+            if prov.slug in ("insightx", "prodseller"):
                 currency = "USDT"
             elif prov.slug == "reseller":
                 currency = "USD"
