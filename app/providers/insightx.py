@@ -122,12 +122,13 @@ class InsightXOrder:
     completed_at: str | None
     error_message: str | None
     raw: dict[str, Any]
+    is_test: bool = False
 
     def __repr__(self) -> str:
         return (
             f"InsightXOrder(supplier_order_id={self.supplier_order_id!r}, "
             f"raw_status={self.raw_status!r}, internal_status={self.internal_status!r}, "
-            f"delivery={'<present>' if self.delivery else None})"
+            f"delivery={'<present>' if self.delivery else None}, is_test={self.is_test})"
         )
 
 
@@ -160,11 +161,14 @@ class InsightXBalance:
 def _parse_order_from_post(data: dict[str, Any]) -> InsightXOrder:
     """Parse the inner order object from a POST /api/v1/orders response.
 
-    POST uses "id" (not "order_id") as the supplier order identifier.
+    POST uses "id" (not "order_id") as the supplier order identifier, with
+    "order_id" as fallback.
     Delivery codes are in both "codes" and "delivered_codes"; we use "codes"
     as the canonical field because it is present in both POST and GET.
     """
     supplier_id = data.get("id")
+    if supplier_id is None:
+        supplier_id = data.get("order_id")
     if supplier_id is None:
         raise ProviderContractError(
             "InsightX create-order response missing 'id' field",
@@ -173,6 +177,7 @@ def _parse_order_from_post(data: dict[str, Any]) -> InsightXOrder:
     raw_status = str(data.get("status") or "").lower()
     codes: list[str] = data.get("codes") or []
     delivery = InsightXDelivery(codes=codes, code_count=len(codes)) if codes else None
+    is_test = bool(data.get("test"))
     return InsightXOrder(
         supplier_order_id=str(supplier_id),
         product_id=str(data.get("product_id", "")),
@@ -187,6 +192,7 @@ def _parse_order_from_post(data: dict[str, Any]) -> InsightXOrder:
         completed_at=data.get("completed_at"),
         error_message=data.get("error") or None,
         raw=data,
+        is_test=is_test,
     )
 
 
@@ -208,6 +214,7 @@ def _parse_order_from_get(data: dict[str, Any]) -> InsightXOrder:
     raw_status = str(data.get("status") or "").lower()
     codes: list[str] = data.get("codes") or data.get("coupons") or []
     delivery = InsightXDelivery(codes=codes, code_count=len(codes)) if codes else None
+    is_test = bool(data.get("test"))
     return InsightXOrder(
         supplier_order_id=str(supplier_id),
         product_id=str(data.get("product_id", "")),
@@ -222,6 +229,7 @@ def _parse_order_from_get(data: dict[str, Any]) -> InsightXOrder:
         completed_at=data.get("completed_at"),
         error_message=None,
         raw=data,
+        is_test=is_test,
     )
 
 
@@ -342,6 +350,42 @@ class InsightXProvider:
         return payload
 
     # ------------------------------------------------------------------
+    # Health check — unauthenticated reachability probe
+    # ------------------------------------------------------------------
+
+    def health(self) -> dict[str, Any]:
+        """Check supplier API health. Does NOT require authentication.
+
+        NOTE: Health check success only verifies network reachability of the API;
+        it never implies wallet balance or purchasing capacity.
+        """
+        path = getattr(self.settings, "insightx_health_path", "/api/v1/health")
+        url = f"{self.settings.insightx_api_base_url.rstrip('/')}/{path.lstrip('/')}"
+        try:
+            response = self.client.get(url, headers={"Accept": "application/json"})
+        except httpx.TimeoutException as exc:
+            raise ProviderError("InsightX health check timed out", code="TIMEOUT") from exc
+        except httpx.HTTPError as exc:
+            raise ProviderError(
+                f"InsightX health check failed: {exc.__class__.__name__}",
+                code="HTTP_CLIENT_ERROR",
+            ) from exc
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise ProviderContractError(
+                "InsightX health returned non-JSON data",
+                status_code=response.status_code,
+            ) from exc
+        if response.status_code >= 400:
+            raise ProviderError(
+                "InsightX health check returned error",
+                status_code=response.status_code,
+                raw=payload,
+            )
+        return payload
+
+    # ------------------------------------------------------------------
     # Read-only catalog
     # ------------------------------------------------------------------
 
@@ -400,7 +444,11 @@ class InsightXProvider:
     # ------------------------------------------------------------------
 
     def build_create_order_request(
-        self, product_id: str, quantity: int, idempotency_key: str
+        self,
+        product_id: str,
+        quantity: int,
+        idempotency_key: str,
+        test_mode: bool | None = None,
     ) -> dict[str, Any]:
         """Return the validated request parameters without executing a network call.
 
@@ -412,15 +460,27 @@ class InsightXProvider:
             numeric_product_id = int(product_id)
         except (TypeError, ValueError) as exc:
             raise ProviderContractError("InsightX product_id must be numeric") from exc
+        headers: dict[str, str] = {"Idempotency-Key": idempotency_key}
+        effective_test_mode = (
+            test_mode
+            if test_mode is not None
+            else getattr(self.settings, "insightx_test_mode", False)
+        )
+        if effective_test_mode:
+            headers["X-Test-Mode"] = "true"
         return {
             "method": "POST",
             "path": self.settings.insightx_create_order_path,
-            "headers": {"Idempotency-Key": idempotency_key},
+            "headers": headers,
             "json": {"product_id": numeric_product_id, "quantity": quantity},
         }
 
     def create_order(
-        self, product_id: str, quantity: int, idempotency_key: str
+        self,
+        product_id: str,
+        quantity: int,
+        idempotency_key: str,
+        test_mode: bool | None = None,
     ) -> SupplierOrderResult:
         """Place ONE supplier order and return the normalised result.
 
@@ -440,7 +500,9 @@ class InsightXProvider:
             same order rather than creating a duplicate.
         """
         self._ensure(self.settings.insightx_create_order_path, "create order")
-        req = self.build_create_order_request(product_id, quantity, idempotency_key)
+        req = self.build_create_order_request(
+            product_id, quantity, idempotency_key, test_mode=test_mode
+        )
         payload = self._request(
             "POST",
             req["path"],
@@ -457,7 +519,11 @@ class InsightXProvider:
         return _insightx_order_to_result(order)
 
     def create_order_typed(
-        self, product_id: str, quantity: int, idempotency_key: str
+        self,
+        product_id: str,
+        quantity: int,
+        idempotency_key: str,
+        test_mode: bool | None = None,
     ) -> InsightXOrder:
         """Like create_order() but returns the full InsightXOrder DTO.
 
@@ -465,7 +531,9 @@ class InsightXProvider:
         The caller is responsible for secure handling of InsightXOrder.delivery.
         """
         self._ensure(self.settings.insightx_create_order_path, "create order")
-        req = self.build_create_order_request(product_id, quantity, idempotency_key)
+        req = self.build_create_order_request(
+            product_id, quantity, idempotency_key, test_mode=test_mode
+        )
         payload = self._request(
             "POST",
             req["path"],

@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     payment_gateway_min_amount: int = Field(default=5, ge=1)
     payment_gateway_max_amount: int = Field(default=10000, ge=1)
 
-    insightx_api_base_url: str = "https://insightxstore-bot-production.up.railway.app"
+    insightx_api_base_url: str = "https://api.insightxpro.store"
     insightx_api_key: str = ""
     insightx_api_key_header: str = "Authorization"
     insightx_api_key_prefix: str = "Bearer"
@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     insightx_create_order_path: str = "/api/v1/orders"
     insightx_order_path: str = "/api/v1/orders/{order_id}"
     insightx_orders_path: str = "/api/v1/orders"
+    insightx_health_path: str = "/api/v1/health"
+    insightx_test_mode: bool = False
     insightx_timeout_seconds: float = Field(default=20, gt=0, le=120)
 
     # ---- Reseller API (Provider B) configuration ----

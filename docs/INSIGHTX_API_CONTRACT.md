@@ -22,10 +22,11 @@ Health (`/api/v1/health`) requires no authentication.
 ## Base URL
 
 ```text
-https://insightxstore-bot-production.up.railway.app
+https://api.insightxpro.store
 ```
 
-Evidence: **OBSERVED** — live probes Phase 0.5 and Phase 0.6.
+Documentation: [https://api.insightxpro.store/docs](https://api.insightxpro.store/docs)
+Evidence: **OBSERVED** — live probes Phase 0.5/0.6 and bot announcement 2026-09-19 (verified live via health probe).
 
 ---
 

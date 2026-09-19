@@ -51,7 +51,8 @@ Because the Sha7nawy API does not provide a standard signed HMAC webhook specifi
 ## 3. Supplier Provider A — InsightX Store
 
 ### 3.1 Technical Profile
-- **Base URL**: `https://insightxstore-bot-production.up.railway.app` (configurable).
+- **Base URL**: `https://api.insightxpro.store` (configurable).
+- **Documentation**: `https://api.insightxpro.store/docs`.
 - **Auth**: `Authorization: Bearer <INSIGHTX_API_KEY>` or `X-API-Key: <INSIGHTX_API_KEY>`.
 - **Base Currency**: USDT.
 - **Conversion Rule**: Converted to EGP using `INSIGHTX_USDT_TO_CUSTOMER_RATE`. If rate is 0, products are marked unavailable.

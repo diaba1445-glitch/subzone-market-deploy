@@ -65,7 +65,7 @@ def _make_settings(**kwargs) -> Settings:
         "app_env": "production",
         "preflight_supplier_balance_check": True,
         "preflight_supplier_balance_fail_closed": True,
-        "insightx_api_base_url": "https://insightxstore-bot-production.up.railway.app",
+        "insightx_api_base_url": "https://api.insightxpro.store",
         "insightx_api_key": "test_insightx_key",
         "insightx_usdt_to_customer_rate": 50.0,
         "reseller_api_base_url": "https://reseller-api.example.com",

@@ -94,7 +94,7 @@ PAYMENT_GATEWAY_FEE_PERCENT=2.5
 GATEWAY_FEE_FAIL_CLOSED=true
 
 # Supplier Configurations
-INSIGHTX_API_BASE_URL=https://insightxstore-bot-production.up.railway.app
+INSIGHTX_API_BASE_URL=https://api.insightxpro.store
 INSIGHTX_API_KEY=live_insightx_key
 INSIGHTX_USDT_TO_CUSTOMER_RATE=50.0
 PREFLIGHT_SUPPLIER_BALANCE_CHECK=true

@@ -636,3 +636,163 @@ class TestReadOnlyContractRegressions:
         p = InsightXProvider(s)
         with pytest.raises(ProviderNotConfigured):
             p.get_products()
+
+
+# ---------------------------------------------------------------------------
+# PART 9 — Base URL, Health, Test Mode, and Order ID Precedence
+# ---------------------------------------------------------------------------
+
+class TestBaseUrlHealthAndTestMode:
+    def test_default_base_url_and_test_mode_defaults(self):
+        s = Settings()
+        assert s.insightx_api_base_url == "https://api.insightxpro.store"
+        assert s.insightx_test_mode is False
+        assert s.insightx_health_path == "/api/v1/health"
+
+    def test_health_endpoint_requires_no_auth(self):
+        recorded_headers: dict[str, str] = {}
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            assert req.url.path == "/api/v1/health"
+            assert req.method == "GET"
+            recorded_headers.update(dict(req.headers))
+            return httpx.Response(200, json={"ok": True, "service": "insight-store-api", "version": "1.0.0"})
+
+        p = InsightXProvider(
+            make_settings(),
+            httpx.Client(transport=httpx.MockTransport(handler)),
+        )
+        res = p.health()
+        assert res == {"ok": True, "service": "insight-store-api", "version": "1.0.0"}
+        assert "authorization" not in recorded_headers
+        assert "x-api-key" not in recorded_headers
+        assert "x-test-mode" not in recorded_headers
+
+    def test_order_id_parsing_precedence(self):
+        from app.providers.insightx import _parse_order_from_post
+
+        # 1. 'id' takes precedence over 'order_id' when both present
+        o1 = _parse_order_from_post({
+            "id": 101,
+            "order_id": 999,
+            "product_id": 14,
+            "status": "completed",
+        })
+        assert o1.supplier_order_id == "101"
+        assert o1.is_test is False
+
+        # 2. 'order_id' fallback when 'id' is absent
+        o2 = _parse_order_from_post({
+            "order_id": 202,
+            "product_id": 14,
+            "status": "completed",
+        })
+        assert o2.supplier_order_id == "202"
+        assert o2.is_test is False
+
+        # 3. Numeric id=0 (test order) produces supplier_order_id="0"
+        o3 = _parse_order_from_post({
+            "id": 0,
+            "order_id": 0,
+            "product_id": 14,
+            "status": "completed",
+            "test": True,
+            "codes": ["TEST-ABCD-1234"],
+        })
+        assert o3.supplier_order_id == "0"
+        assert o3.is_test is True
+        assert o3.delivery is not None
+        assert o3.delivery.codes == ["TEST-ABCD-1234"]
+
+        # 4. Numeric order_id=0 with id absent produces supplier_order_id="0"
+        o4 = _parse_order_from_post({
+            "order_id": 0,
+            "product_id": 14,
+            "status": "completed",
+            "test": True,
+        })
+        assert o4.supplier_order_id == "0"
+        assert o4.is_test is True
+
+    def test_test_mode_isolation_and_request_headers(self):
+        settings = make_settings(insightx_test_mode=False)
+        p = InsightXProvider(settings)
+
+        # Default: no X-Test-Mode header
+        req_default = p.build_create_order_request("14", 1, "idemp-1")
+        assert "X-Test-Mode" not in req_default["headers"]
+
+        # Explicit test_mode=True
+        req_test = p.build_create_order_request("14", 1, "idemp-2", test_mode=True)
+        assert req_test["headers"]["X-Test-Mode"] == "true"
+
+        # Settings with insightx_test_mode=True
+        settings_test = make_settings(insightx_test_mode=True)
+        p_test = InsightXProvider(settings_test)
+        req_settings_test = p_test.build_create_order_request("14", 1, "idemp-3")
+        assert req_settings_test["headers"]["X-Test-Mode"] == "true"
+
+        # Explicit override test_mode=False when setting is True
+        req_override = p_test.build_create_order_request("14", 1, "idemp-4", test_mode=False)
+        assert "X-Test-Mode" not in req_override["headers"]
+
+    def test_non_order_endpoints_never_send_test_mode_header(self):
+        settings = make_settings(insightx_test_mode=True)
+        seen_headers: list[dict[str, str]] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            seen_headers.append(dict(req.headers))
+            if req.url.path == "/api/v1/products":
+                return httpx.Response(200, json=LIVE_PRODUCTS_RESPONSE)
+            if req.url.path == "/api/v1/balance":
+                return httpx.Response(200, json=LIVE_BALANCE_RESPONSE)
+            if req.url.path == "/api/v1/orders/59":
+                return httpx.Response(200, json=LIVE_GET_ORDER_RESPONSE)
+            if req.url.path == "/api/v1/health":
+                return httpx.Response(200, json={"ok": True})
+            return httpx.Response(200, json={})
+
+        p = InsightXProvider(settings, httpx.Client(transport=httpx.MockTransport(handler)))
+        p.get_products()
+        p.get_balance()
+        p.get_order("59")
+        p.health()
+
+        for h in seen_headers:
+            assert "x-test-mode" not in h
+
+    def test_create_order_typed_in_test_mode(self):
+        test_order_response = {
+            "order": {
+                "order_id": 0,
+                "id": 0,
+                "product_id": 14,
+                "quantity": 2,
+                "price": 1.0,
+                "amount_usdt": 2.0,
+                "total_usdt": 2.0,
+                "status": "completed",
+                "codes": ["TEST-A014-0001", "TEST-B014-0002"],
+                "test": True,
+            }
+        }
+        seen_test_mode_header: list[str] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            assert req.method == "POST"
+            assert req.url.path == "/api/v1/orders"
+            seen_test_mode_header.append(req.headers.get("X-Test-Mode", ""))
+            return httpx.Response(200, json=test_order_response)
+
+        p = InsightXProvider(
+            make_settings(),
+            httpx.Client(transport=httpx.MockTransport(handler)),
+        )
+        order = p.create_order_typed("14", 2, "idemp-test", test_mode=True)
+        assert seen_test_mode_header == ["true"]
+        assert order.supplier_order_id == "0"
+        assert order.is_test is True
+        assert order.delivery is not None
+        assert order.delivery.code_count == 2
+        assert order.delivery.codes == ["TEST-A014-0001", "TEST-B014-0002"]
+

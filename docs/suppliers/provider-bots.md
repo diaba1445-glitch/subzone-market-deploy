@@ -5,7 +5,8 @@
 ### 1.1 Technical Identity & Credentials
 - **Slug**: `insightx`
 - **Database ID**: `1` (Default provider)
-- **Base URL**: `INSIGHTX_API_BASE_URL` (Default: `https://insightxstore-bot-production.up.railway.app`)
+- **Base URL**: `INSIGHTX_API_BASE_URL` (Default: `https://api.insightxpro.store`)
+- **Documentation**: [api.insightxpro.store/docs](https://api.insightxpro.store/docs)
 - **Authentication**: `Authorization: Bearer <INSIGHTX_API_KEY>` or `X-API-Key: <INSIGHTX_API_KEY>`
 - **Cost Currency**: USDT (Converted via `INSIGHTX_USDT_TO_CUSTOMER_RATE`)
 

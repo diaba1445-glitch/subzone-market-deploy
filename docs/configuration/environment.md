@@ -71,7 +71,7 @@ This document provides a comprehensive, authoritative reference for all environm
 
 | Variable | Type | Default | Required | Description |
 | :--- | :--- | :--- | :---: | :--- |
-| `INSIGHTX_API_BASE_URL` | `str` | `https://insightxstore-bot-production.up.railway.app` | Cond. | Provider A API endpoint base URL. |
+| `INSIGHTX_API_BASE_URL` | `str` | `https://api.insightxpro.store` | Cond. | Provider A API endpoint base URL. |
 | `INSIGHTX_API_KEY` | `str` (Secret) | `""` | Cond. | Authentication token for Provider A. |
 | `INSIGHTX_API_KEY_HEADER` | `str` | `Authorization` | No | HTTP header name for passing the API key. |
 | `INSIGHTX_API_KEY_PREFIX` | `str` | `Bearer` | No | Prefix string for the authorization header value. |
@@ -79,6 +79,7 @@ This document provides a comprehensive, authoritative reference for all environm
 | `INSIGHTX_BALANCE_PATH` | `str` | `/api/v1/balance` | No | API route for supplier balance and currency checks. |
 | `INSIGHTX_CREATE_ORDER_PATH` | `str` | `/api/v1/orders` | No | API route for order placement. |
 | `INSIGHTX_ORDER_PATH` | `str` | `/api/v1/orders/{order_id}` | No | API route template for checking single order status. |
+| `INSIGHTX_TEST_MODE` | `bool` | `false` | No | If true, sends X-Test-Mode: true on order placement for free rehearsals. |
 | `INSIGHTX_TIMEOUT_SECONDS` | `float` | `20.0` | No | Outbound HTTP timeout for Provider A requests. |
 | `INSIGHTX_USDT_TO_CUSTOMER_RATE`| `float` | `0.0` | **Important** | Operational exchange rate converting Provider A's USDT base cost to customer EGP. Must be `> 0` to enable sales. |
 
