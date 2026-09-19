@@ -38,11 +38,12 @@ flowchart TD
 - **Behavior:** If this rate is zero, Provider B products cannot be priced. Products are synced into `ResourceProduct` but cannot be purchased.
 
 ### 1.4 `PREFLIGHT_SUPPLIER_BALANCE_CHECK` & `PREFLIGHT_SUPPLIER_BALANCE_FAIL_CLOSED`
-- **Location:** [app/config.py](file:///d:/subzone_market/app/config.py#L96-L97), [app/services/checkout.py](file:///d:/subzone_market/app/services/checkout.py)
+- **Location:** [app/config.py](file:///d:/subzone_market/app/config.py#L103-L104), [app/services/capacity.py](file:///d:/subzone_market/app/services/capacity.py), [app/services/orders.py](file:///d:/subzone_market/app/services/orders.py)
 - **Defaults:** `True`, `True`
-- **Behavior:** Before generating a payment link for a customer, the backend queries the supplier API (`/api/v1/balance`) to verify that the store's wholesale wallet contains sufficient funds to fulfill the order.
-  - If balance is insufficient, checkout is blocked immediately with a user-friendly error ("Supplier temporarily unavailable").
-  - If the supplier API is unreachable or times out, `PREFLIGHT_SUPPLIER_BALANCE_FAIL_CLOSED=True` rejects the checkout, preventing customer charge on unfulfillable orders.
+- **Behavior:**
+  - `preflight_supplier_balance_check=true`: Enables pre-flight supplier capacity and balance checks before generating payment links, debiting wallets, or accepting checkout.
+  - `preflight_supplier_balance_fail_closed=true` (Default): If supplier capacity cannot be verified (e.g. supplier API unreachable, 404, network error, or timeout), effective supplier capacity is treated as zero (`available_quantity = 0`, `is_purchasable = False`) and affected purchases are blocked at checkout before any payment or wallet debit occurs. Stale cached balances are rejected for live purchasability, and production suppliers cannot fall back to artificial infinite balances.
+  - `preflight_supplier_balance_fail_closed=false`: Existing graceful-degradation behavior may use stale cached capacity or development fallback where supported.
 
 ---
 

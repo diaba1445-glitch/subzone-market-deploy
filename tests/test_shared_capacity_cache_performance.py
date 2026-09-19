@@ -219,7 +219,11 @@ def test_concurrent_requests_no_thundering_herd(db, settings):
 
 
 def test_fallback_to_last_known_good_snapshot_on_insightx_error(db, settings):
-    """If InsightX errors during a forced refresh, the previous valid snapshot is preserved."""
+    """If InsightX errors during a forced refresh, the previous valid snapshot is preserved.
+    
+    When fail_closed=False (graceful degradation), the previous valid snapshot is returned.
+    When fail_closed=True, an unavailable snapshot is returned, but the cached snapshot remains intact.
+    """
     supplier = MockCapacitySupplier(
         balance_usdt=Decimal("20.00"),
         products=[{"id": "SUPP_PERF_01", "stock": 10, "available": True, "price_usdt": 2.00}],
@@ -233,6 +237,8 @@ def test_fallback_to_last_known_good_snapshot_on_insightx_error(db, settings):
     failing_supplier = MagicMock()
     failing_supplier.get_balance.side_effect = RuntimeError("InsightX 503 Service Unavailable")
 
+    # 1. Graceful degradation fallback (fail_closed=False)
+    settings.preflight_supplier_balance_fail_closed = False
     svc_failing = SupplierCapacityService(db, settings, supplier_provider=failing_supplier)
     fallback_snap = svc_failing.get_capacity_snapshot(force_refresh=True)
 
@@ -240,6 +246,14 @@ def test_fallback_to_last_known_good_snapshot_on_insightx_error(db, settings):
     assert fallback_snap is not None
     assert fallback_snap.timestamp == valid_snap.timestamp
     assert fallback_snap.balance_usdt == Decimal("20.00")
+
+    # 2. Under fail_closed=True, unavailable snapshot is returned, but cache is unmutated
+    settings.preflight_supplier_balance_fail_closed = True
+    svc_fc = SupplierCapacityService(db, settings, supplier_provider=failing_supplier)
+    fc_snap = svc_fc.get_capacity_snapshot(force_refresh=True)
+    assert fc_snap.balance_usdt == Decimal("0")
+    assert fc_snap.is_healthy is False
+    assert SupplierCapacityService._cached_snapshots["insightx"].balance_usdt == Decimal("20.00")
 
 
 def test_lazy_provider_not_instantiated_on_cached_catalog_rendering(db, settings):

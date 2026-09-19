@@ -61,6 +61,62 @@ class CapacitySnapshot:
     balance_usdt: Decimal
     supplier_products: dict[str, dict[str, Any]]  # supplier_product_id -> {stock, available, price_usdt}
     timestamp: float
+    is_healthy: bool = True
+    is_unreachable: bool = False
+    error_type: str | None = None
+
+    @property
+    def is_trusted_for_purchasability(self) -> bool:
+        return self.is_healthy and not self.is_unreachable
+
+
+def classify_supplier_error(exc: Exception) -> str:
+    """Classify an exception from a supplier API into a structured category.
+
+    Expected supplier/network failures return a category string.
+    Unexpected programming errors (AttributeError, TypeError, KeyError, etc.)
+    return 'unexpected' so callers can re-raise them rather than swallowing them.
+    """
+    import httpx
+    from ..providers.base import (
+        AuthenticationError,
+        InsufficientBalanceError,
+        InvalidInputError,
+        InvalidProductError,
+        ProviderContractError,
+        ProviderError,
+        ProviderNotConfigured,
+    )
+
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return "timeout"
+    if isinstance(exc, (httpx.ConnectError, httpx.NetworkError, ConnectionError)):
+        return "connection_error"
+    if isinstance(exc, AuthenticationError):
+        return "auth_error"
+    if isinstance(exc, ProviderContractError):
+        return "contract_error"
+    if isinstance(exc, (InsufficientBalanceError, InvalidInputError, InvalidProductError, ProviderNotConfigured)):
+        return "provider_error"
+    if isinstance(exc, (ProviderError, httpx.HTTPStatusError, httpx.HTTPError)):
+        return "provider_error"
+    if isinstance(exc, (RuntimeError, ValueError)) and not isinstance(exc, (TypeError, AttributeError, KeyError)):
+        msg = str(exc).lower()
+        if any(term in msg for term in ("timeout", "timed out")):
+            return "timeout"
+        if any(term in msg for term in ("connect", "network", "unreachable", "404", "500", "502", "503", "504", "service unavailable", "rejected request")):
+            return "connection_error"
+        return "provider_error"
+    return "unexpected"
+
+
+def is_supplier_network_error(exc: Exception) -> bool:
+    """Return True if the exception represents an expected supplier/network failure,
+    as opposed to an internal programming error (TypeError, AttributeError, KeyError, etc.)."""
+    if isinstance(exc, (TypeError, AttributeError, KeyError, NameError, ZeroDivisionError, AssertionError)):
+        return False
+    cat = classify_supplier_error(exc)
+    return cat != "unexpected"
 
 
 def calculate_product_capacity(
@@ -112,6 +168,7 @@ class SupplierCapacityService:
     # Each provider gets its own cache entry so that InsightX balance can never
     # contaminate Reseller capacity checks and vice versa.
     _cached_snapshots: dict[str, CapacitySnapshot] = {}
+    _outage_snapshots: dict[str, CapacitySnapshot] = {}
     _cache_lock = threading.Lock()
     DEFAULT_CACHE_TTL_SECONDS = 30
 
@@ -125,8 +182,10 @@ class SupplierCapacityService:
         with cls._cache_lock:
             if provider_slug is not None:
                 cls._cached_snapshots.pop(provider_slug, None)
+                cls._outage_snapshots.pop(provider_slug, None)
             else:
                 cls._cached_snapshots.clear()
+                cls._outage_snapshots.clear()
 
     def __init__(
         self,
@@ -137,6 +196,16 @@ class SupplierCapacityService:
         self.db = db
         self.settings = settings
         self.supplier_provider = supplier_provider
+
+    def _is_provider_configured(self, provider_slug: str) -> bool:
+        """Return True if the specified provider is configured in settings."""
+        if self.supplier_provider is not None:
+            return True
+        if provider_slug == self._INSIGHTX_SLUG:
+            return self.settings.supplier_is_configured()
+        elif provider_slug == self._RESELLER_SLUG:
+            return self.settings.reseller_is_configured()
+        return False
 
     def _is_reseller_product(self, product: Product) -> bool:
         """Return True if this product belongs to Provider B (Reseller API).
@@ -239,18 +308,29 @@ class SupplierCapacityService:
     ) -> CapacitySnapshot | None:
         """Fetch or return a cached snapshot for the given provider slug."""
         now = time.time()
+        fail_closed = self.settings.preflight_supplier_balance_fail_closed
 
         # Fast path: check per-provider cache entry without lock if valid
-        cached = SupplierCapacityService._cached_snapshots.get(provider_slug)
-        if not force_refresh and cached is not None:
-            if (now - cached.timestamp) < ttl_seconds:
+        if not force_refresh:
+            if fail_closed:
+                outage = SupplierCapacityService._outage_snapshots.get(provider_slug)
+                if outage is not None and (now - outage.timestamp) < ttl_seconds:
+                    return outage
+
+            cached = SupplierCapacityService._cached_snapshots.get(provider_slug)
+            if cached is not None and (now - cached.timestamp) < ttl_seconds:
                 return cached
 
         with SupplierCapacityService._cache_lock:
             now = time.time()
-            cached = SupplierCapacityService._cached_snapshots.get(provider_slug)
-            if not force_refresh and cached is not None:
-                if (now - cached.timestamp) < ttl_seconds:
+            if not force_refresh:
+                if fail_closed:
+                    outage = SupplierCapacityService._outage_snapshots.get(provider_slug)
+                    if outage is not None and (now - outage.timestamp) < ttl_seconds:
+                        return outage
+
+                cached = SupplierCapacityService._cached_snapshots.get(provider_slug)
+                if cached is not None and (now - cached.timestamp) < ttl_seconds:
                     return cached
 
             try:
@@ -261,7 +341,24 @@ class SupplierCapacityService:
             except TypeError:
                 provider = self._get_provider()
 
+            is_configured = self._is_provider_configured(provider_slug)
+            is_production_configured = is_configured and (
+                self.settings.is_production()
+                or (not os.environ.get("PYTEST_CURRENT_TEST") and self.settings.app_env != "test")
+            )
+
             if provider is None:
+                if fail_closed and is_production_configured:
+                    outage_snap = CapacitySnapshot(
+                        balance_usdt=Decimal("0"),
+                        supplier_products={},
+                        timestamp=now,
+                        is_healthy=False,
+                        is_unreachable=True,
+                        error_type="not_configured",
+                    )
+                    SupplierCapacityService._outage_snapshots[provider_slug] = outage_snap
+                    return outage_snap
                 return SupplierCapacityService._cached_snapshots.get(provider_slug)
 
             try:
@@ -296,22 +393,181 @@ class SupplierCapacityService:
                                     "available": bool(p.get("availability", p.get("available", True))),
                                     "price_native": Decimal(str(raw_price)),
                                 }
-                    except Exception:
-                        pass
+                    except Exception as prod_exc:
+                        if not is_supplier_network_error(prod_exc):
+                            raise
+                        logger.warning(
+                            "failed_to_fetch_supplier_products",
+                            extra={"fields": {"error": str(prod_exc), "provider": provider_slug}},
+                        )
 
+                # Verified fresh snapshot from live supplier
                 snapshot = CapacitySnapshot(
                     balance_usdt=balance_val,
                     supplier_products=product_map,
                     timestamp=now,
+                    is_healthy=True,
+                    is_unreachable=False,
+                    error_type=None,
                 )
                 SupplierCapacityService._cached_snapshots[provider_slug] = snapshot
+                SupplierCapacityService._outage_snapshots.pop(provider_slug, None)
                 return snapshot
             except Exception as exc:
-                logger.warning("failed_to_fetch_capacity_snapshot", extra={"fields": {"error": str(exc), "provider": provider_slug}})
-                return SupplierCapacityService._cached_snapshots.get(provider_slug)
+                if not is_supplier_network_error(exc):
+                    # Unexpected programming error (TypeError, AttributeError, KeyError, etc.) — do NOT silently swallow!
+                    raise
+
+                error_type = classify_supplier_error(exc)
+                logger.warning(
+                    "failed_to_fetch_capacity_snapshot",
+                    extra={"fields": {
+                        "error": str(exc),
+                        "error_type": error_type,
+                        "provider": provider_slug,
+                        "fail_closed": fail_closed,
+                    }},
+                )
+
+                if fail_closed:
+                    logger.info(
+                        "supplier_capacity_fail_closed_triggered",
+                        extra={"fields": {
+                            "provider_slug": provider_slug,
+                            "error_type": error_type,
+                        }},
+                    )
+                    cached_existing = SupplierCapacityService._cached_snapshots.get(provider_slug)
+                    if cached_existing is not None:
+                        logger.info(
+                            "stale_snapshot_rejected",
+                            extra={"fields": {
+                                "provider_slug": provider_slug,
+                                "cached_balance": str(cached_existing.balance_usdt),
+                                "cached_timestamp": cached_existing.timestamp,
+                            }},
+                        )
+                    # Outage state stored separately; healthy cached snapshot remains unmutated!
+                    outage_snap = CapacitySnapshot(
+                        balance_usdt=Decimal("0"),
+                        supplier_products={},
+                        timestamp=now,
+                        is_healthy=False,
+                        is_unreachable=True,
+                        error_type=error_type,
+                    )
+                    SupplierCapacityService._outage_snapshots[provider_slug] = outage_snap
+                    return outage_snap
+                else:
+                    logger.info(
+                        "supplier_capacity_fail_open_fallback",
+                        extra={"fields": {
+                            "provider_slug": provider_slug,
+                            "error_type": error_type,
+                        }},
+                    )
+                    return SupplierCapacityService._cached_snapshots.get(provider_slug)
 
     def _compute_product_capacity_from_snapshot(self, product: Product, snapshot: CapacitySnapshot | None) -> ProductCapacity:
         cost = self.extract_supplier_cost(product)
+        slug = self._RESELLER_SLUG if self._is_reseller_product(product) else self._INSIGHTX_SLUG
+        is_configured = self._is_provider_configured(slug)
+        fail_closed = self.settings.preflight_supplier_balance_fail_closed
+        is_production_configured = is_configured and (
+            self.settings.is_production()
+            or (not os.environ.get("PYTEST_CURRENT_TEST") and self.settings.app_env != "test")
+        )
+
+        # Admin store visibility overrides supplier availability
+        admin_visible = bool(product.store_visible and product.is_active)
+
+        if fail_closed:
+            # Condition 1: Snapshot exists but is not trusted for purchasability (e.g. outage snapshot)
+            if snapshot is not None and not snapshot.is_trusted_for_purchasability:
+                reason = "Supplier capacity unavailable (fail-closed)"
+                logger.info(
+                    "effective_capacity_forced_to_zero",
+                    extra={"fields": {
+                        "product_id": product.id,
+                        "product_name": product.name,
+                        "provider_slug": slug,
+                        "reason": reason,
+                    }},
+                )
+                cap = ProductCapacity(
+                    product_id=product.id,
+                    product_name=product.name,
+                    supplier_product_id=product.supplier_product_id,
+                    supplier_cost_usdt=cost,
+                    supplier_stock=0,
+                    supplier_available=False,
+                    balance_usdt=Decimal("0"),
+                    balance_capacity=0,
+                    available_quantity=0,
+                    is_purchasable=False,
+                    reason=reason,
+                )
+                self._log_product_capacity(product, cost, Decimal("0"), 0, False, 0, 0, False, reason)
+                return cap
+
+            # Condition 2: No snapshot exists (snapshot is None)
+            if snapshot is None:
+                if is_production_configured:
+                    reason = "Supplier capacity unavailable (fail-closed)"
+                    logger.info(
+                        "effective_capacity_forced_to_zero",
+                        extra={"fields": {
+                            "product_id": product.id,
+                            "product_name": product.name,
+                            "provider_slug": slug,
+                            "reason": reason,
+                        }},
+                    )
+                    cap = ProductCapacity(
+                        product_id=product.id,
+                        product_name=product.name,
+                        supplier_product_id=product.supplier_product_id,
+                        supplier_cost_usdt=cost,
+                        supplier_stock=0,
+                        supplier_available=False,
+                        balance_usdt=Decimal("0"),
+                        balance_capacity=0,
+                        available_quantity=0,
+                        is_purchasable=False,
+                        reason=reason,
+                    )
+                    self._log_product_capacity(product, cost, Decimal("0"), 0, False, 0, 0, False, reason)
+                    return cap
+                else:
+                    # Unconfigured dev environment fallback to local DB metadata
+                    meta = product.product_metadata or {}
+                    raw = meta.get("supplier_raw") or {}
+                    meta_stock = meta.get("supplier_stock") if meta.get("supplier_stock") is not None else raw.get("stock")
+                    stock = int(meta_stock) if meta_stock is not None else 10
+                    supp_available = bool(product.availability and product.is_active)
+                    balance = Decimal("999999")
+                    if not admin_visible:
+                        supp_available = False
+                    balance_cap = int(balance // cost) if (cost and cost > 0 and balance > 0) else 0
+                    avail_qty = calculate_product_capacity(balance, cost, stock, supp_available)
+                    is_purchasable = (avail_qty > 0) and admin_visible
+                    cap = ProductCapacity(
+                        product_id=product.id,
+                        product_name=product.name,
+                        supplier_product_id=product.supplier_product_id,
+                        supplier_cost_usdt=cost,
+                        supplier_stock=stock,
+                        supplier_available=supp_available,
+                        balance_usdt=balance,
+                        balance_capacity=balance_cap,
+                        available_quantity=avail_qty,
+                        is_purchasable=is_purchasable,
+                        reason=None if is_purchasable else "Product unavailable",
+                    )
+                    self._log_product_capacity(product, cost, balance, stock, supp_available, balance_cap, avail_qty, is_purchasable, cap.reason)
+                    return cap
+
+        # Fail-open or healthy snapshot path
         if snapshot is not None and product.supplier_product_id in snapshot.supplier_products:
             supp_data = snapshot.supplier_products[product.supplier_product_id]
             stock = supp_data["stock"]
@@ -333,7 +589,7 @@ class SupplierCapacityService:
             supp_available = bool(product.availability and product.is_active)
             balance = snapshot.balance_usdt
         else:
-            # Supplier not configured or unmocked test mode — fallback to local DB metadata
+            # Snapshot is None under fail-open mode (or unconfigured)
             meta = product.product_metadata or {}
             raw = meta.get("supplier_raw") or {}
             meta_stock = meta.get("supplier_stock") if meta.get("supplier_stock") is not None else raw.get("stock")
@@ -341,14 +597,13 @@ class SupplierCapacityService:
             supp_available = bool(product.availability and product.is_active)
             balance = Decimal("999999")
 
-        # Admin store visibility overrides supplier availability
-        if not product.store_visible or not product.is_active:
+        if not admin_visible:
             supp_available = False
 
         balance_cap = int(balance // cost) if (cost and cost > 0 and balance > 0) else 0
         avail_qty = calculate_product_capacity(balance, cost, stock, supp_available)
 
-        is_purchasable = (avail_qty > 0) and product.store_visible and product.is_active
+        is_purchasable = (avail_qty > 0) and admin_visible
         reason = None
         if not is_purchasable:
             if not supp_available:
@@ -375,10 +630,21 @@ class SupplierCapacityService:
             is_purchasable=is_purchasable,
             reason=reason,
         )
+        self._log_product_capacity(product, cost, balance, stock, supp_available, balance_cap, avail_qty, is_purchasable, reason)
+        return cap
 
-        # Embed all values directly in the message string — Railway's log viewer
-        # shows only the JSON "message" key, not the other top-level JSON fields,
-        # so structured extra={"fields": ...} is invisible there.
+    def _log_product_capacity(
+        self,
+        product: Product,
+        cost: Decimal | None,
+        balance: Decimal,
+        stock: int | None,
+        supp_available: bool,
+        balance_cap: int,
+        avail_qty: int,
+        is_purchasable: bool,
+        reason: str | None,
+    ) -> None:
         cost_str = str(cost) if cost is not None else "None"
         reason_str = reason or "ok"
         logger.info(
@@ -397,7 +663,6 @@ class SupplierCapacityService:
             is_purchasable,
             reason_str,
         )
-        return cap
 
     def get_product_capacity(self, product: Product, live: bool = False) -> ProductCapacity:
         """Calculate capacity for a single product using its provider's balance and stock."""

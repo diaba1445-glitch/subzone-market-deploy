@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import logging
 import re
 import threading
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+
+logger = logging.getLogger(__name__)
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -178,14 +181,43 @@ class OrderService:
         self, product: Product, quantity: int, supplier_provider: SupplierProvider | None = None
     ) -> None:
         """Pre-flight check: verify supplier capacity (balance & stock) before accepting checkout or payment."""
-        if not self.settings.preflight_supplier_balance_check or not self.settings.supplier_is_configured():
+        if not self.settings.preflight_supplier_balance_check:
             return
 
-        from .capacity import SupplierCapacityService
+        from .capacity import SupplierCapacityService, is_supplier_network_error
         capacity_svc = SupplierCapacityService(self.db, self.settings, supplier_provider=supplier_provider or self.supplier_provider)
-        capacity = capacity_svc.get_product_capacity(product, live=True)
+        slug = capacity_svc._RESELLER_SLUG if capacity_svc._is_reseller_product(product) else capacity_svc._INSIGHTX_SLUG
+        if not capacity_svc._is_provider_configured(slug):
+            return
+
+        try:
+            capacity = capacity_svc.get_product_capacity(product, live=True)
+        except Exception as exc:
+            if is_supplier_network_error(exc) and self.settings.preflight_supplier_balance_fail_closed:
+                logger.warning(
+                    "order_preflight_supplier_capacity_failed",
+                    extra={"fields": {
+                        "product_id": product.id,
+                        "error_type": exc.__class__.__name__,
+                    }},
+                )
+                raise CheckoutError(
+                    "This product is temporarily out of stock or unavailable for instant delivery. "
+                    "Please try again shortly or contact support."
+                ) from exc
+            raise
 
         if not capacity.is_purchasable or capacity.available_quantity < quantity:
+            logger.warning(
+                "order_blocked_supplier_capacity_unverified",
+                extra={"fields": {
+                    "product_id": product.id,
+                    "requested_quantity": quantity,
+                    "available_quantity": capacity.available_quantity,
+                    "is_purchasable": capacity.is_purchasable,
+                    "reason": capacity.reason,
+                }},
+            )
             if capacity.available_quantity <= 0:
                 raise CheckoutError(
                     "This product is temporarily out of stock or unavailable for instant delivery. "
