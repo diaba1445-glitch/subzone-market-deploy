@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import Link from "next/link";
 import { formatMoney, cn } from "@/lib/utils";
 import { Card } from "@/components/ui/Card";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -9,8 +10,8 @@ import {
   TrendingUp,
   TrendingDown,
   ShoppingCart,
-  AlertOctagon,
-  CheckCircle2,
+  Users,
+  ArrowRight,
 } from "lucide-react";
 
 export interface PrimaryKpiData {
@@ -26,23 +27,25 @@ export interface PrimaryKpiData {
   failedOrders: number;
   grossRevenueStore: string;
   netRevenueStore: string;
-  // Action required items
-  actionRequiredCount: number;
-  pendingApprovalsCount: number;
-  providerErrorsCount: number;
-  lowBalanceCount: number;
+  // Customers metrics
+  totalCustomers: number;
+  activeCustomers: number;
+  newCustomers30d: number;
+  // Optional action required metrics
+  actionRequiredCount?: number;
+  pendingApprovalsCount?: number;
+  providerErrorsCount?: number;
+  lowBalanceCount?: number;
 }
 
 interface PrimaryKpiCardsProps {
   data: PrimaryKpiData | null;
   isLoading: boolean;
-  onActionClick?: () => void;
 }
 
 export function PrimaryKpiCards({
   data,
   isLoading,
-  onActionClick,
 }: PrimaryKpiCardsProps) {
   if (isLoading || !data) {
     return (
@@ -86,7 +89,6 @@ export function PrimaryKpiCards({
   }
 
   const isProfitLoss = data.todayProfit < 0;
-  const hasActions = data.actionRequiredCount > 0;
 
   return (
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
@@ -94,7 +96,7 @@ export function PrimaryKpiCards({
       <Card className="border-slate-800/80 bg-slate-900/80 p-3 sm:p-4 flex flex-col justify-between shadow-lg">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Today's Revenue
+            Today&apos;s Revenue
           </span>
           <div className="w-7 h-7 rounded-lg bg-emerald-950/60 border border-emerald-800/40 flex items-center justify-center text-emerald-400 shrink-0">
             <DollarSign className="w-3.5 h-3.5" />
@@ -128,7 +130,7 @@ export function PrimaryKpiCards({
       <Card className="border-slate-800/80 bg-slate-900/80 p-3 sm:p-4 flex flex-col justify-between shadow-lg">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Today's Net Profit
+            Today&apos;s Net Profit
           </span>
           <div
             className={cn(
@@ -178,7 +180,7 @@ export function PrimaryKpiCards({
       <Card className="border-slate-800/80 bg-slate-900/80 p-3 sm:p-4 flex flex-col justify-between shadow-lg">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Today's Orders
+            Today&apos;s Orders
           </span>
           <div className="w-7 h-7 rounded-lg bg-slate-800 border border-slate-700/60 flex items-center justify-center text-slate-300 shrink-0">
             <ShoppingCart className="w-3.5 h-3.5" />
@@ -218,82 +220,38 @@ export function PrimaryKpiCards({
         </div>
       </Card>
 
-      {/* Card 4: Action Required (Replaced Customers for Operations focus) */}
-      <Card
-        onClick={onActionClick}
-        className={cn(
-          "border p-3 sm:p-4 flex flex-col justify-between shadow-lg cursor-pointer transition-all duration-200",
-          hasActions
-            ? "border-amber-500/30 bg-amber-950/20 hover:border-amber-500/50 hover:bg-amber-950/30"
-            : "border-slate-800/80 bg-slate-900/80 hover:border-slate-700"
-        )}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <span
-            className={cn(
-              "text-[11px] font-semibold uppercase tracking-wider",
-              hasActions ? "text-amber-400" : "text-slate-400"
-            )}
-          >
-            Action Required
-          </span>
-          <div
-            className={cn(
-              "w-7 h-7 rounded-lg border flex items-center justify-center shrink-0",
-              hasActions
-                ? "bg-amber-950/60 border-amber-800/60 text-amber-400"
-                : "bg-emerald-950/60 border-emerald-800/60 text-emerald-400"
-            )}
-          >
-            {hasActions ? (
-              <AlertOctagon className="w-3.5 h-3.5" />
-            ) : (
-              <CheckCircle2 className="w-3.5 h-3.5" />
-            )}
-          </div>
-        </div>
-
-        <div className="my-1.5 flex items-baseline gap-2">
-          <div
-            className={cn(
-              "text-xl sm:text-2xl font-extrabold tracking-tight font-mono",
-              hasActions ? "text-amber-400" : "text-emerald-400"
-            )}
-          >
-            {data.actionRequiredCount}
-          </div>
-          <span className="text-xs text-slate-400">
-            {hasActions ? "items need review" : "all clear"}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5 text-[10px] text-slate-400 pt-1 border-t border-slate-800/60 truncate">
-          {hasActions ? (
-            <>
-              {data.pendingApprovalsCount > 0 && (
-                <span>{data.pendingApprovalsCount} Approvals</span>
-              )}
-              {data.pendingOrders > 0 && (
-                <span>• {data.pendingOrders} Orders</span>
-              )}
-              {data.failedOrders > 0 && (
-                <span className="text-rose-400 font-medium">
-                  • {data.failedOrders} Failed
-                </span>
-              )}
-              {data.providerErrorsCount + data.lowBalanceCount > 0 && (
-                <span className="text-amber-400">
-                  • {data.providerErrorsCount + data.lowBalanceCount} Providers
-                </span>
-              )}
-            </>
-          ) : (
-            <span className="text-emerald-400 font-medium">
-              No pending issues
+      {/* Card 4: Total Customers */}
+      <Link href="/customers" className="block group h-full">
+        <Card className="border-slate-800/80 bg-slate-900/80 p-3 sm:p-4 flex flex-col justify-between shadow-lg h-full transition-all duration-200 group-hover:border-indigo-500/50 group-hover:bg-slate-900 cursor-pointer">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 group-hover:text-indigo-300 transition-colors">
+              Total Customers
             </span>
-          )}
-        </div>
-      </Card>
+            <div className="w-7 h-7 rounded-lg bg-indigo-950/60 border border-indigo-800/40 flex items-center justify-center text-indigo-400 shrink-0 group-hover:border-indigo-600/60 group-hover:text-indigo-300 transition-colors">
+              <Users className="w-3.5 h-3.5" />
+            </div>
+          </div>
+
+          <div className="my-1.5 flex items-baseline gap-2">
+            <div className="text-xl sm:text-2xl font-extrabold text-white tracking-tight font-mono">
+              {data.totalCustomers.toLocaleString()}
+            </div>
+            <span className="text-xs text-slate-400">
+              ({data.activeCustomers} active)
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-800/60">
+            <span className="text-emerald-400 font-medium text-[10px]">
+              +{data.newCustomers30d} new (30d)
+            </span>
+            <span className="text-indigo-400/80 group-hover:text-indigo-300 text-[10px] font-medium inline-flex items-center gap-0.5 transition-colors">
+              <span>Directory</span>
+              <ArrowRight className="w-2.5 h-2.5" />
+            </span>
+          </div>
+        </Card>
+      </Link>
     </div>
   );
 }

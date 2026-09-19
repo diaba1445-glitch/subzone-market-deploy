@@ -13,10 +13,6 @@ import { getPendingApprovalsCount } from "@/lib/api/approvals";
 import { getPendingDraftsCount } from "@/lib/api/broadcast";
 import { DashboardHeader } from "@/components/dashboard/DashboardHeader";
 import { PrimaryKpiCards, PrimaryKpiData } from "@/components/dashboard/PrimaryKpiCards";
-import {
-  NeedsAttentionSection,
-  AttentionItem,
-} from "@/components/dashboard/NeedsAttentionSection";
 import { QuickActionsBar } from "@/components/dashboard/QuickActionsBar";
 import { RecentOrdersCard } from "@/components/dashboard/RecentOrdersCard";
 import { CompactProviderStatus } from "@/components/dashboard/CompactProviderStatus";
@@ -32,7 +28,6 @@ export default function DashboardOverviewPage() {
   const {
     data: overview,
     isLoading: isOverviewLoading,
-    isError: isOverviewError,
     refetch: refetchOverview,
     isFetching: isOverviewFetching,
   } = useQuery({
@@ -90,7 +85,6 @@ export default function DashboardOverviewPage() {
     data: walletsData,
     isLoading: isWalletsLoading,
     isError: isWalletsError,
-    refetch: refetchWallets,
     isFetching: isWalletsFetching,
   } = useQuery({
     queryKey: ["providers", "wallets"],
@@ -158,7 +152,7 @@ export default function DashboardOverviewPage() {
   // UTC Date Calculations
   const now = new Date();
   const todayUtc = now.toISOString().split("T")[0];
-  const yesterday = new Date(Date.now() - 86400000);
+  const yesterday = new Date(now.getTime() - 86400000);
   const yesterdayUtc = yesterday.toISOString().split("T")[0];
   const formattedToday = now.toLocaleDateString("en-US", {
     weekday: "short",
@@ -231,89 +225,15 @@ export default function DashboardOverviewPage() {
         failedOrders: overview.failed_orders,
         grossRevenueStore: overview.gross_revenue,
         netRevenueStore: overview.net_revenue,
+        totalCustomers: overview.total_customers,
+        activeCustomers: overview.active_customers,
+        newCustomers30d: overview.new_customers_last_30d,
         actionRequiredCount,
         pendingApprovalsCount,
         providerErrorsCount,
         lowBalanceCount,
       }
     : null;
-
-  // Build Attention Items list in operational severity priority:
-  // 1. Provider Disconnected (danger)
-  // 2. Failed Orders (danger)
-  // 3. Pending Orders (warning)
-  // 4. Low Supplier Balance (warning)
-  // 5. Pending Catalog Approvals (warning)
-  // 6. Pending Broadcast Drafts (info)
-  const attentionItems: AttentionItem[] = [
-    {
-      id: "provider_errors",
-      count: providerErrorsCount,
-      title: "Provider API Disconnected",
-      description: "Supplier bot connection failed or timed out",
-      severity: "danger",
-      actionLabel: "Check Wallets →",
-      href: "#provider-status",
-      onClick: () => {
-        const el = document.getElementById("provider-status");
-        if (el) el.scrollIntoView({ behavior: "smooth" });
-      },
-    },
-    {
-      id: "failed_orders",
-      count: failedOrdersCount,
-      title: "Failed Orders",
-      description: "Orders requiring inspection or retry",
-      severity: "danger",
-      actionLabel: "Inspect →",
-      href: "/orders?status=FAILED",
-    },
-    {
-      id: "pending_orders",
-      count: pendingOrdersCount,
-      title: "Pending Orders",
-      description: "Orders in payment or fulfillment workflow",
-      severity: "warning",
-      actionLabel: "View Orders →",
-      href: "/orders",
-    },
-    {
-      id: "low_balances",
-      count: lowBalanceCount,
-      title: "Low Supplier Balance",
-      description: "Insufficient balance for automated dispatches",
-      severity: "warning",
-      actionLabel: "Review →",
-      href: "#provider-status",
-      onClick: () => {
-        const el = document.getElementById("provider-status");
-        if (el) el.scrollIntoView({ behavior: "smooth" });
-      },
-    },
-    {
-      id: "approvals",
-      count: pendingApprovalsCount,
-      title: "Pending Catalog Approvals",
-      description: "Supplier catalog changes waiting for review",
-      severity: "warning",
-      actionLabel: "Review →",
-      href: "/approvals",
-    },
-    {
-      id: "broadcast_drafts",
-      count: pendingBroadcastsCount,
-      title: "Pending Broadcast Drafts",
-      description: "Automated event announcements waiting for approval",
-      severity: "info",
-      actionLabel: "Review Drafts →",
-      href: "/broadcast",
-    },
-  ];
-
-  const handleScrollToNeedsAttention = () => {
-    const el = document.getElementById("needs-attention");
-    if (el) el.scrollIntoView({ behavior: "smooth" });
-  };
 
   return (
     <div className="space-y-4 sm:space-y-5">
@@ -325,31 +245,26 @@ export default function DashboardOverviewPage() {
         onRefreshAll={handleRefreshAll}
       />
 
-      {/* 2. PRIMARY KPI ROW (4 INFORMATION-DENSE CARDS) */}
+      {/* 2. PRIMARY KPI ROW (4 SYMMETRIC CARDS: REVENUE, PROFIT, ORDERS, CUSTOMERS) */}
       <PrimaryKpiCards
         data={kpiData}
         isLoading={isOverviewLoading || isSalesLoading}
-        onActionClick={handleScrollToNeedsAttention}
       />
 
-      {/* 3. NEEDS ATTENTION SECTION */}
-      <div id="needs-attention">
-        <NeedsAttentionSection items={attentionItems} />
-      </div>
-
-      {/* 4. QUICK ACTIONS BAR */}
+      {/* 3. QUICK ACTIONS BAR */}
       <QuickActionsBar
         pendingApprovalsCount={pendingApprovalsCount}
         pendingBroadcastsCount={pendingBroadcastsCount}
       />
 
-      {/* 5. OPERATIONAL CORE: RECENT ORDERS (65%) + PROVIDER HEALTH (35%) */}
+      {/* 4. OPERATIONAL CORE: RECENT ORDERS (65%) + PROVIDER HEALTH (35%) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* Left 65%: Recent Orders Table */}
         <div className="lg:col-span-7 xl:col-span-8">
           <RecentOrdersCard
             orders={ordersData?.items || []}
             totalOrders={overview?.total_orders || ordersData?.total || 0}
+            failedOrdersCount={overview?.failed_orders || 0}
             isLoading={isOrdersLoading}
             isError={isOrdersError}
             onRetry={() => refetchOrders()}

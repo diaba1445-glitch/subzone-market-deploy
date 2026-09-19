@@ -14,6 +14,7 @@ import { ShoppingCart, ArrowRight, User, AlertTriangle } from "lucide-react";
 interface RecentOrdersCardProps {
   orders: AdminOrderListItem[];
   totalOrders: number;
+  failedOrdersCount?: number;
   isLoading: boolean;
   isError: boolean;
   onRetry?: () => void;
@@ -57,6 +58,7 @@ function getFulfillmentBadge(
 export function RecentOrdersCard({
   orders,
   totalOrders,
+  failedOrdersCount = 0,
   isLoading,
   isError,
   onRetry,
@@ -66,7 +68,7 @@ export function RecentOrdersCard({
   return (
     <Card className="border-slate-800/80 bg-slate-900/80 shadow-xl flex flex-col h-full">
       <CardHeader className="p-3.5 sm:p-4 pb-3 border-b border-slate-800/80 flex flex-row items-center justify-between space-y-0">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <div className="w-6 h-6 rounded-md bg-emerald-950/60 border border-emerald-800/40 flex items-center justify-center text-emerald-400">
             <ShoppingCart className="w-3.5 h-3.5" />
           </div>
@@ -76,6 +78,16 @@ export function RecentOrdersCard({
           <span className="text-[10px] text-slate-400 font-mono">
             (latest {orders.length})
           </span>
+          {failedOrdersCount > 0 && (
+            <Link
+              href="/orders?status=FAILED"
+              className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/30 hover:bg-rose-500/30 transition-colors flex items-center gap-1"
+              title="Inspect failed orders requiring operator retry or inspection"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
+              <span>{failedOrdersCount} Failed</span>
+            </Link>
+          )}
         </div>
 
         <Link
