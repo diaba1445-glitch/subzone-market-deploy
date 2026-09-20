@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..admin_dependencies import get_current_admin
 from ..db import get_db
-from ..models import AdminUser, Giveaway, GiveawayWinner, User
+from ..models import AdminUser, Giveaway, GiveawayTicket, GiveawayWinner, User
 from ..services.admin_audit import log_admin_audit
 from ..services.giveaway_service import GiveawayService, MIN_TICKETS, MAX_TICKETS, MIN_WINNERS, MAX_WINNERS
 from ..state_machine import GiveawayStatus, InvalidTransition, validate_giveaway_transition
@@ -83,6 +83,7 @@ class AdminGiveawayDetailResponse(BaseModel):
     auto_broadcast_winners: bool = True
     ticket_count: int
     winner_count: int
+    winning_ticket_numbers: list[int] = Field(default_factory=list, description="Pre-selected winning ticket numbers")
     starts_at: datetime | None
     ends_at: datetime | None
     ended_at: datetime | None
@@ -91,6 +92,24 @@ class AdminGiveawayDetailResponse(BaseModel):
     updated_at: datetime
     statistics: AdminGiveawayStatisticsResponse
     allowed_transitions: list[str]
+
+
+class AdminGiveawayTicketItem(BaseModel):
+    id: int
+    number: int
+    is_winner: bool
+    is_claimed: bool
+    claimed_by_user_id: int | None = None
+    claimed_by_username: str | None = None
+    claimed_by_telegram_id: int | None = None
+    claimed_at: datetime | None = None
+
+
+class AdminGiveawayTicketsResponse(BaseModel):
+    giveaway_id: int
+    tickets: list[AdminGiveawayTicketItem]
+    winning_ticket_numbers: list[int]
+    total: int
 
 
 class AdminGiveawayCreateRequest(BaseModel):
@@ -164,7 +183,19 @@ def _build_list_item(gw: Giveaway, winners_claimed: int) -> AdminGiveawayListIte
     )
 
 
-def _build_detail_response(gw: Giveaway, stats: Any) -> AdminGiveawayDetailResponse:
+def _build_detail_response(gw: Giveaway, stats: Any, db: Session | None = None) -> AdminGiveawayDetailResponse:
+    winning_numbers: list[int] = []
+    if db is not None:
+        winning_numbers = list(
+            db.scalars(
+                select(GiveawayTicket.number)
+                .where(GiveawayTicket.giveaway_id == gw.id, GiveawayTicket.is_winner.is_(True))
+                .order_by(GiveawayTicket.number.asc())
+            )
+        )
+    elif hasattr(gw, "tickets") and gw.tickets:
+        winning_numbers = sorted([t.number for t in gw.tickets if t.is_winner])
+
     return AdminGiveawayDetailResponse(
         id=gw.id,
         name=gw.name,
@@ -177,6 +208,7 @@ def _build_detail_response(gw: Giveaway, stats: Any) -> AdminGiveawayDetailRespo
         auto_broadcast_winners=getattr(gw, "auto_broadcast_winners", True),
         ticket_count=gw.ticket_count,
         winner_count=gw.winner_count,
+        winning_ticket_numbers=winning_numbers,
         starts_at=gw.starts_at,
         ends_at=gw.ends_at,
         ended_at=gw.ended_at,
@@ -262,7 +294,7 @@ def get_giveaway(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Giveaway not found")
 
     stats = svc.get_giveaway_statistics(giveaway_id)
-    return _build_detail_response(gw, stats)
+    return _build_detail_response(gw, stats, db)
 
 
 @router.post("", response_model=AdminGiveawayDetailResponse, status_code=status.HTTP_201_CREATED,
@@ -303,7 +335,7 @@ def create_giveaway(
     )
 
     stats = svc.get_giveaway_statistics(gw.id)
-    return _build_detail_response(gw, stats)
+    return _build_detail_response(gw, stats, db)
 
 
 @router.patch("/{giveaway_id}", response_model=AdminGiveawayDetailResponse, summary="Giveaway lifecycle transition")
@@ -368,7 +400,7 @@ def patch_giveaway(
     )
 
     stats = svc.get_giveaway_statistics(gw.id)
-    return _build_detail_response(gw, stats)
+    return _build_detail_response(gw, stats, db)
 
 
 @router.get("/{giveaway_id}/winners", response_model=AdminGiveawayWinnersResponse, summary="List giveaway winners")
@@ -403,3 +435,49 @@ def list_giveaway_winners(
         ))
 
     return AdminGiveawayWinnersResponse(giveaway_id=giveaway_id, winners=items, total=len(items))
+
+
+@router.get("/{giveaway_id}/tickets", response_model=AdminGiveawayTicketsResponse, summary="List all giveaway tickets with winner and claim status")
+def list_giveaway_tickets(
+    giveaway_id: int,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> AdminGiveawayTicketsResponse:
+    svc = GiveawayService(db)
+    gw = svc.get_giveaway(giveaway_id)
+    if gw is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Giveaway not found")
+
+    ticket_rows = list(
+        db.scalars(
+            select(GiveawayTicket)
+            .where(GiveawayTicket.giveaway_id == giveaway_id)
+            .order_by(GiveawayTicket.number.asc())
+        )
+    )
+
+    items = []
+    winning_numbers = []
+    for t in ticket_rows:
+        if t.is_winner:
+            winning_numbers.append(t.number)
+        user = db.get(User, t.claimed_by_user_id) if t.claimed_by_user_id else None
+        items.append(
+            AdminGiveawayTicketItem(
+                id=t.id,
+                number=t.number,
+                is_winner=t.is_winner,
+                is_claimed=t.claimed_by_user_id is not None,
+                claimed_by_user_id=t.claimed_by_user_id,
+                claimed_by_username=user.username if user else None,
+                claimed_by_telegram_id=user.telegram_user_id if user else None,
+                claimed_at=t.claimed_at,
+            )
+        )
+
+    return AdminGiveawayTicketsResponse(
+        giveaway_id=giveaway_id,
+        tickets=items,
+        winning_ticket_numbers=winning_numbers,
+        total=len(items),
+    )

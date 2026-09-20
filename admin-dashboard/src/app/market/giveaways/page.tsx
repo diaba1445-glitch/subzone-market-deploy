@@ -17,9 +17,14 @@ import {
   Flame,
   Tag,
   Ticket,
+  Share2,
+  Copy,
+  Check,
+  Zap,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useTelegram } from "@/context/TelegramContext";
+import { safeCopyToClipboard } from "@/lib/clipboard";
 import {
   getMarketGiveaways,
   getMarketGiveawayDetail,
@@ -35,7 +40,7 @@ import { PromoRedeemModal } from "@/components/market/PromoRedeemModal";
 import { EventsSubNav } from "@/components/market/EventsSubNav";
 
 export default function GiveawaysPage() {
-  const { t, isRTL, haptic, isReady } = useTelegram();
+  const { t, isRTL, haptic, isReady, user, openTelegramLink } = useTelegram();
   const [giveaways, setGiveaways] = useState<MarketGiveaway[]>([]);
   const [selectedGiveaway, setSelectedGiveaway] = useState<MarketGiveawayDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -43,6 +48,8 @@ export default function GiveawaysPage() {
   const [pickResult, setPickResult] = useState<GiveawayPickResult | null>(null);
   const [cooldownSeconds, setCooldownSeconds] = useState<number>(0);
   const [isRedeemOpen, setIsRedeemOpen] = useState(false);
+  const [imgError, setImgError] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   const { data: boxesInfo } = useQuery({
     queryKey: ["market", "referrals", "boxes"],
@@ -62,6 +69,7 @@ export default function GiveawaysPage() {
         const detail = await getMarketGiveawayDetail(list[0].id);
         setSelectedGiveaway(detail);
         setCooldownSeconds(detail.remaining_cooldown_seconds || 0);
+        setImgError(false);
       } else {
         setSelectedGiveaway(null);
       }
@@ -100,11 +108,34 @@ export default function GiveawaysPage() {
       setSelectedGiveaway(detail);
       setCooldownSeconds(detail.remaining_cooldown_seconds || 0);
       setPickResult(null);
+      setImgError(false);
     } catch (err) {
       console.error("Failed to load giveaway detail:", err);
     } finally {
       setLoading(false);
     }
+  };
+
+  const referralLink = user?.id ? `https://t.me/SubZonemarket_bot?start=ref_${user.id}` : "";
+
+  const handleCopyLink = () => {
+    if (!referralLink) return;
+    haptic.notification("success");
+    safeCopyToClipboard(referralLink);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2500);
+  };
+
+  const handleShareTelegram = () => {
+    if (!referralLink) return;
+    haptic.impact("medium");
+    const shareText = encodeURIComponent(
+      isRTL
+        ? "🎁 سحب مجاني على اشتراكات بريميوم في متجر ساب زون! اختر رقمك المحظوظ الآن:"
+        : "🎁 Free Giveaway for premium subscriptions on SubZone! Pick your lucky number now:"
+    );
+    const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(referralLink)}&text=${shareText}`;
+    openTelegramLink(shareUrl);
   };
 
   const handlePickTicket = async (ticketNumber: number) => {
@@ -178,10 +209,17 @@ export default function GiveawaysPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs font-bold shadow-inner">
+            <button
+              onClick={() => {
+                haptic.impact("light");
+                setIsRedeemOpen(true);
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 text-amber-300 text-xs font-bold shadow-inner transition cursor-pointer"
+              title={isRTL ? "تذاكر السحب المتاحة" : "Available giveaway tickets"}
+            >
               <Ticket className="w-3.5 h-3.5" />
-              <span>{giveawayTickets}</span>
-            </div>
+              <span>{giveawayTickets} {isRTL ? "تذكرة" : "Tickets"}</span>
+            </button>
             <button
               onClick={() => {
                 haptic.impact("light");
@@ -256,15 +294,17 @@ export default function GiveawaysPage() {
             <div className="relative overflow-hidden rounded-3xl bg-slate-900/80 border border-white/10 p-4 shadow-xl">
               <div className="flex gap-3.5 items-center">
                 <div className="relative w-16 h-16 rounded-2xl overflow-hidden bg-slate-800 border border-white/10 shrink-0 flex items-center justify-center">
-                  {selectedGiveaway.prize_image_url ? (
-                    <Image
+                  {!imgError && selectedGiveaway.prize_image_url ? (
+                    <img
                       src={selectedGiveaway.prize_image_url}
                       alt={selectedGiveaway.prize_name}
-                      fill
-                      className="object-cover"
+                      className="w-full h-full object-cover"
+                      onError={() => setImgError(true)}
                     />
                   ) : (
-                    <Gift className="w-8 h-8 text-amber-400" />
+                    <div className="w-full h-full bg-gradient-to-tr from-amber-500/20 via-orange-500/20 to-amber-500/10 flex items-center justify-center text-amber-400">
+                      <Gift className="w-8 h-8" />
+                    </div>
                   )}
                 </div>
 
@@ -361,50 +401,190 @@ export default function GiveawaysPage() {
               </div>
             )}
 
-            {/* Interactive Number Matrix */}
-            <div className="rounded-3xl bg-slate-900/60 border border-white/5 p-4">
-              <div className="flex items-center justify-between mb-3">
+            {/* Real-time Player Status Strip */}
+            <div className="p-3.5 rounded-2xl bg-slate-900/90 border border-white/5 flex items-center justify-between gap-3 text-xs shadow-inner">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="relative flex h-2.5 w-2.5 shrink-0">
+                  <span
+                    className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                      cooldownSeconds > 0 && giveawayTickets === 0
+                        ? "bg-amber-400"
+                        : "bg-emerald-400"
+                    }`}
+                  />
+                  <span
+                    className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
+                      cooldownSeconds > 0 && giveawayTickets === 0
+                        ? "bg-amber-500"
+                        : "bg-emerald-500"
+                    }`}
+                  />
+                </span>
+                <p className="font-semibold text-slate-200 truncate">
+                  {cooldownSeconds > 0 && giveawayTickets === 0
+                    ? isRTL
+                      ? `فترة انتظار (${formatTime(cooldownSeconds)}) — استخدم تذكرة للتخطي`
+                      : `Cooldown (${formatTime(cooldownSeconds)}) — use a ticket to skip`
+                    : giveawayTickets > 0
+                    ? isRTL
+                      ? `لديك ${giveawayTickets} تذكرة إضافية جاهزة للمشاركة الفورية`
+                      : `You have ${giveawayTickets} bonus tickets ready for instant picks`
+                    : isRTL
+                    ? "محاولتك المجانية جاهزة الآن! اختر رقمك المحظوظ"
+                    : "1 Free Pick Available! Tap any open number to test luck"}
+                </p>
+              </div>
+
+              {cooldownSeconds > 0 && giveawayTickets === 0 && (
+                <button
+                  onClick={() => {
+                    haptic.impact("light");
+                    setIsRedeemOpen(true);
+                  }}
+                  className="text-amber-400 hover:text-amber-300 font-bold underline shrink-0 text-[11px]"
+                >
+                  {isRTL ? "إدخال كود" : "Redeem Code"}
+                </button>
+              )}
+            </div>
+
+            {/* Interactive Number Matrix (5 Columns) */}
+            <div className="rounded-3xl bg-slate-900/60 border border-white/5 p-4 shadow-xl">
+              <div className="flex items-center justify-between mb-3.5">
                 <h3 className="text-xs font-bold text-slate-300 flex items-center gap-2">
                   <Sparkles className="w-3.5 h-3.5 text-amber-400" />
                   <span>{t("pick_number")} (01 - {totalTickets.toString().padStart(2, "0")})</span>
                 </h3>
                 <span className="text-[11px] text-slate-500">
-                  {isRTL ? "اضغط على أي رقم متاح للتجربة" : "Tap an open number to pick"}
+                  {isRTL ? "اضغط على أي رقم متاح" : "Tap an open number"}
                 </span>
               </div>
 
-              <div className="grid grid-cols-5 sm:grid-cols-6 md:grid-cols-10 gap-2">
+              <div className="grid grid-cols-5 gap-2.5">
                 {Array.from({ length: totalTickets }, (_, i) => i + 1).map((num) => {
                   const isClaimed = claimedSet.has(num);
                   const isCurrentPicking = pickingTicket === num;
-                  const isLocked = cooldownSeconds > 0 || isClaimed || selectedGiveaway.is_winner;
+                  const isLocked = (cooldownSeconds > 0 && giveawayTickets === 0) || isClaimed || selectedGiveaway.is_winner;
 
                   return (
                     <button
                       key={num}
                       onClick={() => !isLocked && handlePickTicket(num)}
                       disabled={isLocked || pickingTicket !== null}
-                      className={`relative aspect-square rounded-xl text-xs font-mono font-bold flex flex-col items-center justify-center transition-all ${
+                      className={`relative aspect-[1/1] sm:aspect-[1.1/1] rounded-2xl text-xs font-mono font-bold flex flex-col items-center justify-center p-2 transition-all ${
                         isClaimed
-                          ? "bg-slate-950/40 text-slate-600 border border-white/[0.02] cursor-not-allowed line-through"
+                          ? "bg-slate-950/40 text-slate-600 border border-white/[0.02] cursor-not-allowed opacity-40 line-through"
                           : isLocked
                           ? "bg-slate-900/80 text-slate-500 border border-white/5 cursor-not-allowed opacity-60"
-                          : "bg-gradient-to-b from-slate-800 to-slate-900 hover:from-amber-500/20 hover:to-orange-500/20 border border-white/10 hover:border-amber-400/50 text-white hover:text-amber-300 active:scale-95 shadow-sm"
+                          : "bg-gradient-to-b from-slate-800 to-slate-900 hover:from-amber-500/20 hover:to-orange-500/20 border border-white/10 hover:border-amber-400/50 text-white hover:text-amber-300 active:scale-95 shadow-md"
                       }`}
                     >
                       {isCurrentPicking ? (
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                        <RefreshCw className="w-4 h-4 animate-spin text-amber-400" />
                       ) : isClaimed ? (
                         <>
-                          <span>#{num.toString().padStart(2, "0")}</span>
-                          <Lock className="w-2.5 h-2.5 text-slate-600 mt-0.5" />
+                          <span className="text-sm">#{num.toString().padStart(2, "0")}</span>
+                          <span className="text-[9px] font-sans font-semibold text-slate-600 mt-1 flex items-center gap-0.5">
+                            <Lock className="w-2.5 h-2.5" />
+                            {isRTL ? "محجوز" : "TAKEN"}
+                          </span>
                         </>
                       ) : (
-                        <span>#{num.toString().padStart(2, "0")}</span>
+                        <>
+                          <span className="text-sm tracking-tight">#{num.toString().padStart(2, "0")}</span>
+                          <span className="text-[9px] font-sans font-semibold text-amber-400/80 mt-1">
+                            {isRTL ? "متاح" : "OPEN"}
+                          </span>
+                        </>
                       )}
                     </button>
                   );
                 })}
+              </div>
+            </div>
+
+            {/* Referral / Earn Extra Tickets Card */}
+            <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-indigo-950/30 via-slate-900 to-slate-950 p-4 border border-indigo-500/20 shadow-xl">
+              <div className="flex items-start gap-3 mb-3">
+                <div className="w-10 h-10 rounded-2xl bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
+                  <Share2 className="w-5 h-5" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <h4 className="font-bold text-white text-sm">
+                    {isRTL ? "احصل على تذاكر إضافية مجاناً" : "Get Free Instant Tickets"}
+                  </h4>
+                  <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                    {isRTL
+                      ? "شارك رابط دعوتك مع أصدقائك واحصل على تذكرة سحب فورية لتخطي فترة الانتظار والمشاركة مجدداً!"
+                      : "Invite friends to join SubZone and receive instant tickets to bypass cooldowns and pick again!"}
+                  </p>
+                </div>
+              </div>
+
+              {referralLink && (
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    onClick={handleShareTelegram}
+                    className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-gradient-to-r from-primary to-indigo-600 hover:from-primary/90 hover:to-indigo-500 text-white font-bold text-xs shadow-md shadow-primary/20 transition active:scale-[0.98]"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>{isRTL ? "مشاركة عبر تيليجرام" : "Share on Telegram"}</span>
+                  </button>
+
+                  <button
+                    onClick={handleCopyLink}
+                    className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-200 font-bold text-xs transition active:scale-[0.98]"
+                  >
+                    {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copied ? (isRTL ? "تم النسخ" : "Copied!") : (isRTL ? "نسخ الرابط" : "Copy Link")}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* How Giveaways Work (3-Step Guide) */}
+            <div className="rounded-3xl bg-slate-900/40 border border-white/5 p-4 text-xs space-y-3">
+              <h4 className="font-bold text-slate-300 flex items-center gap-2">
+                <HelpCircle className="w-4 h-4 text-amber-400" />
+                <span>{isRTL ? "كيف تعمل السحوبات والهدايا؟" : "How Giveaways Work"}</span>
+              </h4>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                <div className="p-3 rounded-2xl bg-slate-950/60 border border-white/5 space-y-1">
+                  <span className="font-bold text-amber-300 flex items-center gap-1">
+                    <span>1.</span>
+                    <span>{isRTL ? "اختر رقمك" : "Pick a Number"}</span>
+                  </span>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    {isRTL
+                      ? "لكل لاعب محاولة مجانية دورية كل ساعة لاختيار أي رقم مفتوح في السحب."
+                      : "Every player gets 1 free pick every cycle to test their luck on any open number."}
+                  </p>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-slate-950/60 border border-white/5 space-y-1">
+                  <span className="font-bold text-emerald-300 flex items-center gap-1">
+                    <span>2.</span>
+                    <span>{isRTL ? "فوز فوري" : "Instant Win"}</span>
+                  </span>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    {isRTL
+                      ? "إذا كان رقمك مطابقاً لتذكرة فائزة، تُضاف بيانات الاشتراك لحسابك فوراً في قسم طلباتي!"
+                      : "If your ticket hits a pre-selected winning number, credentials appear immediately in Orders!"}
+                  </p>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-slate-950/60 border border-white/5 space-y-1">
+                  <span className="font-bold text-indigo-300 flex items-center gap-1">
+                    <span>3.</span>
+                    <span>{isRTL ? "تخطَّ الانتظار" : "Skip Cooldown"}</span>
+                  </span>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    {isRTL
+                      ? "استخدم تذاكر الإحالة أو أدخل أكواد الهدايا لتخطي فترة الانتظار والمشاركة مجدداً فوراً."
+                      : "Use bonus tickets or redeem gift promo codes to skip cooldowns and play right away."}
+                  </p>
+                </div>
               </div>
             </div>
           </>

@@ -4,8 +4,13 @@ import React, { useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getGiveaway, getGiveawayWinners } from "@/lib/api/giveaways";
-import { AdminGiveawayDetail, AdminGiveawayWinnerItem } from "@/types/models";
+import { getGiveaway, getGiveawayWinners, getGiveawayTickets } from "@/lib/api/giveaways";
+import {
+  AdminGiveawayDetail,
+  AdminGiveawayWinnerItem,
+  AdminGiveawayTicketItem,
+  AdminGiveawayTicketsResponse,
+} from "@/types/models";
 import { formatDate } from "@/lib/utils";
 import { getGiveawayStatusBadgeVariant } from "../page";
 import { GiveawayActionDialog, GiveawayActionType } from "@/components/giveaways/GiveawayActionDialog";
@@ -33,6 +38,11 @@ import {
   ExternalLink,
   AlertTriangle,
   MessageSquareText,
+  Sparkles,
+  LayoutGrid,
+  List,
+  Lock,
+  Check,
 } from "lucide-react";
 
 export default function GiveawayDetailPage() {
@@ -43,6 +53,11 @@ export default function GiveawayDetailPage() {
   // Action dialog state
   const [activeAction, setActiveAction] = useState<GiveawayActionType | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
+
+  // Ticket Pool Filters & View Modes
+  const [ticketFilter, setTicketFilter] = useState<"ALL" | "WINNERS" | "CLAIMED" | "AVAILABLE">("ALL");
+  const [viewMode, setViewMode] = useState<"GRID" | "TABLE">("GRID");
+  const [selectedTicket, setSelectedTicket] = useState<AdminGiveawayTicketItem | null>(null);
 
   // 1. Fetch Giveaway Detail with statistics & allowed transitions
   const {
@@ -69,10 +84,25 @@ export default function GiveawayDetailPage() {
     enabled: !isNaN(giveawayId) && giveawayId > 0,
   });
 
+  // 3. Fetch Full Ticket Pool Inventory
+  const {
+    data: ticketsData,
+    isLoading: isTicketsLoading,
+    refetch: refetchTickets,
+  } = useQuery<AdminGiveawayTicketsResponse>({
+    queryKey: ["giveaway", giveawayId, "tickets"],
+    queryFn: () => getGiveawayTickets(giveawayId),
+    enabled: !isNaN(giveawayId) && giveawayId > 0,
+  });
+
   const winners = winnersData?.winners ?? [];
+  const tickets = ticketsData?.tickets ?? [];
+  const winningNumbers = giveaway?.winning_ticket_numbers ?? ticketsData?.winning_ticket_numbers ?? [];
 
   const handleActionSuccess = () => {
     queryClient.invalidateQueries({ queryKey: ["giveaway", giveawayId] });
+    queryClient.invalidateQueries({ queryKey: ["giveaway", giveawayId, "winners"] });
+    queryClient.invalidateQueries({ queryKey: ["giveaway", giveawayId, "tickets"] });
     queryClient.invalidateQueries({ queryKey: ["giveaways"] });
     setSuccessNotice("Giveaway lifecycle state updated successfully.");
     setTimeout(() => setSuccessNotice(null), 5000);
@@ -147,6 +177,7 @@ export default function GiveawayDetailPage() {
             onClick={() => {
               refetchGw();
               refetchWinners();
+              refetchTickets();
             }}
             disabled={isGwFetching}
             className="h-8 px-2.5 text-slate-300 hover:text-white text-xs"
@@ -412,6 +443,132 @@ export default function GiveawayDetailPage() {
         </Card>
       </div>
 
+      {/* Pre-Selected Winning Numbers Spotlight Card */}
+      <Card className="border-amber-500/30 bg-gradient-to-br from-amber-950/20 via-slate-900 to-slate-900/90 shadow-xl shadow-amber-950/20 overflow-hidden">
+        <CardHeader className="border-b border-amber-500/20 bg-amber-500/5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-sm font-bold text-amber-300 flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-amber-400" />
+                <span>Pre-Selected Winning Ticket Numbers</span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                  {winningNumbers.length} Winner(s) in Pool
+                </span>
+              </CardTitle>
+              <CardDescription className="text-xs text-slate-400 mt-0.5">
+                These ticket numbers were cryptographically designated upon giveaway generation. Any participant who taps these numbers wins the prize instantly.
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-2 self-start sm:self-auto">
+              <Badge variant={stats.claimed_winners === stats.winner_count ? "success" : "neutral"} className="text-xs font-mono">
+                {stats.claimed_winners} / {stats.winner_count} Claimed
+              </Badge>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="p-5">
+          {isTicketsLoading && winningNumbers.length === 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {Array.from({ length: giveaway.winner_count || 3 }).map((_, i) => (
+                <Skeleton key={i} className="h-24 rounded-2xl" />
+              ))}
+            </div>
+          ) : winningNumbers.length === 0 ? (
+            <div className="text-center py-6 text-slate-500 text-xs">
+              No winning ticket numbers designated.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              {winningNumbers.map((num) => {
+                const ticket = tickets.find((t) => t.number === num);
+                const winner = winners.find((w) => w.ticket_id === num);
+                const isClaimed = ticket?.is_claimed || !!winner;
+                const winnerName = winner?.username
+                  ? `@${winner.username}`
+                  : winner?.telegram_user_id
+                  ? `TG: ${winner.telegram_user_id}`
+                  : ticket?.claimed_by_username
+                  ? `@${ticket.claimed_by_username}`
+                  : ticket?.claimed_by_telegram_id
+                  ? `TG: ${ticket.claimed_by_telegram_id}`
+                  : null;
+
+                return (
+                  <div
+                    key={num}
+                    className={`relative overflow-hidden rounded-2xl p-4 border transition-all ${
+                      isClaimed
+                        ? "bg-emerald-950/20 border-emerald-500/40 shadow-sm shadow-emerald-950/20"
+                        : "bg-gradient-to-br from-amber-500/10 via-slate-900 to-slate-950 border-amber-500/40 shadow-md shadow-amber-500/10"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <div
+                          className={`w-11 h-11 rounded-xl flex items-center justify-center font-mono font-black text-base shadow-inner ${
+                            isClaimed
+                              ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                              : "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                          }`}
+                        >
+                          #{num.toString().padStart(2, "0")}
+                        </div>
+                        <div>
+                          <span className="text-xs font-bold text-slate-200 flex items-center gap-1">
+                            <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                            Winning Ticket
+                          </span>
+                          <p className="text-[11px] text-slate-400 truncate max-w-[160px]">
+                            {giveaway.product_name || giveaway.name}
+                          </p>
+                        </div>
+                      </div>
+
+                      <span
+                        className={`text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full border ${
+                          isClaimed
+                            ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                            : "bg-amber-500/15 text-amber-300 border-amber-500/30 animate-pulse"
+                        }`}
+                      >
+                        {isClaimed ? "CLAIMED" : "UNCLAIMED"}
+                      </span>
+                    </div>
+
+                    <div className="mt-3 pt-2.5 border-t border-white/5 text-[11px]">
+                      {isClaimed ? (
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-400">Winner:</span>
+                          {winner?.user_id || ticket?.claimed_by_user_id ? (
+                            <Link
+                              href={`/customers/${winner?.user_id || ticket?.claimed_by_user_id}`}
+                              className="text-emerald-400 hover:text-emerald-300 hover:underline font-medium inline-flex items-center gap-1"
+                            >
+                              <span>{winnerName || `Customer #${winner?.user_id || ticket?.claimed_by_user_id}`}</span>
+                              <ChevronRight className="w-3 h-3" />
+                            </Link>
+                          ) : (
+                            <span className="text-emerald-300 font-medium">{winnerName || "Claimed"}</span>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between text-slate-400">
+                          <span>Status:</span>
+                          <span className="text-amber-300/90 font-medium flex items-center gap-1">
+                            <Sparkles className="w-3 h-3 text-amber-400" />
+                            <span>In Pool • Waiting for Player</span>
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
       {/* Prize Product & Campaign Attributes */}
       <Card className="border-slate-800 bg-slate-900/80">
         <CardHeader className="border-b border-slate-800/80">
@@ -492,6 +649,306 @@ export default function GiveawayDetailPage() {
             <div className="mt-3 p-3 bg-slate-950/60 rounded-xl border border-slate-800">
               <span className="text-[10px] text-slate-400 uppercase font-medium block mb-1">Description & Rules</span>
               <p className="text-slate-300 whitespace-pre-wrap">{giveaway.description}</p>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Ticket Pool Inventory Explorer (Matrix & List) */}
+      <Card className="border-slate-800 bg-slate-900/80 overflow-hidden">
+        <CardHeader className="border-b border-slate-800 bg-slate-950/30">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div>
+              <CardTitle className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                <Ticket className="w-4 h-4 text-emerald-400" />
+                <span>Ticket Pool Inventory & Matrix</span>
+                <Badge variant="neutral" className="text-xs font-mono">
+                  {tickets.length || giveaway.ticket_count} Total
+                </Badge>
+              </CardTitle>
+              <CardDescription className="text-xs text-slate-400">
+                Full inventory of all ticket numbers in this campaign pool with winner status and participant claims.
+              </CardDescription>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Filter Pills */}
+              <div className="flex items-center bg-slate-950/80 p-1 rounded-xl border border-slate-800 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setTicketFilter("ALL")}
+                  className={`px-2.5 py-1 rounded-lg font-medium transition ${
+                    ticketFilter === "ALL"
+                      ? "bg-slate-800 text-white shadow-sm"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  All ({tickets.length || giveaway.ticket_count})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTicketFilter("WINNERS")}
+                  className={`px-2.5 py-1 rounded-lg font-medium transition flex items-center gap-1 ${
+                    ticketFilter === "WINNERS"
+                      ? "bg-amber-500/20 text-amber-300 shadow-sm border border-amber-500/30"
+                      : "text-amber-400/80 hover:text-amber-300"
+                  }`}
+                >
+                  <Trophy className="w-3 h-3" />
+                  <span>Winning ({winningNumbers.length || giveaway.winner_count})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTicketFilter("CLAIMED")}
+                  className={`px-2.5 py-1 rounded-lg font-medium transition ${
+                    ticketFilter === "CLAIMED"
+                      ? "bg-slate-800 text-white shadow-sm"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Claimed ({tickets.filter((t) => t.is_claimed).length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTicketFilter("AVAILABLE")}
+                  className={`px-2.5 py-1 rounded-lg font-medium transition ${
+                    ticketFilter === "AVAILABLE"
+                      ? "bg-slate-800 text-white shadow-sm"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Open ({tickets.filter((t) => !t.is_claimed).length})
+                </button>
+              </div>
+
+              {/* View Mode Switcher */}
+              <div className="flex items-center bg-slate-950/80 p-1 rounded-xl border border-slate-800 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("GRID")}
+                  className={`p-1.5 rounded-lg transition ${
+                    viewMode === "GRID" ? "bg-slate-800 text-white" : "text-slate-400 hover:text-slate-200"
+                  }`}
+                  title="Grid Matrix View"
+                  aria-label="Grid Matrix View"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("TABLE")}
+                  className={`p-1.5 rounded-lg transition ${
+                    viewMode === "TABLE" ? "bg-slate-800 text-white" : "text-slate-400 hover:text-slate-200"
+                  }`}
+                  title="Table List View"
+                  aria-label="Table List View"
+                >
+                  <List className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </CardHeader>
+
+        <CardContent className="p-5">
+          {isTicketsLoading ? (
+            <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-10 gap-2">
+              {Array.from({ length: 20 }).map((_, i) => (
+                <Skeleton key={i} className="h-16 rounded-xl" />
+              ))}
+            </div>
+          ) : viewMode === "GRID" ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-10 gap-2.5">
+                {tickets
+                  .filter((t) => {
+                    if (ticketFilter === "WINNERS") return t.is_winner;
+                    if (ticketFilter === "CLAIMED") return t.is_claimed;
+                    if (ticketFilter === "AVAILABLE") return !t.is_claimed;
+                    return true;
+                  })
+                  .map((ticket) => {
+                    const isWinner = ticket.is_winner;
+                    const isClaimed = ticket.is_claimed;
+                    const isSelected = selectedTicket?.id === ticket.id;
+
+                    return (
+                      <button
+                        key={ticket.id}
+                        type="button"
+                        onClick={() => setSelectedTicket(isSelected ? null : ticket)}
+                        className={`relative rounded-xl p-3 flex flex-col items-center justify-center transition-all cursor-pointer ${
+                          isSelected
+                            ? "ring-2 ring-emerald-400 ring-offset-2 ring-offset-slate-950 scale-105 z-10"
+                            : "hover:scale-[1.03]"
+                        } ${
+                          isWinner && isClaimed
+                            ? "bg-emerald-950/40 border-2 border-emerald-500/70 text-emerald-300 shadow-md shadow-emerald-950/20"
+                            : isWinner
+                            ? "bg-amber-500/15 border-2 border-amber-500/80 text-amber-300 shadow-md shadow-amber-950/30 hover:border-amber-400 animate-pulse"
+                            : isClaimed
+                            ? "bg-slate-950/70 border border-slate-800/80 text-slate-500 opacity-60"
+                            : "bg-slate-950/40 hover:bg-slate-800/60 border border-slate-800/80 hover:border-slate-700 text-slate-300"
+                        }`}
+                      >
+                        <div className="flex items-center gap-1 font-mono font-bold text-sm">
+                          <span>#{ticket.number.toString().padStart(2, "0")}</span>
+                          {isWinner && <Trophy className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                        </div>
+                        <span className="text-[9px] font-mono mt-1 uppercase font-bold tracking-wider">
+                          {isWinner && isClaimed
+                            ? "WON"
+                            : isWinner
+                            ? "WINNER"
+                            : isClaimed
+                            ? "TAKEN"
+                            : "OPEN"}
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
+
+              {/* Selected Ticket Popover Card */}
+              {selectedTicket && (
+                <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-fadeIn">
+                  <div className="flex items-center gap-3">
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center font-mono font-bold text-sm ${
+                        selectedTicket.is_winner
+                          ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                          : "bg-slate-800 text-slate-300 border border-slate-700"
+                      }`}
+                    >
+                      #{selectedTicket.number.toString().padStart(2, "0")}
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-white text-sm">
+                          Ticket #{selectedTicket.number}
+                        </span>
+                        {selectedTicket.is_winner && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                            🏆 Winning Ticket
+                          </span>
+                        )}
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
+                            selectedTicket.is_claimed
+                              ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                              : "bg-slate-800 text-slate-400 border-slate-700"
+                          }`}
+                        >
+                          {selectedTicket.is_claimed ? "CLAIMED" : "AVAILABLE"}
+                        </span>
+                      </div>
+                      <p className="text-slate-400 text-xs mt-0.5">
+                        {selectedTicket.is_claimed ? (
+                          <>
+                            Claimed by{" "}
+                            {selectedTicket.claimed_by_user_id ? (
+                              <Link
+                                href={`/customers/${selectedTicket.claimed_by_user_id}`}
+                                className="text-emerald-400 hover:underline font-medium"
+                              >
+                                {selectedTicket.claimed_by_username
+                                  ? `@${selectedTicket.claimed_by_username}`
+                                  : selectedTicket.claimed_by_telegram_id
+                                  ? `TG: ${selectedTicket.claimed_by_telegram_id}`
+                                  : `Customer #${selectedTicket.claimed_by_user_id}`}
+                              </Link>
+                            ) : (
+                              "Anonymous Customer"
+                            )}
+                            {selectedTicket.claimed_at && ` on ${formatDate(selectedTicket.claimed_at)}`}
+                          </>
+                        ) : (
+                          "This ticket is open in the active pool and has not yet been selected by any player."
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setSelectedTicket(null)}
+                    className="h-7 px-2.5 text-xs text-slate-400 hover:text-white self-end sm:self-auto"
+                  >
+                    Close
+                  </Button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                    <th className="px-4 py-2.5">Ticket #</th>
+                    <th className="px-4 py-2.5">Type</th>
+                    <th className="px-4 py-2.5">Pool Status</th>
+                    <th className="px-4 py-2.5">Claimed By</th>
+                    <th className="px-4 py-2.5 text-right">Claimed At (UTC)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60 text-xs font-mono">
+                  {tickets
+                    .filter((t) => {
+                      if (ticketFilter === "WINNERS") return t.is_winner;
+                      if (ticketFilter === "CLAIMED") return t.is_claimed;
+                      if (ticketFilter === "AVAILABLE") return !t.is_claimed;
+                      return true;
+                    })
+                    .map((ticket) => (
+                      <tr key={ticket.id} className="hover:bg-slate-800/30 transition-colors">
+                        <td className="px-4 py-2.5 font-bold text-white">
+                          #{ticket.number.toString().padStart(2, "0")}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          {ticket.is_winner ? (
+                            <span className="inline-flex items-center gap-1 text-amber-300 font-sans font-bold text-[11px]">
+                              <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                              <span>Winning Ticket</span>
+                            </span>
+                          ) : (
+                            <span className="text-slate-500 font-sans text-[11px]">Standard</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <span
+                            className={`text-[10px] px-2 py-0.5 rounded-full border font-sans font-bold ${
+                              ticket.is_claimed
+                                ? "bg-emerald-950/60 text-emerald-300 border-emerald-800/50"
+                                : "bg-slate-800 text-slate-400 border-slate-700"
+                            }`}
+                          >
+                            {ticket.is_claimed ? "CLAIMED" : "AVAILABLE"}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 font-sans">
+                          {ticket.claimed_by_user_id ? (
+                            <Link
+                              href={`/customers/${ticket.claimed_by_user_id}`}
+                              className="text-slate-300 hover:text-white hover:underline text-[11px]"
+                            >
+                              {ticket.claimed_by_username
+                                ? `@${ticket.claimed_by_username}`
+                                : ticket.claimed_by_telegram_id
+                                ? `TG: ${ticket.claimed_by_telegram_id}`
+                                : `Customer #${ticket.claimed_by_user_id}`}
+                            </Link>
+                          ) : (
+                            <span className="text-slate-600 italic">None</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 text-right text-slate-400 font-sans text-[11px]">
+                          {ticket.claimed_at ? formatDate(ticket.claimed_at) : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
             </div>
           )}
         </CardContent>

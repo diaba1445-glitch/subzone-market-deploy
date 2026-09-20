@@ -367,6 +367,7 @@ export interface AdminGiveawayDetail {
   auto_broadcast_winners?: boolean;
   ticket_count: number;
   winner_count: number;
+  winning_ticket_numbers?: number[];
   starts_at: string | null;
   ends_at: string | null;
   ended_at: string | null;
@@ -375,6 +376,24 @@ export interface AdminGiveawayDetail {
   updated_at: string;
   statistics: AdminGiveawayStatistics;
   allowed_transitions: string[];
+}
+
+export interface AdminGiveawayTicketItem {
+  id: number;
+  number: number;
+  is_winner: boolean;
+  is_claimed: boolean;
+  claimed_by_user_id: number | null;
+  claimed_by_username: string | null;
+  claimed_by_telegram_id: number | null;
+  claimed_at: string | null;
+}
+
+export interface AdminGiveawayTicketsResponse {
+  giveaway_id: number;
+  tickets: AdminGiveawayTicketItem[];
+  winning_ticket_numbers: number[];
+  total: number;
 }
 
 export interface AdminGiveawayWinnerItem {

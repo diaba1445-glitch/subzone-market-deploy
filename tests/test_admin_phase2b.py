@@ -205,7 +205,7 @@ def _make_giveaway(db, product, status=GiveawayStatus.DRAFT.value, tickets=5, wi
         db.add(GiveawayTicket(
             giveaway_id=gw.id,
             number=i,
-            is_winner=(i == 1),
+            is_winner=(i <= winners),
             created_at=now,
         ))
     db.flush()
@@ -984,6 +984,35 @@ class TestAdminGiveawayWinners:
 
     def test_winners_404_for_missing(self, auth_client):
         assert auth_client.get("/api/v1/admin/giveaways/99999/winners").status_code == 404
+
+
+class TestAdminGiveawayTickets:
+    def test_tickets_returns_all_tickets_and_winning_numbers(self, db, auth_client):
+        prov = _make_provider(db)
+        prod = _make_product(db, prov)
+        gw = _make_giveaway(db, prod, tickets=10, winners=2)
+        db.commit()
+
+        # 1. Detail endpoint returns winning_ticket_numbers
+        r_detail = auth_client.get(f"/api/v1/admin/giveaways/{gw.id}")
+        assert r_detail.status_code == 200
+        detail_data = r_detail.json()
+        assert "winning_ticket_numbers" in detail_data
+        assert len(detail_data["winning_ticket_numbers"]) == 2
+
+        # 2. Tickets endpoint returns all 10 tickets
+        r_tickets = auth_client.get(f"/api/v1/admin/giveaways/{gw.id}/tickets")
+        assert r_tickets.status_code == 200
+        tickets_data = r_tickets.json()
+        assert tickets_data["giveaway_id"] == gw.id
+        assert tickets_data["total"] == 10
+        assert len(tickets_data["tickets"]) == 10
+        assert len(tickets_data["winning_ticket_numbers"]) == 2
+        winners_in_tickets = [t["number"] for t in tickets_data["tickets"] if t["is_winner"]]
+        assert sorted(winners_in_tickets) == sorted(tickets_data["winning_ticket_numbers"])
+
+    def test_tickets_404_for_missing(self, auth_client):
+        assert auth_client.get("/api/v1/admin/giveaways/99999/tickets").status_code == 404
 
 
 # ===========================================================================

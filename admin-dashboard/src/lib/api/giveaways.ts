@@ -1,5 +1,10 @@
 import { apiClient } from "./client";
-import { AdminGiveawayDetail, AdminGiveawayListItem, AdminGiveawayWinnerItem } from "@/types/models";
+import {
+  AdminGiveawayDetail,
+  AdminGiveawayListItem,
+  AdminGiveawayWinnerItem,
+  AdminGiveawayTicketsResponse,
+} from "@/types/models";
 import { PaginatedResponse } from "@/types/api";
 
 export interface ListGiveawaysParams {
@@ -53,6 +58,12 @@ export async function patchGiveawayLifecycle(
 
 export async function getGiveawayWinners(id: number): Promise<{ giveaway_id: number; winners: AdminGiveawayWinnerItem[]; total: number }> {
   return apiClient<{ giveaway_id: number; winners: AdminGiveawayWinnerItem[]; total: number }>(`/api/v1/admin/giveaways/${id}/winners`, {
+    method: "GET",
+  });
+}
+
+export async function getGiveawayTickets(id: number): Promise<AdminGiveawayTicketsResponse> {
+  return apiClient<AdminGiveawayTicketsResponse>(`/api/v1/admin/giveaways/${id}/tickets`, {
     method: "GET",
   });
 }
