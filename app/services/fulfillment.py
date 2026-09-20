@@ -33,7 +33,7 @@ from ..providers.base import (
     SupplierProvider,
 )
 from ..providers.registry import get_supplier_provider
-from ..state_machine import OrderStatus, validate_transition
+from ..state_machine import FundingMode, OrderFundingStatus, OrderStatus, validate_transition
 from .notifications import NotificationService
 
 if TYPE_CHECKING:
@@ -244,6 +244,19 @@ class FulfillmentService:
                 return order
             if order.payment is None or order.payment.status != "COMPLETED":
                 return order
+
+            # Phase 5.1 — Fulfillment gate: BINANCE_JIT orders require FUNDED status.
+            # PROVIDER_WALLET orders skip this check (funding_mode is never BINANCE_JIT).
+            # The gate is centralized here so no caller path can bypass it.
+            if order.funding_mode == FundingMode.BINANCE_JIT.value:
+                if order.funding_status != OrderFundingStatus.FUNDED.value:
+                    log_event(
+                        logger,
+                        "fulfillment_blocked_jit_not_funded",
+                        order_id=order.internal_order_id,
+                        funding_status=order.funding_status,
+                    )
+                    return order
 
             if order.supplier_order and order.supplier_order.status == "FULFILLED":
                 order.delivery_result = order.supplier_order.delivery_result

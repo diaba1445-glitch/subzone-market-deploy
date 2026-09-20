@@ -8,5 +8,29 @@ SECURITY:
   - Signatures are computed in-process only; never returned to callers.
 """
 from .client import BinancePayClient
+from .exceptions import (
+    BinancePayError,
+    BinancePayAuthError,
+    BinancePayTimeoutError,
+    BinancePayServerError,
+    BinancePayRateLimitError,
+    BinancePayResponseError,
+    BinancePayInvalidBalance,
+    BinancePayoutNotConfiguredError,
+    BinancePayoutPreflightError,
+    BinancePayoutStateError,
+)
 
-__all__ = ["BinancePayClient"]
+__all__ = [
+    "BinancePayClient",
+    "BinancePayError",
+    "BinancePayAuthError",
+    "BinancePayTimeoutError",
+    "BinancePayServerError",
+    "BinancePayRateLimitError",
+    "BinancePayResponseError",
+    "BinancePayInvalidBalance",
+    "BinancePayoutNotConfiguredError",
+    "BinancePayoutPreflightError",
+    "BinancePayoutStateError",
+]

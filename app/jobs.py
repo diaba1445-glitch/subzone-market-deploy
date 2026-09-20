@@ -352,6 +352,24 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
             finally:
                 db.close()
 
+        # ---- Phase 5: Binance JIT Payout Reconciliation ----
+        # Queries non-terminal BinancePayoutAttempt rows and resolves their status.
+        # Guarded by binance_payout_is_configured() — no-ops in environments
+        # without payout credentials.  Fully isolated from payment/fulfillment.
+        if settings.binance_payout_is_configured():
+            db = SessionLocal()
+            try:
+                from .services.payout_reconciliation import PayoutReconciliationService
+                reconcile_stats = PayoutReconciliationService(db, settings).run_reconciliation_tick()
+                if any(reconcile_stats.values()):
+                    logger.info(
+                        "payout_reconcile_tick: %s", reconcile_stats,
+                    )
+            except Exception:
+                logger.exception("payout_reconcile_tick_failed")
+            finally:
+                db.close()
+
         # ---- Expired CheckoutSession Purge (GAP-12) ----
         # Removes expired checkout_sessions to prevent unbounded table growth.
         # Limit 500 per tick to avoid long-running deletes on busy tables.

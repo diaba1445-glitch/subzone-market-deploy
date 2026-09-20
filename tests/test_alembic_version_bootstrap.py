@@ -1,6 +1,6 @@
-"""tests/test_alembic_version_bootstrap.py
+﻿"""tests/test_alembic_version_bootstrap.py
 
-Tests for scripts/widen_alembic_version.py — the pre-migration bootstrap that
+Tests for scripts/widen_alembic_version.py â€” the pre-migration bootstrap that
 widens alembic_version.version_num to VARCHAR(255) so revision IDs longer than
 32 characters can be stored.
 
@@ -15,8 +15,8 @@ SQLite tests (always run):
 
 PostgreSQL tests (skipped when no local PostgreSQL is available):
   - Reproduce the exact Railway production crash scenario:
-      alembic_version.version_num VARCHAR(32) → bootstrap → VARCHAR(255) →
-      alembic upgrade head → 0016 → 0017 → HEAD
+      alembic_version.version_num VARCHAR(32) â†’ bootstrap â†’ VARCHAR(255) â†’
+      alembic upgrade head â†’ 0016 â†’ 0017 â†’ HEAD
   - These ARE required evidence that the Railway fix is correct.
   - Run by setting PG_TEST_URL environment variable, e.g.:
       PG_TEST_URL=postgresql://postgres:postgres@localhost/subzone_test pytest ...
@@ -182,7 +182,7 @@ class TestBootstrapSQLiteSmoke:
     def test_4_migration_chain_reaches_head_on_fresh_sqlite(self, tmp_path):
         """
         Simulates the full Railway startup sequence on SQLite:
-        bootstrap → alembic upgrade head → reaches HEAD.
+        bootstrap â†’ alembic upgrade head â†’ reaches HEAD.
 
         SQLite does not reproduce the VARCHAR overflow, but verifies that the
         migration chain is structurally complete and all migrations are runnable.
@@ -217,8 +217,8 @@ class TestBootstrapSQLiteSmoke:
         )
         assert result3.returncode == 0
         output = result3.stdout + result3.stderr
-        assert "0044_binance_balance_snapshots" in output, (
-            f"Expected HEAD (0044_binance_balance_snapshots) in alembic current output:\n{output}"
+        assert "0046_payout_attempt_uniqueness" in output, (
+            f"Expected HEAD (0046_payout_attempt_uniqueness) in alembic current output:\n{output}"
         )
 
     def test_5_alembic_current_and_heads_are_consistent(self, tmp_path):
@@ -242,8 +242,8 @@ class TestBootstrapSQLiteSmoke:
         )
         assert result.returncode == 0
         output = result.stdout + result.stderr
-        assert "0044_binance_balance_snapshots" in output, (
-            f"Expected single HEAD 0044_binance_balance_snapshots:\n{output}"
+        assert "0046_payout_attempt_uniqueness" in output, (
+            f"Expected single HEAD 0046_payout_attempt_uniqueness:\n{output}"
         )
 
 
@@ -277,7 +277,7 @@ class TestBootstrapSQLiteSmoke:
     def test_7_existing_migrations_remain_intact_after_bootstrap(self):
         """
         Verifies that migration revision metadata (down_revision chain) has not been
-        altered by inspecting the 0015 → 0016 → 0017 revision chain.
+        altered by inspecting the 0015 â†’ 0016 â†’ 0017 revision chain.
         """
         from importlib import import_module
         import importlib.util
@@ -327,13 +327,13 @@ class TestBootstrapPostgreSQL:
     These tests reproduce the exact Railway production scenario:
 
         alembic_version.version_num VARCHAR(32)
-            ↓ bootstrap
+            â†“ bootstrap
         VARCHAR(255)
-            ↓ alembic upgrade head
+            â†“ alembic upgrade head
         0016 (38-char revision ID)
-            ↓
+            â†“
         0017 (37-char revision ID)
-            ↓
+            â†“
         HEAD
 
     They are skipped when PG_TEST_URL is not set.
@@ -343,7 +343,7 @@ class TestBootstrapPostgreSQL:
     @pytest.fixture(autouse=True)
     def pg_engine(self):
         """Provide a clean PostgreSQL test database for each test."""
-        # Use a dedicated test database — never touch the main DB
+        # Use a dedicated test database â€” never touch the main DB
         test_db_url = PG_TEST_URL
         engine = sa.create_engine(test_db_url)
         with engine.connect() as conn:
@@ -522,3 +522,4 @@ class TestBootstrapPostgreSQL:
 
         assert count == 1
         assert row[0] == 100
+

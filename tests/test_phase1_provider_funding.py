@@ -174,6 +174,9 @@ class TestOrderFundingStatusEnum:
             "SETTLED",
             "FUNDING_FAILED",
             "RELEASED",
+            # Phase 5: JIT payout lifecycle states
+            "FUNDING_UNKNOWN",
+            "FUNDING_MANUAL_REVIEW",
         }
         actual = {s.value for s in OrderFundingStatus}
         assert actual == expected

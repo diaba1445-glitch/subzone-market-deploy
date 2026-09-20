@@ -434,6 +434,76 @@ class Settings(BaseSettings):
 
     # ---- End Binance Pay Merchant API configuration ----
 
+    # ---- Binance Pay Payout API (Phase 5) ----
+
+    # Dedicated payout API credentials. Separate from Phase 4 balance key.
+    # The payout key must have Payout permission in Binance MMP.
+    # NEVER log or expose these values.
+    binance_payout_api_key: str = Field(
+        default="",
+        alias="BINANCE_PAYOUT_API_KEY",
+    )
+    binance_payout_api_secret: str = Field(
+        default="",
+        alias="BINANCE_PAYOUT_API_SECRET",
+    )
+
+    # Explicit payout activation gate.  Default OFF until account is verified.
+    # Setting this to True alone is NOT sufficient — fee policy gate also required.
+    binance_payout_enabled: bool = Field(
+        default=False,
+        alias="BINANCE_PAYOUT_ENABLED",
+    )
+
+    # FEE SAFETY GATE:
+    # Set to True ONLY after confirming with Binance merchant support that
+    # payout fees are zero for this account and the BINANCE_ID/FUNDING_WALLET
+    # transfer path.  This is an explicit operator assertion.
+    # If False AND both fee buffers below are 0, JIT capacity = 0 and
+    # payout initiation is blocked.
+    binance_payout_fee_policy_verified: bool = Field(
+        default=False,
+        alias="BINANCE_PAYOUT_FEE_POLICY_VERIFIED",
+    )
+
+    # Per-payout fee buffer as a percentage of the transfer amount.
+    # e.g. 1.0 = 1% buffer on top of the transfer amount.
+    # 0.0 = no percentage buffer.
+    binance_payout_fee_buffer_pct: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=10.0,
+        alias="BINANCE_PAYOUT_FEE_BUFFER_PCT",
+    )
+
+    # Per-payout fee buffer as a flat USDT amount.
+    # e.g. 0.5 = 0.5 USDT added to each reservation on top of transfer amount.
+    # 0.0 = no flat buffer.
+    binance_payout_fee_buffer_usdt: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=10.0,
+        alias="BINANCE_PAYOUT_FEE_BUFFER_USDT",
+    )
+
+    # Reconciliation polling interval in seconds (default: 120s, min: 30, max: 600).
+    binance_payout_reconcile_interval_seconds: int = Field(
+        default=120,
+        ge=30,
+        le=600,
+        alias="BINANCE_PAYOUT_RECONCILE_INTERVAL_SECONDS",
+    )
+
+    # Max reconciliation query attempts before transitioning to MANUAL_REVIEW_REQUIRED.
+    binance_payout_max_query_attempts: int = Field(
+        default=20,
+        ge=5,
+        le=200,
+        alias="BINANCE_PAYOUT_MAX_QUERY_ATTEMPTS",
+    )
+
+    # ---- End Binance Pay Payout API ----
+
 
     def binance_is_configured(self) -> bool:
         """Returns True if the Binance Pay Merchant API credentials are configured.
@@ -443,6 +513,43 @@ class Settings(BaseSettings):
         correct — only that they are present.
         """
         return bool(self.binance_pay_api_key and self.binance_pay_api_secret)
+
+    def binance_payout_is_configured(self) -> bool:
+        """Returns True when ALL of the following are satisfied:
+
+        1. Payout credentials are set (binance_payout_api_key + secret).
+        2. Payout is explicitly enabled (BINANCE_PAYOUT_ENABLED=True).
+        3. Fee policy gate: either the payout fee is verified as zero for this
+           merchant account (binance_payout_fee_policy_verified=True), OR a
+           non-zero explicit fee buffer has been configured.
+
+        If condition (3) fails — both buffers are 0 AND fee policy is not
+        verified — JIT capacity is forced to 0 and payout initiation is blocked.
+        The global safety reserve is NOT a substitute for the per-payout fee buffer.
+        """
+        credentials_ok = bool(
+            self.binance_payout_api_key and self.binance_payout_api_secret
+        )
+        fee_policy_ok = (
+            self.binance_payout_fee_policy_verified
+            or self.binance_payout_fee_buffer_pct > 0.0
+            or self.binance_payout_fee_buffer_usdt > 0.0
+        )
+        return credentials_ok and self.binance_payout_enabled and fee_policy_ok
+
+    def binance_payout_fee_buffer(self, transfer_amount_usdt: "Decimal") -> "Decimal":
+        """Compute the per-payout fee buffer for a given transfer amount.
+
+        Takes the maximum of:
+          - flat USDT buffer (binance_payout_fee_buffer_usdt)
+          - percentage buffer (transfer_amount * fee_buffer_pct / 100)
+
+        Returns Decimal("0") when both are 0 (verified-zero-fee path).
+        """
+        from decimal import Decimal as _D
+        flat = _D(str(self.binance_payout_fee_buffer_usdt))
+        pct  = transfer_amount_usdt * _D(str(self.binance_payout_fee_buffer_pct)) / _D("100")
+        return max(flat, pct)
 
 
     def get_cors_allowed_origins(self) -> list[str]:

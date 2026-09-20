@@ -144,21 +144,25 @@ BINANCE_JIT_SUPPORTED_SLUGS: frozenset[str] = frozenset({'insightx', 'prodseller
 class OrderFundingStatus(StrEnum):
     """BINANCE_JIT per-order funding lifecycle (separate from OrderStatus).
 
-    NULL: PROVIDER_WALLET mode -- no JIT lifecycle.
-    RESERVED: capacity reserved from Binance pool, TTL 20 min (Phase 6).
-    FUNDING_PENDING: Binance payout initiated (Phase 6).
-    FUNDED: Binance payout confirmed (Phase 6).
-    SETTLED: supplier order complete, reservation settled (Phase 6).
-    FUNDING_FAILED: payout failed, reservation released (Phase 6).
-    RELEASED: reservation released without payout (Phase 6).
+    NULL:                  PROVIDER_WALLET mode -- no JIT lifecycle.
+    RESERVED:              capacity reserved from Binance pool, TTL 20 min.
+    FUNDING_PENDING:       Binance payout initiated; awaiting confirmation.
+    FUNDING_UNKNOWN:       Payout outcome uncertain; reconciliation in progress. (Phase 5)
+    FUNDING_MANUAL_REVIEW: Automated resolution exhausted; admin action required. (Phase 5)
+    FUNDED:                Binance payout confirmed successful.
+    SETTLED:               supplier order complete, reservation settled.
+    FUNDING_FAILED:        payout definitively failed, reservation released.
+    RELEASED:              reservation released without payout.
     """
 
-    RESERVED = 'RESERVED'
-    FUNDING_PENDING = 'FUNDING_PENDING'
-    FUNDED = 'FUNDED'
-    SETTLED = 'SETTLED'
-    FUNDING_FAILED = 'FUNDING_FAILED'
-    RELEASED = 'RELEASED'
+    RESERVED              = 'RESERVED'
+    FUNDING_PENDING       = 'FUNDING_PENDING'
+    FUNDING_UNKNOWN       = 'FUNDING_UNKNOWN'        # Phase 5
+    FUNDING_MANUAL_REVIEW = 'FUNDING_MANUAL_REVIEW'  # Phase 5
+    FUNDED                = 'FUNDED'
+    SETTLED               = 'SETTLED'
+    FUNDING_FAILED        = 'FUNDING_FAILED'
+    RELEASED              = 'RELEASED'
 
 
 # ---------------------------------------------------------------------------

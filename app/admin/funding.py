@@ -414,3 +414,144 @@ def get_balance_diagnostics(
         "error_code": snapshot.error_code,
         "error_message": snapshot.error_message,
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase 5 — Payout Diagnostics and Admin Resolution
+# ---------------------------------------------------------------------------
+
+
+@router.get("/payout-diagnostics")
+def get_payout_diagnostics(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    admin: AdminUser = Depends(get_current_admin),
+) -> dict:
+    """Return Phase 5 payout configuration status and non-terminal attempt summary.
+
+    Returns:
+        payout_configured:   True if all payout gates pass.
+        payout_enabled:      True if BINANCE_PAYOUT_ENABLED=True.
+        fee_policy_verified: True if BINANCE_PAYOUT_FEE_POLICY_VERIFIED=True.
+        fee_buffer_pct:      Configured BINANCE_PAYOUT_FEE_BUFFER_PCT.
+        fee_buffer_usdt:     Configured BINANCE_PAYOUT_FEE_BUFFER_USDT.
+        pending_attempts:    Count of PENDING attempts.
+        unknown_attempts:    Count of UNKNOWN attempts.
+        mrr_attempts:        Count of MANUAL_REVIEW_REQUIRED attempts.
+        recent_attempts:     Last 10 non-terminal attempt summaries.
+
+    Security: credentials are NEVER returned.
+    """
+    from sqlalchemy import func
+    from ..models import BinancePayoutAttempt
+    from ..services.binance_payout import _NON_TERMINAL_STATUSES
+
+    # Count by status
+    status_counts: dict[str, int] = {}
+    rows = db.execute(
+        select(
+            BinancePayoutAttempt.system_status,
+            func.count(BinancePayoutAttempt.id),
+        )
+        .where(BinancePayoutAttempt.system_status.in_(_NON_TERMINAL_STATUSES))
+        .group_by(BinancePayoutAttempt.system_status)
+    ).all()
+    for status, count in rows:
+        status_counts[status] = count
+
+    # Recent non-terminal attempts (last 10)
+    recent = list(
+        db.scalars(
+            select(BinancePayoutAttempt)
+            .where(BinancePayoutAttempt.system_status.in_(_NON_TERMINAL_STATUSES))
+            .order_by(BinancePayoutAttempt.created_at.desc())
+            .limit(10)
+        )
+    )
+
+    return {
+        "payout_configured":   settings.binance_payout_is_configured(),
+        "payout_enabled":      settings.binance_payout_enabled,
+        "fee_policy_verified": settings.binance_payout_fee_policy_verified,
+        "fee_buffer_pct":      settings.binance_payout_fee_buffer_pct,
+        "fee_buffer_usdt":     settings.binance_payout_fee_buffer_usdt,
+        "max_query_attempts":  settings.binance_payout_max_query_attempts,
+        "pending_attempts":    status_counts.get("PENDING", 0),
+        "unknown_attempts":    status_counts.get("UNKNOWN", 0),
+        "mrr_attempts":        status_counts.get("MANUAL_REVIEW_REQUIRED", 0),
+        "recent_attempts": [
+            {
+                "id":            a.id,
+                "order_id":      a.order_id,
+                "system_status": a.system_status,
+                "query_count":   a.query_attempt_count,
+                "created_at":    a.created_at.isoformat(),
+                "error_message": a.error_message,
+            }
+            for a in recent
+        ],
+    }
+
+
+@router.post("/payout-attempts/{attempt_id}/resolve")
+def admin_resolve_payout_attempt(
+    attempt_id: int,
+    resolution: str,    # query param: "SUCCESS" or "FAILED"
+    note: str = "",
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    admin: AdminUser = Depends(get_current_admin),
+) -> dict:
+    """Admin manual resolution of a MANUAL_REVIEW_REQUIRED payout attempt.
+
+    Only MANUAL_REVIEW_REQUIRED attempts can be resolved this way.
+
+    Args:
+        attempt_id: BinancePayoutAttempt.id to resolve.
+        resolution: Must be "SUCCESS" or "FAILED".
+        note:       Optional rationale for the audit trail.
+
+    Returns:
+        Updated attempt summary.
+
+    Security: Admin identity (email) is recorded in audit trail.
+    """
+    from ..services.binance_payout import BinancePayoutService
+    from ..integrations.binance.exceptions import (
+        BinancePayoutPreflightError,
+        BinancePayoutStateError,
+    )
+
+    if resolution not in {"SUCCESS", "FAILED"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="resolution must be 'SUCCESS' or 'FAILED'",
+        )
+
+    try:
+        payout_svc = BinancePayoutService(db, settings)
+        attempt = payout_svc.admin_resolve(
+            attempt_id=attempt_id,
+            resolution=resolution,
+            admin_identity=admin.email or str(admin.id),
+            note=note,
+        )
+    except (BinancePayoutPreflightError, BinancePayoutStateError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        )
+
+    return {
+        "attempt_id":       attempt.id,
+        "order_id":         attempt.order_id,
+        "system_status":    attempt.system_status,
+        "resolution":       resolution,
+        "admin_resolved_by": attempt.admin_resolved_by,
+        "admin_resolved_at": (
+            attempt.admin_resolved_at.isoformat()
+            if attempt.admin_resolved_at else None
+        ),
+        "admin_resolution_note": attempt.admin_resolution_note,
+    }
+

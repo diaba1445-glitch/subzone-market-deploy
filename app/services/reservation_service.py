@@ -41,7 +41,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -315,6 +315,10 @@ class ReservationService:
             select(FinancialReservation).where(
                 FinancialReservation.status == ReservationStatus.PENDING,
                 FinancialReservation.expires_at <= now,
+                # Phase 5: never sweep payout-locked reservations.
+                # payout_locked=True means a BinancePayoutAttempt owns this row.
+                # TTL sweep must not expire it — the payout service manages lifecycle.
+                FinancialReservation.payout_locked == False,    # noqa: E712
             )
         ).all()
 
@@ -385,12 +389,23 @@ class ReservationService:
         return lock_row
 
     def _get_active_reserved_usdt(self, now: datetime) -> Decimal:
-        """Sum of USDT held by active, non-expired reservations."""
+        """Sum of USDT held by active reservations.
+
+        Phase 5 update: includes payout_locked=True rows regardless of expires_at.
+        A payout-locked reservation is owned by an active BinancePayoutAttempt
+        and MUST remain in the pool until the payout resolves (SUCCESS/FAILED).
+
+        Without payout_locked, a reservation whose TTL expires mid-payout would
+        silently drop out of the pool sum, creating a double-spend window.
+        """
         result = self._db.scalar(
             select(func.coalesce(func.sum(FinancialReservation.amount_usdt), Decimal("0")))
             .where(
                 FinancialReservation.status.in_(_ACTIVE_STATUSES),
-                FinancialReservation.expires_at > now,
+                or_(
+                    FinancialReservation.expires_at > now,         # within TTL
+                    FinancialReservation.payout_locked == True,    # noqa: E712 — payout owns lifecycle
+                ),
             )
         )
         return Decimal(str(result)) if result is not None else Decimal("0")

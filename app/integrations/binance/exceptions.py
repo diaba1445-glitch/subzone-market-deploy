@@ -98,3 +98,38 @@ class BinancePayInvalidBalance(BinancePayError):
     These must NEVER be silently converted to zero.
     Fail-closed.
     """
+
+
+# ---------------------------------------------------------------------------
+# Phase 5 — Payout-specific exceptions
+# ---------------------------------------------------------------------------
+
+
+class BinancePayoutNotConfiguredError(BinancePayError):
+    """Raised when payout initiation is attempted but settings.binance_payout_is_configured()
+    returns False.  This covers missing credentials, disabled flag, and fee policy gate.
+    """
+
+
+class BinancePayoutPreflightError(BinancePayError):
+    """Raised when payout-specific preconditions fail before any DB write.
+
+    Examples:
+      - Provider slug not in BINANCE_JIT_SUPPORTED_SLUGS
+      - Provider.binance_uid is empty or None
+      - Provider is inactive
+      - Reservation is not PENDING
+      - Reservation is already payout_locked
+      - Reservation amount mismatch
+    """
+
+
+class BinancePayoutStateError(BinancePayError):
+    """Raised when an invalid payout state transition is attempted.
+
+    Examples:
+      - Attempting to transition SUCCESS → any
+      - Attempting to transition FAILED → any (new row required)
+      - Attempting new payout while UNKNOWN/PENDING attempt exists
+    """
+

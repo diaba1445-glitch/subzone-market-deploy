@@ -1148,9 +1148,29 @@ class TestNoPhase5Code:
             return f.read()
 
     def test_no_payout_in_client(self):
-        src = self._read("app/integrations/binance/client.py")
-        for pattern in self.FORBIDDEN_PATTERNS:
-            assert pattern not in src, f"Found forbidden pattern '{pattern}' in client.py"
+        # Phase 5 architectural invariant:
+        # The shared BinancePayClient may legitimately contain payout methods
+        # (added in Phase 5: initiate_payout, query_payout).
+        # What must NOT happen is the Phase-4-only balance/capacity components
+        # importing or calling payout service operations.
+        # This test verifies the Phase-4 service boundary:
+        #   binance_balance.py  -> must not import BinancePayoutService
+        #   binance_jit.py      -> must not import BinancePayoutService
+        # If they do, they would bypass the write-ahead transaction safety.
+        for rel_path in (
+            "app/services/binance_balance.py",
+            "app/services/funding/binance_jit.py",
+        ):
+            src = self._read(rel_path)
+            assert "BinancePayoutService" not in src, (
+                f"Phase-4 component {rel_path} must not import BinancePayoutService"
+            )
+            assert "initiate_payout" not in src, (
+                f"Phase-4 component {rel_path} must not call initiate_payout()"
+            )
+            assert "payout_reconciliation" not in src, (
+                f"Phase-4 component {rel_path} must not reference payout_reconciliation"
+            )
 
     def test_no_payout_in_binance_balance_service(self):
         src = self._read("app/services/binance_balance.py")

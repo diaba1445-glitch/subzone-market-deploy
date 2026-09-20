@@ -2199,6 +2199,20 @@ class FinancialReservation(Base):
 
     # --- Timestamps and TTL --------------------------------------------------
 
+    # --- Phase 5: Payout lifecycle lock --------------------------------------
+
+    # When True, this reservation is owned by an active BinancePayoutAttempt.
+    # TTL expiry is suspended: expire_stale_reservations() must NOT sweep this row.
+    # The accounting query must include this row regardless of expires_at.
+    # Set to True inside the write-ahead transaction BEFORE the Binance API call.
+    # Never reset to False by payout code — terminal state is set by confirm/release.
+    payout_locked: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="0",
+    )
+
     # Agreed TTL: 20 minutes.  The accounting query also excludes past expires_at,
     # so even if the status is not yet updated to EXPIRED, capacity is freed.
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -2312,3 +2326,219 @@ class BinanceBalanceSnapshot(Base):
         default=utc_now,
         nullable=False,
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 5 — Binance Payout Attempt (write-ahead financial ledger)
+# ---------------------------------------------------------------------------
+
+
+class BinancePayoutAttempt(Base):
+    """Write-ahead ledger for a single Binance Pay payout attempt.
+
+    Phase 5 — created BEFORE the Binance API call is made (write-ahead safety).
+    One row per payout batch.  Rows are immutable audit records after reaching
+    a terminal state (SUCCESS or FAILED).
+
+    ## State machine (system_status)
+
+        PENDING              → Committed to DB; Binance call imminent or in-flight.
+        UNKNOWN              → Non-definitive response; reconciliation will query.
+        PART_SUCCESS         → batchStatus=PART_SUCCESS from query; inspecting items.
+        MANUAL_REVIEW_REQUIRED → Admin action required (max queries reached, CANCELED, REFUNDED).
+        SUCCESS              → Terminal: payout confirmed; reservation CONFIRMED.
+        FAILED               → Terminal: payout definitively failed; reservation RELEASED.
+
+    ## Binance idempotency
+
+        request_id and merchant_send_id are generated ONCE at creation.
+        They are NEVER reused — not even on retry.  A new payout attempt
+        uses a completely new row with new IDs.
+
+    ## Double-payout prevention
+
+        DB:  UNIQUE(request_id), UNIQUE(merchant_send_id)
+             Partial UNIQUE(order_id) WHERE non-terminal (PostgreSQL only)
+        App: SELECT Order FOR UPDATE + SELECT Reservation FOR UPDATE
+             + active attempt check inside write-ahead transaction.
+        Binance: requestId idempotency (same requestId = same result, no double debit).
+
+        The COMBINATION of all three layers prevents double financial execution.
+
+    ## Security
+
+        - recipient_uid is an immutable snapshot of Provider.binance_uid at creation.
+        - error_message must never contain API keys, secrets, or signatures.
+        - REFUNDED item status → MANUAL_REVIEW_REQUIRED (never auto-release).
+        - CANCELED batch status → MANUAL_REVIEW_REQUIRED (never auto-release).
+    """
+
+    __tablename__ = "binance_payout_attempts"
+
+    __table_args__ = (
+        Index("ix_payout_attempts_order_id",         "order_id"),
+        Index("ix_payout_attempts_status_created",   "system_status", "created_at"),
+        Index("ix_payout_attempts_reservation_id",   "reservation_id"),
+        Index("ix_payout_attempts_provider_id",      "provider_id"),
+    )
+
+    # Primary key: BIGINT on PostgreSQL, Integer on SQLite
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    # ---- Association --------------------------------------------------------
+
+    # internal_order_id string (not FK to orders.id — see design comments)
+    order_id: Mapped[str] = mapped_column(String(40), nullable=False)
+
+    # FK to financial_reservations.id — RESTRICT prevents deletion of reserved rows
+    reservation_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        ForeignKey("financial_reservations.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+
+    # FK to supplier_providers.id
+    provider_id: Mapped[int] = mapped_column(
+        ForeignKey("supplier_providers.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+
+    # ---- Immutable payout parameters ----------------------------------------
+
+    # Snapshot of Provider.binance_uid at creation time. Immutable audit record.
+    # If admin later changes Provider.binance_uid, this row retains the original.
+    recipient_uid: Mapped[str] = mapped_column(String(50), nullable=False)
+
+    # Always "BINANCE_ID" for UID-based transfers
+    receive_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="BINANCE_ID", server_default="BINANCE_ID"
+    )
+
+    # Always "FUNDING_WALLET" — required field per Binance Pay API
+    transfer_method: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="FUNDING_WALLET", server_default="FUNDING_WALLET"
+    )
+
+    # Always "USDT" in Phase 5
+    currency: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="USDT", server_default="USDT"
+    )
+
+    # ---- Financial amounts --------------------------------------------------
+
+    # Amount to transfer to the provider (supplier cost × quantity)
+    transfer_amount_usdt: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False)
+
+    # Configured fee buffer reserved on top of transfer amount
+    fee_buffer_usdt: Mapped[Decimal] = mapped_column(
+        Numeric(18, 8), nullable=False, default=Decimal("0"), server_default="0"
+    )
+
+    # Total reserved from the Binance pool: transfer_amount + fee_buffer
+    reservation_amount_usdt: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False)
+
+    # Fee estimate at creation time (= fee_buffer_usdt)
+    fee_estimate_usdt: Mapped[Decimal] = mapped_column(
+        Numeric(18, 8), nullable=False, default=Decimal("0"), server_default="0"
+    )
+
+    # Actual payout fee from Binance query response (payoutFee field); NULL until confirmed
+    actual_fee_usdt: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
+
+    # Total actually debited: transfer_amount + actual_fee_usdt; NULL until confirmed
+    total_debited_usdt: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
+
+    # ---- Binance idempotency keys -------------------------------------------
+
+    # Batch idempotency key: secrets.token_hex(16) = 32 hex chars, no hyphens
+    # UNIQUE constraint enforced at DB level
+    request_id: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
+
+    # Item idempotency key: secrets.token_hex(16) = 32 hex chars, no hyphens
+    # UNIQUE constraint enforced at DB level
+    merchant_send_id: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
+
+    # ≤32 chars: "SZ-{internal_order_id}"[:32]
+    batch_name: Mapped[str] = mapped_column(String(32), nullable=False)
+
+    # ≤128 chars: "JIT order {internal_order_id}"[:128]
+    remark: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    # ---- State machine ------------------------------------------------------
+
+    # Internal system status. Valid values: PENDING, UNKNOWN, PART_SUCCESS,
+    # MANUAL_REVIEW_REQUIRED, SUCCESS, FAILED.
+    # Terminal states: SUCCESS, FAILED.
+    # Raw Binance CANCELED is normalized to MANUAL_REVIEW_REQUIRED.
+    system_status: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="PENDING", server_default="PENDING"
+    )
+
+    # Raw Binance batchStatus from the most recent query (for audit/diagnostics)
+    binance_batch_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
+
+    # Raw Binance item-level status from the most recent query
+    binance_item_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
+
+    # ---- Lifecycle timestamps -----------------------------------------------
+
+    # Set to utc_now() just before the Binance initiate_payout() call
+    initiated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Set when ACCEPTED response observed
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Set when SUCCESS confirmed (via query response)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Set when FAILED confirmed
+    failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Timestamp of most recent payout/query call
+    last_queried_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Count of payout/query calls made for this attempt (reconciliation counter)
+    query_attempt_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+
+    # ---- Error diagnostics --------------------------------------------------
+
+    # Sanitized Binance error code (e.g. "400002").
+    # MUST NOT contain credentials, signatures, or auth headers.
+    error_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
+
+    # Sanitized error message.
+    # MUST NOT contain credentials, signatures, or auth headers.
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    # ---- Admin resolution fields -------------------------------------------
+
+    # Admin identifier who resolved this attempt (email or username)
+    admin_resolved_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    # Timestamp of admin resolution
+    admin_resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Admin decision rationale (for audit trail)
+    admin_resolution_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    # ---- Standard timestamps ------------------------------------------------
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+    # ---- Relationships ------------------------------------------------------
+
+    reservation: Mapped["FinancialReservation"] = relationship()
+    provider:    Mapped["Provider"]             = relationship()
+

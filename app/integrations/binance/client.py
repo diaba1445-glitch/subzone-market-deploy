@@ -92,6 +92,10 @@ _AUTH_ERROR_CODES: frozenset[str] = frozenset({
 # Binance Pay balance endpoint path
 _BALANCE_PATH = "/binancepay/openapi/balance"
 
+# Phase 5 — Payout API endpoint paths
+_PAYOUT_TRANSFER_PATH = "/binancepay/openapi/payout/transfer"
+_PAYOUT_QUERY_PATH    = "/binancepay/openapi/payout/query"
+
 # Expected business success indicators
 _BINANCE_SUCCESS_STATUS = "SUCCESS"
 _BINANCE_SUCCESS_CODE = "000000"
@@ -152,6 +156,55 @@ class BinancePayClient:
         url = self._settings.binance_pay_api_base_url.rstrip("/") + _BALANCE_PATH
         response_data = self._signed_post(url, body)
         return self._parse_balance_response(response_data, currency=currency, wallet_type=wallet_type)
+
+    def initiate_payout(self, body: dict) -> dict:
+        """Submit a payout transfer request to Binance Pay.
+
+        Phase 5 — uses dedicated payout API credentials (BINANCE_PAYOUT_API_KEY /
+        BINANCE_PAYOUT_API_SECRET), separate from Phase 4 balance credentials.
+
+        Args:
+            body: Fully constructed payout request body (requestId, batchName,
+                  currency, totalAmount, totalNumber, transferDetailList).
+
+        Returns:
+            Raw parsed JSON response dict.  Semantic interpretation
+            (ACCEPTED/FAILED/UNKNOWN) is performed by BinancePayoutService.
+
+        Raises:
+            BinancePayTimeoutError:   Network timeout or connection error.
+            BinancePayServerError:    HTTP 5xx.
+            BinancePayAuthError:      HTTP 401/403 or auth business code.
+            BinancePayRateLimitError: HTTP 429.
+            BinancePayError:          Other HTTP 4xx errors.
+
+        SECURITY: payout API secret is NEVER logged, persisted, or returned.
+        """
+        url = self._settings.binance_pay_api_base_url.rstrip("/") + _PAYOUT_TRANSFER_PATH
+        return self._signed_post_payout(url, body)
+
+    def query_payout(self, body: dict) -> dict:
+        """Query the status of a submitted payout batch.
+
+        Phase 5 — uses dedicated payout API credentials.
+
+        Args:
+            body: Query request body (requestId, detailStatus as list).
+
+        Returns:
+            Raw parsed JSON response dict.
+
+        Raises:
+            BinancePayTimeoutError:   Network timeout.
+            BinancePayServerError:    HTTP 5xx.
+            BinancePayAuthError:      Auth failure.
+            BinancePayRateLimitError: HTTP 429.
+            BinancePayError:          Other HTTP 4xx.
+        """
+        url = self._settings.binance_pay_api_base_url.rstrip("/") + _PAYOUT_QUERY_PATH
+        return self._signed_post_payout(url, body)
+
+
 
     # ------------------------------------------------------------------
     # Signing
@@ -249,6 +302,61 @@ class BinancePayClient:
             logger.warning("binance_pay_connection_error url=%s", url)
             raise BinancePayTimeoutError(
                 f"Binance Pay connection error: {type(exc).__name__}"
+            )
+
+        return self._handle_http_response(response)
+
+    def _signed_post_payout(
+        self,
+        url: str,
+        body: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Sign and POST using dedicated payout API credentials.
+
+        Phase 5: Uses BINANCE_PAYOUT_API_KEY / BINANCE_PAYOUT_API_SECRET,
+        which are separate from the Phase 4 balance credentials.
+        Authentication format is identical (HMAC-SHA512).
+
+        SECURITY: payout api_key and api_secret are NEVER logged.
+        """
+        api_key    = self._settings.binance_payout_api_key
+        api_secret = self._settings.binance_payout_api_secret
+        timeout    = self._settings.binance_pay_api_timeout_seconds
+
+        timestamp = int(time.time() * 1000)
+        nonce     = self._generate_nonce()
+        body_str  = json.dumps(body, separators=(",", ":"), ensure_ascii=True)
+        signature = self._build_signature(
+            timestamp=timestamp,
+            nonce=nonce,
+            body_str=body_str,
+            secret=api_secret,
+        )
+
+        headers = {
+            "Content-Type":              "application/json",
+            "BinancePay-Timestamp":      str(timestamp),
+            "BinancePay-Nonce":          nonce,
+            "BinancePay-Certificate-SN": api_key,
+            "BinancePay-Signature":      signature,
+        }
+
+        try:
+            response = requests.post(
+                url,
+                data=body_str,
+                headers=headers,
+                timeout=timeout,
+            )
+        except RequestsTimeout:
+            logger.warning("binance_payout_timeout url=%s", url)
+            raise BinancePayTimeoutError(
+                f"Binance Payout request timed out after {timeout}s"
+            )
+        except RequestsConnectionError as exc:
+            logger.warning("binance_payout_connection_error url=%s", url)
+            raise BinancePayTimeoutError(
+                f"Binance Payout connection error: {type(exc).__name__}"
             )
 
         return self._handle_http_response(response)
