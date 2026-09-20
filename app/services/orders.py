@@ -109,6 +109,12 @@ class OrderService:
         if user is None:
             user = User(telegram_user_id=telegram_user_id, username=username, first_name=first_name, last_name=last_name, language_code=language_code, registered_at=now, last_activity_at=now)
             self.db.add(user)
+            self.db.flush()
+            try:
+                from .customer_notifications import enqueue_new_customer_notification
+                enqueue_new_customer_notification(self.db, user, self.settings)
+            except Exception:
+                logger.exception("enqueue_new_customer_notification_failed: telegram_user_id=%s", telegram_user_id)
         else:
             user.username = username
             user.first_name = first_name

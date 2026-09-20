@@ -826,3 +826,17 @@ export interface PromoCodeUpdateRequest {
   exhausted_message?: string | null;
 }
 
+export interface CustomerNotificationSettings {
+  new_customer_enabled: boolean;
+  topic_thread_id: number | null;
+  topic_name: string;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface CustomerNotificationSettingsUpdateRequest {
+  new_customer_enabled?: boolean;
+  topic_thread_id?: number | null;
+  topic_name?: string;
+}
+

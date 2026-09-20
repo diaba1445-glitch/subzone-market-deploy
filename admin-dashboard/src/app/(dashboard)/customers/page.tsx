@@ -2,13 +2,21 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
-import { getCustomers } from "@/lib/api/customers";
-import { AdminCustomerListItem } from "@/types/models";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  getCustomers,
+  getCustomerNotificationSettings,
+  updateCustomerNotificationSettings,
+  syncCustomerNotificationTopic,
+} from "@/lib/api/customers";
+import { AdminCustomerListItem, CustomerNotificationSettings } from "@/types/models";
 import { formatMoney, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
+import { Dialog } from "@/components/ui/Dialog";
+import { Alert } from "@/components/ui/Alert";
+import { Input } from "@/components/ui/Input";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import {
@@ -19,10 +27,13 @@ import {
   ChevronRight,
   RotateCcw,
   User,
+  Bell,
+  CheckCircle2,
 } from "lucide-react";
 
 export default function CustomersPage() {
   // Pagination and filter state
+  const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [search, setSearch] = useState("");
@@ -31,6 +42,12 @@ export default function CustomersPage() {
   const [dateTo, setDateTo] = useState<string>("");
   const [sortBy, setSortBy] = useState<string>("registered_at");
   const [sortDir, setSortDir] = useState<string>("desc");
+
+  // Notification settings modal state
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [notifySuccess, setNotifySuccess] = useState<string | null>(null);
+  const [notifyError, setNotifyError] = useState<string | null>(null);
+  const [topicNameVal, setTopicNameVal] = useState("👤 New Customers");
 
   // Debounce search input
   useEffect(() => {
@@ -70,6 +87,57 @@ export default function CustomersPage() {
       }),
   });
 
+  // Query notification settings
+  const { data: notifySettings, refetch: refetchNotifySettings } = useQuery({
+    queryKey: ["customerNotificationSettings"],
+    queryFn: () => getCustomerNotificationSettings(),
+  });
+
+  useEffect(() => {
+    if (notifySettings?.topic_name) {
+      setTopicNameVal(notifySettings.topic_name);
+    }
+  }, [notifySettings?.topic_name]);
+
+  const updateMutation = useMutation({
+    mutationFn: (payload: { new_customer_enabled?: boolean; topic_name?: string }) =>
+      updateCustomerNotificationSettings(payload),
+    onSuccess: (data) => {
+      queryClient.setQueryData(["customerNotificationSettings"], data);
+      queryClient.invalidateQueries({ queryKey: ["customerNotificationSettings"] });
+      setNotifySuccess("Settings updated successfully!");
+      setNotifyError(null);
+      setTimeout(() => setNotifySuccess(null), 3000);
+    },
+    onError: (err: any) => {
+      setNotifyError(err?.message || "Failed to update notification settings");
+      setNotifySuccess(null);
+    },
+  });
+
+  const syncTopicMutation = useMutation({
+    mutationFn: () => syncCustomerNotificationTopic(),
+    onSuccess: (data) => {
+      queryClient.setQueryData(["customerNotificationSettings"], data);
+      queryClient.invalidateQueries({ queryKey: ["customerNotificationSettings"] });
+      setNotifySuccess("Topic synced with Telegram successfully!");
+      setNotifyError(null);
+      setTimeout(() => setNotifySuccess(null), 3000);
+    },
+    onError: (err: any) => {
+      setNotifyError(err?.message || "Failed to sync topic with Telegram");
+      setNotifySuccess(null);
+    },
+  });
+
+  const handleToggle = (newVal: boolean) => {
+    updateMutation.mutate({ new_customer_enabled: newVal });
+  };
+
+  const handleSaveSettings = () => {
+    updateMutation.mutate({ topic_name: topicNameVal });
+  };
+
   const customers = customersData?.items ?? [];
   const totalCustomers = customersData?.total ?? 0;
   const totalPages = customersData?.total_pages ?? 1;
@@ -105,6 +173,23 @@ export default function CustomersPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setSettingsOpen(true)}
+            className="h-9 px-3 text-slate-300 hover:text-white border-slate-700/80 bg-slate-800/40"
+            title="Configure Customer Notifications"
+          >
+            <Bell className="w-3.5 h-3.5 mr-1.5 text-indigo-400" />
+            <span>Notifications</span>
+            <Badge
+              variant={notifySettings?.new_customer_enabled ? "success" : "neutral"}
+              className="ml-2 text-[10px] px-1.5 py-0"
+            >
+              {notifySettings?.new_customer_enabled ? "ON" : "OFF"}
+            </Badge>
+          </Button>
+
           <Button
             variant="outline"
             size="sm"
@@ -413,6 +498,117 @@ export default function CustomersPage() {
           </div>
         </div>
       </Card>
+
+      {/* Notification Settings Dialog */}
+      <Dialog
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        title="New Customer Notifications"
+        description="Configure automated Telegram Forum Topic alerts when new customers join."
+        size="md"
+      >
+        <div className="space-y-5 py-1">
+          {notifySuccess && (
+            <Alert variant="success" className="text-xs py-2">
+              {notifySuccess}
+            </Alert>
+          )}
+          {notifyError && (
+            <Alert variant="error" className="text-xs py-2">
+              {notifyError}
+            </Alert>
+          )}
+
+          {/* Toggle Card */}
+          <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 flex items-center justify-between">
+            <div>
+              <p className="text-sm font-medium text-white">Notification Delivery</p>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Send an alert message when a new customer registers.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant={notifySettings?.new_customer_enabled ? "primary" : "outline"}
+              size="sm"
+              onClick={() => handleToggle(!notifySettings?.new_customer_enabled)}
+              disabled={updateMutation.isPending}
+              className={
+                notifySettings?.new_customer_enabled
+                  ? "bg-emerald-600 hover:bg-emerald-500 text-white"
+                  : "text-slate-400"
+              }
+            >
+              {notifySettings?.new_customer_enabled ? "🟢 Enabled" : "🔴 Disabled"}
+            </Button>
+          </div>
+
+          {/* Topic Configuration */}
+          <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-sm font-medium text-white">Telegram Forum Topic</p>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  The topic in your SubZone Support supergroup.
+                </p>
+              </div>
+              <Badge
+                variant={notifySettings?.topic_thread_id ? "success" : "neutral"}
+                className="text-xs"
+              >
+                {notifySettings?.topic_thread_id
+                  ? `Topic ID: ${notifySettings.topic_thread_id}`
+                  : "Not created yet"}
+              </Badge>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">Topic Name</label>
+              <Input
+                value={topicNameVal}
+                onChange={(e) => setTopicNameVal(e.target.value)}
+                placeholder="👤 New Customers"
+                className="text-xs h-9"
+              />
+            </div>
+
+            <div className="flex items-center justify-between pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => syncTopicMutation.mutate()}
+                disabled={syncTopicMutation.isPending}
+                className="text-xs h-8 text-indigo-400 hover:text-indigo-300 border-indigo-500/30"
+              >
+                <RefreshCw
+                  className={`w-3 h-3 mr-1.5 ${syncTopicMutation.isPending ? "animate-spin" : ""}`}
+                />
+                <span>Auto-Create / Sync Topic</span>
+              </Button>
+
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={handleSaveSettings}
+                disabled={updateMutation.isPending}
+                className="text-xs h-8"
+              >
+                {updateMutation.isPending ? "Saving..." : "Save Topic Name"}
+              </Button>
+            </div>
+          </div>
+
+          <div className="text-[11px] text-slate-400 bg-slate-950/40 p-3 rounded-lg border border-slate-850 flex items-start gap-2">
+            <span className="text-indigo-400 font-bold">ℹ️</span>
+            <span>
+              Notifications are queued automatically in the background outbox and delivered via your configured Support Bot into the dedicated Forum Topic.
+            </span>
+          </div>
+        </div>
+      </Dialog>
     </div>
   );
 }
+

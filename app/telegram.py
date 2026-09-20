@@ -1744,6 +1744,7 @@ class TelegramBot:
             [('📦 Catalog',            'admin:catmgr')],
             [('🏷️ Promotions',         'admin:promotions')],
             [('🎁 Giveaways',          'admin:giveaways')],
+            [('🔔 Customer Alerts',    'admin:custnotify')],
             [('📢 Broadcast Message',  'admin:broadcast')],
             [('🛍️ Store',              'store')],
         ])
@@ -2019,6 +2020,66 @@ class TelegramBot:
             buttons.append([('🔄 Reset to Default', 'admin:promotions:reset')])
         buttons.append([('◀️ Admin Menu', 'admin_menu')])
         self._send_or_edit(chat_id, message_id, display_text, keyboard(buttons))
+
+    def _render_customer_notifications_menu(
+        self, chat_id: int, db, message_id: int | None = None
+    ) -> None:
+        from .services.customer_notifications import CustomerNotificationSettingsService
+        svc = CustomerNotificationSettingsService(db)
+        settings = svc.get_settings()
+        status_text = "🟢 Enabled" if settings.new_customer_enabled else "🔴 Disabled"
+        topic_info = f"#{settings.topic_name} (ID: {settings.topic_thread_id})" if settings.topic_thread_id else f"{settings.topic_name} (Not synced yet)"
+
+        text = (
+            "🔔 <b>New Customer Notifications</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"<b>Status:</b> {status_text}\n"
+            f"<b>Target Topic:</b> {topic_info}\n\n"
+            "When enabled, a notification is posted to the forum topic whenever a new customer registers on the bot or web app."
+        )
+
+        toggle_btn = (
+            ("🔴 Turn OFF Notifications", "admin:custnotify:toggle")
+            if settings.new_customer_enabled
+            else ("🟢 Turn ON Notifications", "admin:custnotify:toggle")
+        )
+
+        buttons = [
+            [toggle_btn],
+            [("🔄 Sync / Re-create Topic", "admin:custnotify:synctopic")],
+            [("◀️ Admin Menu", "admin_menu")],
+        ]
+        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+
+    def _toggle_customer_notifications(
+        self, chat_id: int, db, admin_uid: int, message_id: int | None = None
+    ) -> None:
+        from .services.customer_notifications import CustomerNotificationSettingsService
+        svc = CustomerNotificationSettingsService(db)
+        settings = svc.get_settings()
+        new_val = not settings.new_customer_enabled
+        svc.update_settings(new_customer_enabled=new_val, updated_by=f"admin_{admin_uid}")
+        self._render_customer_notifications_menu(chat_id, db, message_id)
+
+    def _sync_customer_notifications_topic(
+        self, chat_id: int, db, admin_uid: int, message_id: int | None = None
+    ) -> None:
+        from .services.customer_notifications import CustomerNotificationSettingsService
+        from .support_bot import SupportTelegramClient
+        group_chat_id = self.settings.effective_support_group_chat_id()
+        if not group_chat_id:
+            self.client.send_message(chat_id, "⚠️ No support group chat configured in settings.")
+            return
+
+        token = self.settings.support_bot_token or self.settings.telegram_bot_token
+        if not token:
+            self.client.send_message(chat_id, "⚠️ Telegram bot token not configured.")
+            return
+
+        support_client = SupportTelegramClient(token)
+        svc = CustomerNotificationSettingsService(db)
+        svc.sync_or_create_topic(support_client, group_chat_id, updated_by=f"admin_{admin_uid}")
+        self._render_customer_notifications_menu(chat_id, db, message_id)
 
     def _handle_text(self, db, chat_id: int, user: dict, text: str) -> None:
         uid = user["id"]
@@ -3288,6 +3349,14 @@ class TelegramBot:
                 self._admin_states.pop(user["id"], None)
                 PromotionsService(db).reset_text(admin_user_id=user["id"])
                 self._render_admin_promotions(chat_id, db, message.get("message_id"))
+            # ── Admin Customer Notification Callbacks ───
+            elif data == "admin:custnotify" and self._is_admin(user["id"]):
+                self._admin_states.pop(user["id"], None)
+                self._render_customer_notifications_menu(chat_id, db, message.get("message_id"))
+            elif data == "admin:custnotify:toggle" and self._is_admin(user["id"]):
+                self._toggle_customer_notifications(chat_id, db, user["id"], message.get("message_id"))
+            elif data == "admin:custnotify:synctopic" and self._is_admin(user["id"]):
+                self._sync_customer_notifications_topic(chat_id, db, user["id"], message.get("message_id"))
             # ── Admin Giveaway Management Callbacks ────
             elif data == "admin:giveaways" and self._is_admin(user["id"]):
                 self._admin_states.pop(user["id"], None)

@@ -1,5 +1,11 @@
 import { apiClient } from "./client";
-import { AdminCustomerDetail, AdminCustomerListItem, AdminCustomerWalletDetail } from "@/types/models";
+import {
+  AdminCustomerDetail,
+  AdminCustomerListItem,
+  AdminCustomerWalletDetail,
+  CustomerNotificationSettings,
+  CustomerNotificationSettingsUpdateRequest,
+} from "@/types/models";
 import { PaginatedResponse } from "@/types/api";
 
 export interface ListCustomersParams {
@@ -63,6 +69,34 @@ export async function adminAdjustWallet(
     {
       method: "POST",
       body: payload,
+    }
+  );
+}
+
+export async function getCustomerNotificationSettings(): Promise<CustomerNotificationSettings> {
+  return apiClient<CustomerNotificationSettings>(
+    "/api/v1/admin/customers/notifications/settings",
+    { method: "GET" }
+  );
+}
+
+export async function updateCustomerNotificationSettings(
+  payload: CustomerNotificationSettingsUpdateRequest
+): Promise<CustomerNotificationSettings> {
+  return apiClient<CustomerNotificationSettings>(
+    "/api/v1/admin/customers/notifications/settings",
+    {
+      method: "PATCH",
+      body: payload,
+    }
+  );
+}
+
+export async function syncCustomerNotificationTopic(): Promise<CustomerNotificationSettings> {
+  return apiClient<CustomerNotificationSettings>(
+    "/api/v1/admin/customers/notifications/sync-topic",
+    {
+      method: "POST",
     }
   );
 }

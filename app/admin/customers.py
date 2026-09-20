@@ -9,6 +9,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..admin_dependencies import get_current_admin
+from ..config import Settings, get_settings
 from ..db import get_db
 from ..models import (
     AdminUser,
@@ -250,6 +251,90 @@ def list_customers(
         ))
 
     return AdminCustomerListResponse(items=items, total=total, page=page, page_size=page_size, total_pages=total_pages)
+
+
+class CustomerNotificationSettingsResponse(BaseModel):
+    new_customer_enabled: bool
+    topic_thread_id: int | None
+    topic_name: str
+    updated_at: datetime
+    updated_by: str
+
+
+class CustomerNotificationSettingsUpdateRequest(BaseModel):
+    new_customer_enabled: bool | None = None
+    topic_thread_id: int | None = None
+    topic_name: str | None = None
+
+
+@router.get("/notifications/settings", response_model=CustomerNotificationSettingsResponse, summary="Get new customer notification settings")
+def get_customer_notification_settings(
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> CustomerNotificationSettingsResponse:
+    from ..services.customer_notifications import CustomerNotificationSettingsService
+    svc = CustomerNotificationSettingsService(db)
+    s = svc.get_settings()
+    return CustomerNotificationSettingsResponse(
+        new_customer_enabled=s.new_customer_enabled,
+        topic_thread_id=s.topic_thread_id,
+        topic_name=s.topic_name,
+        updated_at=s.updated_at,
+        updated_by=s.updated_by,
+    )
+
+
+@router.patch("/notifications/settings", response_model=CustomerNotificationSettingsResponse, summary="Update new customer notification settings")
+def update_customer_notification_settings(
+    body: CustomerNotificationSettingsUpdateRequest,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> CustomerNotificationSettingsResponse:
+    from ..services.customer_notifications import CustomerNotificationSettingsService
+    svc = CustomerNotificationSettingsService(db)
+    s = svc.update_settings(
+        new_customer_enabled=body.new_customer_enabled,
+        topic_thread_id=body.topic_thread_id,
+        topic_name=body.topic_name,
+        updated_by=admin.username or f"admin_{admin.id}",
+    )
+    return CustomerNotificationSettingsResponse(
+        new_customer_enabled=s.new_customer_enabled,
+        topic_thread_id=s.topic_thread_id,
+        topic_name=s.topic_name,
+        updated_at=s.updated_at,
+        updated_by=s.updated_by,
+    )
+
+
+@router.post("/notifications/sync-topic", response_model=CustomerNotificationSettingsResponse, summary="Sync or create new customer forum topic in Telegram")
+def sync_customer_notification_topic(
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> CustomerNotificationSettingsResponse:
+    from ..services.customer_notifications import CustomerNotificationSettingsService
+    from ..support_bot import SupportTelegramClient
+
+    chat_id = settings.effective_support_group_chat_id()
+    if not chat_id:
+        raise HTTPException(status_code=400, detail="No support group chat configured")
+
+    token = settings.support_bot_token or settings.telegram_bot_token
+    if not token:
+        raise HTTPException(status_code=500, detail="Telegram bot token not configured")
+
+    client = SupportTelegramClient(token)
+    svc = CustomerNotificationSettingsService(db)
+    svc.sync_or_create_topic(client, chat_id, updated_by=admin.username or f"admin_{admin.id}")
+    s = svc.get_settings()
+    return CustomerNotificationSettingsResponse(
+        new_customer_enabled=s.new_customer_enabled,
+        topic_thread_id=s.topic_thread_id,
+        topic_name=s.topic_name,
+        updated_at=s.updated_at,
+        updated_by=s.updated_by,
+    )
 
 
 @router.get("/{customer_id}", response_model=AdminCustomerDetailResponse, summary="Get customer profile (read-only)")

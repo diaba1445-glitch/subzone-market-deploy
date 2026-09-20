@@ -657,6 +657,24 @@ class PromotionsSettings(Base):
     updated_by: Mapped[str] = mapped_column(String(255), nullable=False, default="system")
 
 
+class CustomerNotificationSettings(Base):
+    """Singleton table (always id=1) storing new customer notification configuration.
+
+    Controls whether new customer notifications are sent and which Telegram Forum
+    Topic thread ID receives them.
+    """
+
+    __tablename__ = "customer_notification_settings"
+    SINGLETON_ID: int = 1  # class constant, not a column
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    new_customer_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
+    topic_thread_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    topic_name: Mapped[str] = mapped_column(String(128), default="👤 New Customers", server_default="👤 New Customers", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(255), nullable=False, default="system")
+
+
 class ProviderFundingSettings(Base):
     """Singleton table (always id=1) storing the global provider funding configuration.
 

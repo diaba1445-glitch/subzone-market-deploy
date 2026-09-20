@@ -324,6 +324,21 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
             finally:
                 db.close()
 
+        # ---- New Customer notification delivery worker ----
+        if settings.effective_support_group_chat_id():
+            db = SessionLocal()
+            try:
+                token = settings.support_bot_token or settings.telegram_bot_token
+                if token:
+                    from .support_bot import SupportTelegramClient
+                    from .services.customer_notifications import deliver_pending_customer_notifications
+                    support_client = SupportTelegramClient(token)
+                    await deliver_pending_customer_notifications(db, support_client, settings)
+            except Exception:
+                logger.exception("customer_notification_worker_failed")
+            finally:
+                db.close()
+
         # ---- Luck Event Winner Notification Delivery Worker (Phase 4) ----
         if sender:
             db = SessionLocal()
