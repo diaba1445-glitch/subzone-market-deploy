@@ -38,6 +38,7 @@ from .providers.payment_gateway import Sha7nawyPaymentProvider
 from .providers.reseller import ResellerAPIProvider
 from .providers.registry import get_supplier_provider
 from .services.capacity import SupplierCapacityService
+from .services.effective_capacity import EffectiveCapacityService
 from .services.catalog import CatalogService, CatalogSyncLockedError, reorder_by_availability, resolve_final_price
 from .providers.base import ProviderError
 from .services.export_service import ExcelExportService, ExportFilterError
@@ -4240,10 +4241,31 @@ class TelegramBot:
         total_pages = max(1, math.ceil(total_products / CATALOG_PAGE_SIZE))
         current_page = max(1, min(total_pages, int(page)))
 
-        # Calculate capacities for all products in category from ONE supplier snapshot
+        # Phase 3: use EffectiveCapacityService (supplier + financial capacity)
+        # to ensure consistent availability across all customer channels.
+        #
+        # Cache strategy:
+        #   force_refresh=True (cat_refresh callback): warm the shared snapshot ONCE
+        #   via SupplierCapacityService, then read from the freshened cache.
+        #   force_refresh=False (initial render): read from existing cache.
+        # This preserves the ONE-batch-per-refresh performance guarantee.
         capacity_svc = SupplierCapacityService(db, self.settings)
         snapshot = capacity_svc.get_capacity_snapshot(force_refresh=force_refresh)
-        capacities = capacity_svc.get_category_capacities(products)
+
+        # Now compute effective capacity from the (already-fresh) cache: live=False
+        # so get_effective_capacities reads from the snapshot we just warmed above.
+        effective_svc = EffectiveCapacityService(db, self.settings)
+        effective_caps = effective_svc.get_effective_capacities(products, live=False)
+
+        # Build a capacities dict compatible with reorder_by_availability.
+        # reorder_by_availability uses cap.available_quantity and cap.is_purchasable.
+        # EffectiveCapacity uses effective_quantity and is_purchasable — adapt via namedtuple shim.
+        from collections import namedtuple
+        _CapShim = namedtuple('_CapShim', ['available_quantity', 'is_purchasable'])
+        capacities = {
+            pid: _CapShim(available_quantity=ec.effective_quantity, is_purchasable=ec.is_purchasable)
+            for pid, ec in effective_caps.items()
+        }
 
         # Apply stable presentation-level availability reordering (available first, mixed order preserved)
         products = reorder_by_availability(products, capacities)
@@ -4288,8 +4310,8 @@ class TelegramBot:
                         "name": product.name,
                         "display_name": product.display_name,
                         "supplier_product_id": product.supplier_product_id,
-                        "cost_usdt": str(cap.supplier_cost_usdt) if cap else None,
-                        "stock": cap.supplier_stock if cap else None,
+                        "cost_usdt": str(eff_detail.supplier_cost_usdt) if (eff_detail := effective_caps.get(product.id)) else None,
+                        "stock": eff_detail.supplier_stock if eff_detail else None,
                         "available_quantity": avail_qty,
                         "button_text": button_text,
                     }
@@ -4329,13 +4351,14 @@ class TelegramBot:
         if product is None or not product.store_visible or not product.is_active:
             raise CheckoutError("This product is currently unavailable")
 
-        capacity_svc = SupplierCapacityService(db, self.settings)
-        cap = capacity_svc.get_product_capacity(product)
-        avail_qty = cap.available_quantity
+        # Phase 3: use EffectiveCapacityService for consistent availability with Mini App.
+        effective_svc = EffectiveCapacityService(db, self.settings)
+        eff_cap = effective_svc.get_effective_capacity(product)
+        avail_qty = eff_cap.effective_quantity
         back_target = f"cat_page:{product.category_id}:{catalog_page}" if product.category_id else "store"
 
         # If available_quantity == 0: show OUT OF STOCK / UNAVAILABLE card with NO checkout button
-        if avail_qty <= 0 or not cap.is_purchasable or not product.availability:
+        if avail_qty <= 0 or not eff_cap.is_purchasable or not product.availability:
             text = (
                 f"━━━━━━━━━━━━━━━━━━━━\n"
                 f"❌ Product Unavailable\n"

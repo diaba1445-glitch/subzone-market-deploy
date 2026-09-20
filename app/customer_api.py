@@ -45,6 +45,7 @@ from .pricing import money
 from .providers.base import ProviderError, ProviderNotConfigured
 from .providers.payment_gateway import Sha7nawyPaymentProvider
 from .services.capacity import SupplierCapacityService
+from .services.effective_capacity import EffectiveCapacityService
 from .services.catalog import CatalogService, resolve_final_price
 from .services.customer_auth import (
     create_customer_session_token,
@@ -506,7 +507,10 @@ def get_market_products(
 ) -> list[MarketProductItemResponse]:
     """List customer-visible products with live server-computed selling prices."""
     catalog_svc = CatalogService(db, settings=settings)
-    capacity_svc = SupplierCapacityService(db, settings)
+    # Phase 3: use EffectiveCapacityService so BINANCE_JIT products reflect
+    # financial capacity (= 0 until Phase 4) in addition to supplier capacity.
+    # PROVIDER_WALLET products: behavior identical to before.
+    effective_svc = EffectiveCapacityService(db, settings)
 
     query = (
         select(Product)
@@ -532,14 +536,14 @@ def get_market_products(
             if term in p.display_name.lower() or (p.description and term in p.description.lower())
         ]
 
-    # Pre-fetch capacity snapshot
-    capacities = capacity_svc.get_category_capacities(products) if products else {}
+    # Pre-fetch effective capacity (supplier + financial) for all products
+    capacities = effective_svc.get_effective_capacities(products) if products else {}
 
     results = []
     for p in products:
         cap = capacities.get(p.id)
         in_stock = cap.is_purchasable if cap else p.availability
-        avail_qty = cap.available_quantity if cap else 10
+        avail_qty = cap.effective_quantity if cap else 10
         effective_price = resolve_final_price(p)
 
         meta = p.product_metadata or {}
@@ -603,10 +607,11 @@ def get_market_product_details(
     if not product or not product.is_active or not product.store_visible:
         raise HTTPException(status_code=404, detail="Product not found or unavailable")
 
-    capacity_svc = SupplierCapacityService(db, settings)
-    cap = capacity_svc.get_product_capacity(product, live=False)
+    # Phase 3: use EffectiveCapacityService for consistent effective inventory.
+    effective_svc = EffectiveCapacityService(db, settings)
+    cap = effective_svc.get_effective_capacity(product, live=False)
     in_stock = cap.is_purchasable if cap else product.availability
-    avail_qty = cap.available_quantity if cap else 99
+    avail_qty = cap.effective_quantity if cap else 99
     effective_price = resolve_final_price(product)
 
     meta = product.product_metadata or {}

@@ -383,3 +383,97 @@ class AdminProductPriceOverrideRequest(BaseModel):
     """
     override_price_egp: Decimal | None = Field(default=None, gt=0)
 
+
+# ---------------------------------------------------------------------------
+# Provider Funding Architecture Schemas (Phase 1)
+# ---------------------------------------------------------------------------
+
+
+class ProviderFundingSettingsResponse(BaseModel):
+    """Current effective global provider funding configuration."""
+
+    funding_mode: str
+    """Active funding mode: 'PROVIDER_WALLET' or 'BINANCE_JIT'."""
+
+    binance_safety_reserve_usdt: Decimal
+    """Minimum USDT balance that must remain available above active reservations."""
+
+    source: str
+    """Where the settings were read from: 'database' or 'env_defaults'."""
+
+    binance_is_configured: bool
+    """True if Binance Pay API credentials (key + secret) are present in settings."""
+
+    binance_jit_supported_slugs: list[str]
+    """Provider slugs that support BINANCE_JIT funding mode."""
+
+    updated_at: datetime | None = None
+    updated_by: str | None = None
+
+
+class ProviderFundingModeUpdate(BaseModel):
+    """Request body to update the global provider funding mode."""
+
+    funding_mode: str = Field(
+        description="Must be 'PROVIDER_WALLET' or 'BINANCE_JIT'.",
+    )
+    binance_safety_reserve_usdt: Decimal | None = Field(
+        default=None,
+        ge=Decimal("0"),
+        description=(
+            "Optional: update the minimum USDT safety reserve. "
+            "If omitted, the existing value is retained."
+        ),
+    )
+
+
+class ProviderBinanceUidUpdate(BaseModel):
+    """Request body to set or clear a provider's Binance UID.
+
+    Used by the admin dashboard to configure which Binance account
+    receives JIT payout transfers for each provider.
+    """
+
+    binance_uid: str | None = Field(
+        default=None,
+        max_length=50,
+        description=(
+            "Binance Pay UID of the provider's receiving account. "
+            "Set to null or empty string to clear the UID and disable "
+            "BINANCE_JIT funding for this provider."
+        ),
+    )
+
+
+class ProviderFundingStatusItem(BaseModel):
+    """JIT funding readiness summary for a single provider."""
+
+    provider_id: int
+    slug: str
+    name: str
+    is_active: bool
+    supports_binance_jit: bool
+    """True if this provider's slug is in BINANCE_JIT_SUPPORTED_SLUGS."""
+
+    binance_uid_configured: bool
+    """True if Provider.binance_uid is non-empty."""
+
+    binance_uid_hint: str | None = None
+    """Partial hint of the configured UID (first 4 + last 4 chars), or None."""
+
+    jit_ready: bool
+    """True if supports_binance_jit AND binance_uid_configured AND global mode is BINANCE_JIT."""
+
+    unavailable_reason: str | None = None
+    """Human-readable explanation when jit_ready=False."""
+
+
+class ProviderFundingStatusResponse(BaseModel):
+    """Funding readiness summary for all active providers."""
+
+    global_funding_mode: str
+    binance_is_configured: bool
+    providers: list[ProviderFundingStatusItem]
+    updated_at: datetime
+
+

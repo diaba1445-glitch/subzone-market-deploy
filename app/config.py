@@ -367,6 +367,83 @@ class Settings(BaseSettings):
         """Returns True if the ProdSeller (Provider C) supplier is configured."""
         return bool(self.prodseller_api_base_url and self.prodseller_api_key)
 
+    # ---- Binance Pay Merchant API configuration (BINANCE_JIT provider funding) ----
+    # Used exclusively as the store-owner's provider funding source.
+    # Customer payment flows are NOT affected by these settings.
+    # Auth: HMAC-SHA512 signed requests (timestamp + nonce + body).
+    # The API key and secret are credentials — NEVER log, print, or expose them.
+    # Both must be set for BINANCE_JIT mode to be operational.
+    binance_pay_api_key: str = Field(default="", alias="BINANCE_PAY_API_KEY")
+    binance_pay_api_secret: str = Field(default="", alias="BINANCE_PAY_API_SECRET")
+    binance_pay_api_base_url: str = Field(
+        default="https://bpay.binanceapi.com",
+        alias="BINANCE_PAY_API_BASE_URL",
+    )
+    binance_pay_api_timeout_seconds: float = Field(
+        default=15.0,
+        gt=0,
+        le=60,
+        alias="BINANCE_PAY_API_TIMEOUT_SECONDS",
+    )
+
+    # Availability cache TTL: how long a Binance balance snapshot is considered
+    # fresh enough for catalog/capacity display (NOT for final checkout decisions).
+    # Must match SupplierCapacityService default TTL (30s) for consistency.
+    binance_balance_cache_ttl_seconds: int = Field(
+        default=30,
+        ge=5,
+        le=300,
+        alias="BINANCE_BALANCE_CACHE_TTL_SECONDS",
+    )
+
+    # Staleness threshold: maximum age for a Binance balance snapshot to be
+    # considered valid for the FINAL checkout preflight verification.
+    # If the latest snapshot is older than this, the service must attempt a
+    # live refresh.  If that fails, fail-closed (treat capacity as zero).
+    # This is intentionally short — final checkout requires a trusted, fresh read.
+    binance_balance_stale_seconds: int = Field(
+        default=60,
+        ge=10,
+        le=300,
+        alias="BINANCE_BALANCE_STALE_SECONDS",
+    )
+
+    # Env-level fallback for the safety reserve USDT threshold.
+    # The ProviderFundingSettings DB singleton overrides this at runtime.
+    # If no DB row exists, this value is used as the default.
+    binance_safety_reserve_usdt: float = Field(
+        default=10.0,
+        ge=0,
+        alias="BINANCE_SAFETY_RESERVE_USDT",
+    )
+
+    # Binance wallet type to query for the JIT funding balance.
+    # Default: FUNDING_WALLET (Binance Pay Funding Wallet).
+    # Do NOT use SPOT or other wallet types without an explicit design change.
+    binance_balance_wallet_type: str = Field(
+        default="FUNDING_WALLET",
+        alias="BINANCE_BALANCE_WALLET_TYPE",
+    )
+
+    # Currency to extract from the Binance balance response.
+    # Phase 4: USDT only. Never aggregate other assets.
+    binance_balance_currency: str = Field(
+        default="USDT",
+        alias="BINANCE_BALANCE_CURRENCY",
+    )
+
+    # ---- End Binance Pay Merchant API configuration ----
+
+
+    def binance_is_configured(self) -> bool:
+        """Returns True if the Binance Pay Merchant API credentials are configured.
+
+        Both API key and secret must be non-empty for BINANCE_JIT mode to be
+        operational.  This check does NOT validate that the credentials are
+        correct — only that they are present.
+        """
+        return bool(self.binance_pay_api_key and self.binance_pay_api_secret)
+
 
     def get_cors_allowed_origins(self) -> list[str]:
         if not self.cors_allowed_origins:

@@ -120,3 +120,78 @@ class WinnerClaimStatus(StrEnum):
     CLAIMED = "CLAIMED"
     CANCELLED = "CANCELLED"
 
+
+
+# ---------------------------------------------------------------------------
+# Provider Funding Architecture -- Phase 1
+# ---------------------------------------------------------------------------
+
+
+class FundingMode(StrEnum):
+    """Determines how provider purchases are funded.
+
+    PROVIDER_WALLET: Provider bot pre-holds funds (existing behavior, unchanged).
+    BINANCE_JIT: Store owner Binance Pay merchant wallet funds just-in-time.
+    """
+
+    PROVIDER_WALLET = 'PROVIDER_WALLET'
+    BINANCE_JIT = 'BINANCE_JIT'
+
+
+BINANCE_JIT_SUPPORTED_SLUGS: frozenset[str] = frozenset({'insightx', 'prodseller'})
+
+
+class OrderFundingStatus(StrEnum):
+    """BINANCE_JIT per-order funding lifecycle (separate from OrderStatus).
+
+    NULL: PROVIDER_WALLET mode -- no JIT lifecycle.
+    RESERVED: capacity reserved from Binance pool, TTL 20 min (Phase 6).
+    FUNDING_PENDING: Binance payout initiated (Phase 6).
+    FUNDED: Binance payout confirmed (Phase 6).
+    SETTLED: supplier order complete, reservation settled (Phase 6).
+    FUNDING_FAILED: payout failed, reservation released (Phase 6).
+    RELEASED: reservation released without payout (Phase 6).
+    """
+
+    RESERVED = 'RESERVED'
+    FUNDING_PENDING = 'FUNDING_PENDING'
+    FUNDED = 'FUNDED'
+    SETTLED = 'SETTLED'
+    FUNDING_FAILED = 'FUNDING_FAILED'
+    RELEASED = 'RELEASED'
+
+
+# ---------------------------------------------------------------------------
+# Provider Funding Architecture -- Phase 2
+# ---------------------------------------------------------------------------
+
+
+class ReservationStatus(StrEnum):
+    """Lifecycle of a JIT financial reservation against the shared Binance USDT pool.
+
+    IMPORTANT -- CONFIRMED meaning
+    CONFIRMED does NOT mean the reservation was created/committed to the DB.
+    A PENDING reservation is already durably committed to the DB on creation.
+    CONFIRMED means: the Binance payout was EXECUTED AND VERIFIED (Phase 6 only).
+    No reservation reaches CONFIRMED before Phase 6 is wired.
+
+    IMPORTANT -- Idempotency and re-attempt semantics
+    Same checkout retry -> reuse the SAME idempotency_key -> existing reservation returned.
+    New financial attempt after RELEASED/EXPIRED -> use a NEW idempotency_key.
+    RELEASED and EXPIRED are TERMINAL. They cannot be reactivated.
+
+    PENDING    Created atomically. Counts against pool. TTL 20 min. No Binance call yet.
+    CONFIRMED  Binance payout executed and verified (Phase 6). Still counts against pool.
+    RELEASED   Does not count against pool. Terminal.
+    EXPIRED    TTL elapsed. Does not count against pool. Terminal (accounting uses expires_at).
+
+    Lifecycle transitions:
+        PENDING -> CONFIRMED (via confirm_reservation, Phase 6) -> RELEASED
+        PENDING -> RELEASED  (via release_reservation)
+        PENDING -> EXPIRED   (TTL; accounting excludes; sweep marks status)
+    """
+
+    PENDING   = 'PENDING'
+    CONFIRMED = 'CONFIRMED'
+    RELEASED  = 'RELEASED'
+    EXPIRED   = 'EXPIRED'

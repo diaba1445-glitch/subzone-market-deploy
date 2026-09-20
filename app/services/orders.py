@@ -203,7 +203,25 @@ class OrderService:
     def _assert_supplier_balance_available(
         self, product: Product, quantity: int, supplier_provider: SupplierProvider | None = None
     ) -> None:
-        """Pre-flight check: verify supplier capacity (balance & stock) before accepting checkout or payment."""
+        """Pre-flight check: verify supplier capacity AND funding capacity before checkout.
+
+        Phase 3 upgrade: adds a funding-aware second gate after the existing
+        supplier capacity check.
+
+        Gate 1 (existing, unchanged):
+            SupplierCapacityService live check — verifies supplier stock and
+            wallet balance for PROVIDER_WALLET products.
+
+        Gate 2 (new, Phase 3):
+            FundingService.check_capacity() — verifies financial capacity.
+            For PROVIDER_WALLET: passes through (financial capacity is already
+            checked via SupplierCapacityService in Gate 1).
+            For BINANCE_JIT: fails closed because no verified Binance balance
+            exists in Phase 3 (is_trusted=False).
+
+        INVARIANT: This method NEVER creates a FinancialReservation.
+        INVARIANT: Gate 2 is read-only and observational only.
+        """
         if not self.settings.preflight_supplier_balance_check:
             return
 
@@ -213,7 +231,9 @@ class OrderService:
         if not capacity_svc._is_provider_configured(slug):
             return
 
-
+        # ------------------------------------------------------------------
+        # Gate 1: Supplier capacity (existing behavior — unchanged)
+        # ------------------------------------------------------------------
         try:
             capacity = capacity_svc.get_product_capacity(product, live=True)
         except Exception as exc:
@@ -251,6 +271,63 @@ class OrderService:
                 f"Requested quantity ({quantity}) exceeds available supplier capacity ({capacity.available_quantity}). "
                 f"Maximum available is {capacity.available_quantity}."
             )
+
+        # ------------------------------------------------------------------
+        # Gate 2: Funding capacity (Phase 3 — read-only, no reservation created)
+        # ------------------------------------------------------------------
+        try:
+            from ..state_machine import FundingMode
+            from .funding.factory import resolve_funding_service
+
+            funding_svc = resolve_funding_service(self.db, self.settings)
+            effective_mode = funding_svc.get_effective_mode(product)
+
+            # Only gate BINANCE_JIT explicitly here.
+            # PROVIDER_WALLET financial capacity is already checked by Gate 1
+            # (the wallet balance IS the financial capacity for PROVIDER_WALLET).
+            if effective_mode.mode == FundingMode.BINANCE_JIT.value:
+                funding_result = funding_svc.check_capacity(product, quantity, live=True)
+                if not funding_result.is_trusted:
+                    logger.warning(
+                        "order_blocked_jit_funding_capacity_untrusted",
+                        extra={"fields": {
+                            "product_id": product.id,
+                            "funding_mode": effective_mode.mode,
+                            "is_jit_eligible": effective_mode.is_jit_eligible,
+                            "reason": funding_result.reason,
+                        }},
+                    )
+                    raise CheckoutError(
+                        "This product is temporarily out of stock or unavailable for instant delivery. "
+                        "Please try again shortly or contact support."
+                    )
+                if not funding_result.is_sufficient:
+                    logger.warning(
+                        "order_blocked_jit_funding_insufficient",
+                        extra={"fields": {
+                            "product_id": product.id,
+                            "funding_mode": effective_mode.mode,
+                            "reason": funding_result.reason,
+                        }},
+                    )
+                    raise CheckoutError(
+                        "This product is temporarily out of stock or unavailable for instant delivery. "
+                        "Please try again shortly or contact support."
+                    )
+        except CheckoutError:
+            raise
+        except Exception:
+            # Do NOT let an unexpected funding check error break the existing flow silently.
+            logger.exception(
+                "order_preflight_funding_check_error",
+                extra={"fields": {"product_id": product.id}},
+            )
+            if self.settings.preflight_supplier_balance_fail_closed:
+                raise CheckoutError(
+                    "This product is temporarily out of stock or unavailable for instant delivery. "
+                    "Please try again shortly or contact support."
+                )
+
 
     def start_checkout(
         self,

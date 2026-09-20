@@ -28,8 +28,10 @@ from .state_machine import (
     CampaignEntryStatus,
     CampaignRuleType,
     CampaignStatus,
+    FundingMode,
     GiveawayStatus,
     PrizeType,
+    ReservationStatus,
     WinnerClaimStatus,
 )
 
@@ -85,6 +87,14 @@ class Provider(Base):
     Slugs:
         "insightx"  — InsightX Store (legacy / Provider A)
         "reseller"  — Reseller API at cgpt-active.pro (Provider B)
+        "prodseller" — ProdSeller (Provider C)
+
+    BINANCE_JIT fields:
+        binance_uid — the provider's Binance Pay UID (receiver of JIT payouts).
+                      NULL means this provider has not been configured for JIT funding.
+                      Only providers in BINANCE_JIT_SUPPORTED_SLUGS may use JIT funding.
+                      Do NOT store this in .env — it is admin-configurable via the
+                      admin dashboard and persisted in this table.
     """
 
     __tablename__ = "supplier_providers"
@@ -94,6 +104,17 @@ class Provider(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    # ---------------------------------------------------------------------------
+    # BINANCE_JIT funding (Phase 1 — populated in admin UI, used in Phase 6)
+    # ---------------------------------------------------------------------------
+    # Binance Pay recipient UID for JIT provider funding payouts.
+    # NULL  → provider is not configured for BINANCE_JIT funding.
+    # Non-NULL → the Binance UID to which payouts will be sent when funding mode is
+    #            BINANCE_JIT and this provider is involved in an order.
+    # Security note: Binance UIDs are not credentials — they identify a wallet
+    # destination. Do not treat this field as secret, but do not log it needlessly.
+    binance_uid: Mapped[str | None] = mapped_column(String(50), nullable=True)
 
     products: Mapped[list["Product"]] = relationship(back_populates="provider")
 
@@ -378,6 +399,27 @@ class Order(Base):
     # cancellation request, or terminal state. NEVER leave True on a terminal order.
     awaiting_input_correction: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
 
+    # ---------------------------------------------------------------------------
+    # Provider Funding Architecture — Phase 1 columns
+    # ---------------------------------------------------------------------------
+    # funding_mode: captured at order creation from the active ProviderFundingSettings.
+    # IMMUTABLE after creation — never update this on an existing order.
+    # PROVIDER_WALLET → legacy/existing behavior; provider's own wallet funds the order.
+    # BINANCE_JIT     → store Binance Pay wallet funds the provider just-in-time.
+    # All historical orders (before migration) default to PROVIDER_WALLET via server_default.
+    funding_mode: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default=FundingMode.PROVIDER_WALLET.value,
+        server_default=FundingMode.PROVIDER_WALLET.value,
+    )
+
+    # funding_status: tracks the BINANCE_JIT funding lifecycle (separate from order status).
+    # NULL  → PROVIDER_WALLET order; no JIT funding lifecycle applies.
+    # Non-NULL → see OrderFundingStatus enum in state_machine.py.
+    # Populated and transitioned in Phase 6.
+    funding_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
     payment_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -612,6 +654,62 @@ class PromotionsSettings(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(255), nullable=False, default="system")
+
+
+class ProviderFundingSettings(Base):
+    """Singleton table (always id=1) storing the global provider funding configuration.
+
+    Follows the established PricingSettings/PromotionsSettings singleton pattern.
+
+    When a row exists, the funding engine reads from here.
+    When no row exists (fresh install), the funding engine falls back to
+    FundingMode.PROVIDER_WALLET (safe default — no behavior change).
+
+    Design invariants:
+        - funding_mode change affects FUTURE orders only.
+          Existing orders retain the funding_mode captured at their creation time.
+        - Only PROVIDER_WALLET is active in Phase 1.
+          BINANCE_JIT requires additional configuration (binance_uid per provider,
+          Binance API credentials) and becomes fully operational in Phase 6.
+        - binance_safety_reserve_usdt: minimum USDT balance that must remain available
+          in the Binance funding wallet above active reservations.
+          Configurable; enforced by the financial reservation service (Phase 2+).
+        - Changes are tracked via AuditLog (actor_type='admin',
+          event_type='PROVIDER_FUNDING_SETTINGS_CHANGED').
+    """
+
+    __tablename__ = "provider_funding_settings"
+    SINGLETON_ID: int = 1  # class constant, not a column
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+
+    # Current active funding mode.
+    # PROVIDER_WALLET (default): existing behavior — provider wallet pays for orders.
+    # BINANCE_JIT: store Binance Pay wallet funds providers just-in-time at fulfillment.
+    funding_mode: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default=FundingMode.PROVIDER_WALLET.value,
+        server_default=FundingMode.PROVIDER_WALLET.value,
+    )
+
+    # Minimum USDT balance reserved as a safety buffer in the Binance wallet.
+    # The financial reservation service will only permit new reservations if the
+    # Binance balance MINUS active reservations exceeds this threshold.
+    # Precision: 8 decimal places (USDT standard precision).
+    binance_safety_reserve_usdt: Mapped[Decimal] = mapped_column(
+        Numeric(18, 8, asdecimal=True),
+        nullable=False,
+        default=Decimal("10.00000000"),
+        server_default="10.00000000",
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+    # Telegram user ID or admin username of the last modifier.
+    # Not a credential — used for audit display only.
     updated_by: Mapped[str] = mapped_column(String(255), nullable=False, default="system")
 
 
@@ -1962,3 +2060,255 @@ class WalletDeposit(Base):
     wallet: Mapped["UserWallet"] = relationship(back_populates="deposits")
     wallet_tx: Mapped["WalletTransaction | None"] = relationship()
 
+
+# ---------------------------------------------------------------------------
+# Provider Funding Architecture — Phase 2: Financial Reservation Ledger
+# ---------------------------------------------------------------------------
+
+
+class JitFundingLock(Base):
+    """Singleton lock row used to serialize concurrent reservation decisions.
+
+    Design rationale
+    ----------------
+    The Binance USDT balance is a SHARED GLOBAL POOL.  When two concurrent
+    checkouts both read the available capacity before either has committed
+    a reservation, both may see enough capacity and both will reserve —
+    over-committing the pool.
+
+    ``SELECT ... FOR UPDATE`` on the single row with id=1 forces all
+    concurrent reservation transactions to queue behind one another,
+    eliminating the TOCTOU race:
+
+        Transaction A: SELECT id=1 FOR UPDATE  → acquires lock
+        Transaction B: SELECT id=1 FOR UPDATE  → BLOCKS until A commits/rolls back
+        Transaction A: read active_sum, check, INSERT reservation, COMMIT → releases lock
+        Transaction B: unblocks, reads updated active_sum (includes A's reservation)
+
+    This deliberately serializes ALL reservation decisions globally.
+    The lock is held only for the duration of the check-and-insert, so
+    latency impact is bounded.
+
+    SQLite note: ``with_for_update()`` is silently ignored by SQLAlchemy on
+    SQLite.  SQLite's write-ahead-lock provides sufficient protection for
+    single-process tests.  The PostgreSQL concurrency test is the authoritative
+    evidence for the concurrency invariant.
+
+    This row is created by migration 0043 and must never be deleted.
+    """
+
+    __tablename__ = "jit_funding_lock"
+
+    SINGLETON_ID: int = 1
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # Monotonic counter incremented on every reservation creation — useful for
+    # debugging and reconciliation; not required for correctness.
+    reservation_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class FinancialReservation(Base):
+    """Persistent ledger of JIT financial reservations against the Binance USDT pool.
+
+    Accounting invariant (enforced by ReservationService):
+        SUM(amount_usdt WHERE status IN ('PENDING','CONFIRMED') AND expires_at > NOW())
+        <=
+        verified_available_capital (supplied by caller — from BinanceBalanceService in Phase 4)
+
+    Concurrency invariant (enforced by JitFundingLock SELECT FOR UPDATE):
+        No two concurrent transactions can both pass the capacity check and
+        both insert a reservation, because only one transaction at a time
+        holds the JitFundingLock row lock.
+
+    Idempotency invariant (enforced by UNIQUE constraint on idempotency_key):
+        A retry of the same checkout cannot create a second reservation for
+        the same order.  The service returns the existing reservation.
+
+    Per-order uniqueness invariant (enforced by partial unique index):
+        An order cannot have two active (PENDING or CONFIRMED) reservations
+        simultaneously.
+    """
+
+    __tablename__ = "financial_reservations"
+
+    __table_args__ = (
+        # Fast accounting query: sum active non-expired reservations
+        Index("ix_fin_reservations_status_expires", "status", "expires_at"),
+        # Fast lookup by order_id (for cancellation, status checks)
+        Index("ix_fin_reservations_order_id", "order_id"),
+        # Fast lookup by provider (for reconciliation)
+        Index("ix_fin_reservations_provider_id", "provider_id"),
+        # Idempotency: one reservation per idempotency key
+        UniqueConstraint("idempotency_key", name="uq_fin_reservations_idempotency_key"),
+    )
+
+    # BIGINT on PostgreSQL for high-volume; Integer on SQLite for compatibility.
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    # --- Idempotency ----------------------------------------------------------
+
+    # Caller-supplied idempotency key.  Convention:  "order:{order_id}:jit_funding"
+    # The UNIQUE constraint is the DB-level idempotency guarantee.
+    idempotency_key: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+
+    # --- Association ----------------------------------------------------------
+
+    # Stores the internal_order_id string (not FK to orders.id, to avoid
+    # coupling the reservation ledger to the order lifecycle during Phase 2).
+    # Phase 6 may add the FK once the full lifecycle is wired.
+    order_id: Mapped[str] = mapped_column(String(40), nullable=False, index=False)
+
+    # Provider whose Binance UID will receive the payout (Phase 6).
+    provider_id: Mapped[int] = mapped_column(
+        ForeignKey("supplier_providers.id", ondelete="RESTRICT"), nullable=False
+    )
+
+    # The specific product being purchased.
+    product_id: Mapped[int] = mapped_column(
+        ForeignKey("products.id", ondelete="RESTRICT"), nullable=False
+    )
+
+    # --- Financial -----------------------------------------------------------
+
+    # Amount reserved from the shared Binance USDT pool.
+    # NUMERIC(18, 8) — 8 decimal places matches USDT precision.
+    amount_usdt: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False)
+
+    # Currency of this reservation.  Phase 1–6: USDT only.
+    currency: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="USDT", server_default="USDT"
+    )
+
+    # Funding mode that created this reservation.  Always BINANCE_JIT in Phase 2.
+    funding_mode: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="BINANCE_JIT", server_default="BINANCE_JIT"
+    )
+
+    # --- Status ---------------------------------------------------------------
+
+    status: Mapped[str] = mapped_column(
+        String(30), nullable=False, default=ReservationStatus.PENDING, server_default="PENDING"
+    )
+
+    # --- Timestamps and TTL --------------------------------------------------
+
+    # Agreed TTL: 20 minutes.  The accounting query also excludes past expires_at,
+    # so even if the status is not yet updated to EXPIRED, capacity is freed.
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+    # --- Lifecycle timestamps ------------------------------------------------
+
+    # Set when a Binance payout succeeds (Phase 6).
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Set when the reservation is explicitly released.
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Human-readable reason for release or expiry.
+    release_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    # --- Relationships -------------------------------------------------------
+
+    provider: Mapped["Provider"] = relationship()
+    product: Mapped["Product"] = relationship()
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 — Binance Balance Snapshot (audit/cache record)
+# ---------------------------------------------------------------------------
+
+
+class BinanceBalanceSnapshot(Base):
+    """Persistent audit record of a Binance Pay balance query.
+
+    Phase 4 — created after every Binance API call (success or failure).
+
+    Design invariants:
+      - This is an AUDIT/CACHE record, NOT the authoritative freshness source.
+        Freshness is determined by the in-memory BinanceBalanceService cache.
+      - balance_usdt is NULL on API failure (is_trusted=False).
+      - error_message is SANITIZED — never contains API keys, signatures,
+        or authentication headers.
+      - The global Binance USDT pool is shared across all providers.
+        There are no provider-specific columns here.
+      - No financial reservation is created by storing this record.
+
+    Relationship to financial capacity:
+      The BinanceBalanceService uses the most-recent trusted snapshot (via
+      the in-memory cache) combined with the active reservation sum and the
+      configured safety reserve to compute the available JIT financial capital.
+
+      Available capital = balance_usdt - active_reservations - safety_reserve
+    """
+
+    __tablename__ = "binance_balance_snapshots"
+
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    # Wallet type queried (e.g. "FUNDING_WALLET")
+    wallet_type: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default="FUNDING_WALLET",
+        server_default="FUNDING_WALLET",
+    )
+
+    # Currency queried and validated (e.g. "USDT")
+    currency: Mapped[str] = mapped_column(
+        String(10),
+        nullable=False,
+        default="USDT",
+        server_default="USDT",
+    )
+
+    # Verified balance in the configured currency.
+    # NULL when the API call failed (is_trusted=False).
+    # NEVER float — NUMERIC(18,8) for full USDT precision.
+    balance_usdt: Mapped[Decimal | None] = mapped_column(
+        Numeric(18, 8, asdecimal=True),
+        nullable=True,
+    )
+
+    # Timestamp of the successful Binance API verification.
+    # NULL when the API call failed.
+    verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    # True if the Binance API call succeeded and the balance is verified.
+    # False on any API error (auth, timeout, rate limit, malformed response).
+    is_trusted: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="0",
+    )
+
+    # Sanitized error code (e.g. "400002", "TIMEOUT", "429") on failure.
+    error_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
+
+    # Sanitized error message. MUST NOT contain credentials or signatures.
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    # Record creation timestamp
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+        nullable=False,
+    )

@@ -217,8 +217,8 @@ class TestBootstrapSQLiteSmoke:
         )
         assert result3.returncode == 0
         output = result3.stdout + result3.stderr
-        assert "0039_fix_deposit_idempotency_scope" in output, (
-            f"Expected HEAD (0039_fix_deposit_idempotency_scope) in alembic current output:\n{output}"
+        assert "0044_binance_balance_snapshots" in output, (
+            f"Expected HEAD (0044_binance_balance_snapshots) in alembic current output:\n{output}"
         )
 
     def test_5_alembic_current_and_heads_are_consistent(self, tmp_path):
@@ -242,8 +242,8 @@ class TestBootstrapSQLiteSmoke:
         )
         assert result.returncode == 0
         output = result.stdout + result.stderr
-        assert "0039_fix_deposit_idempotency_scope" in output, (
-            f"Expected single HEAD 0039_fix_deposit_idempotency_scope:\n{output}"
+        assert "0044_binance_balance_snapshots" in output, (
+            f"Expected single HEAD 0044_binance_balance_snapshots:\n{output}"
         )
 
 

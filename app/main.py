@@ -31,6 +31,7 @@ from .admin.withdrawals import router as admin_withdrawals_router
 from .admin.deposits import router as admin_deposits_router
 from .admin.uploads import router as admin_uploads_router
 from .admin.wallet_adjustments import router as admin_wallet_adjustments_router
+from .admin.funding import router as admin_funding_router
 from .admin_auth_api import admin_v1_router
 from .customer_api import router as customer_market_router
 from .api import router
@@ -178,6 +179,7 @@ async def get_uploaded_asset(filename: str, db: Session = Depends(get_db)):
 
 app.include_router(admin_uploads_router)
 app.include_router(admin_wallet_adjustments_router)
+app.include_router(admin_funding_router)
 app.include_router(admin_withdrawals_router)
 app.include_router(admin_deposits_router)
 app.include_router(customer_market_router)
