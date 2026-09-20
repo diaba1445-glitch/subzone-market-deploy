@@ -5089,21 +5089,40 @@ class TelegramBot:
                         )
                     return
 
-                rem_secs = gw_svc.get_remaining_cooldown(gw.id, db_user.id)
-                if rem_secs > 0:
-                    rem_mins = math.ceil(rem_secs / 60)
-                    time_str = f"{rem_mins} minute{'s' if rem_mins != 1 else ''}"
-                    text = (
-                        "⏱ <b>You're on cooldown.</b>\n\n"
-                        f"You can try again in:\n<b>{time_str}</b>"
-                    )
-                    self._send_or_edit(
-                        chat_id,
-                        message_id,
-                        text,
-                        keyboard([[('🎁 Back to Giveaways', 'giveaways')]])
-                    )
-                    return
+                rem_free, rem_bonus = gw_svc.get_remaining_cooldowns(gw.id, db_user.id)
+                from .services.referral_service import ReferralService
+                ref_svc = ReferralService(db, self.settings)
+                avail_chances = ref_svc.get_available_giveaway_chances_count(db_user.id, gw.id)
+
+                if rem_free > 0:
+                    if avail_chances == 0:
+                        rem_mins = math.ceil(rem_free / 60)
+                        time_str = f"{rem_mins} minute{'s' if rem_mins != 1 else ''}"
+                        text = (
+                            "⏱ <b>You're on cooldown.</b>\n\n"
+                            f"You can try again in:\n<b>{time_str}</b>"
+                        )
+                        self._send_or_edit(
+                            chat_id,
+                            message_id,
+                            text,
+                            keyboard([[('🎁 Back to Giveaways', 'giveaways')]])
+                        )
+                        return
+                    elif rem_bonus > 0:
+                        rem_mins = math.ceil(rem_bonus / 60)
+                        time_str = f"{rem_mins} minute{'s' if rem_mins != 1 else ''}"
+                        text = (
+                            "⏱ <b>Bonus ticket cooldown active.</b>\n\n"
+                            f"You can use your next bonus ticket in:\n<b>{time_str}</b>"
+                        )
+                        self._send_or_edit(
+                            chat_id,
+                            message_id,
+                            text,
+                            keyboard([[('🎁 Back to Giveaways', 'giveaways')]])
+                        )
+                        return
 
         prob = (gw.winner_count / gw.ticket_count) * 100 if gw.ticket_count > 0 else 0
         prob_str = f"{prob:g}"
@@ -5153,10 +5172,10 @@ class TelegramBot:
             )
 
         gw_svc = GiveawayService(db, self.settings)
+        gw = gw_svc.get_giveaway(giveaway_id)
         result = gw_svc.process_ticket_attempt(giveaway_id, db_user.id, ticket_number)
 
         if result.type == AttemptResultType.WIN:
-            gw = gw_svc.get_giveaway(giveaway_id)
             if gw and gw.winner_message and not gw.product_id:
                 msg_safe = html.escape(gw.winner_message)
                 text = (
@@ -5208,11 +5227,13 @@ class TelegramBot:
                     [('🎁 Back to Giveaways', 'giveaways')]
                 ]
             else:
+                cd_mins = math.ceil((getattr(gw, "cooldown_seconds", 3600) or 3600) / 60)
+                cd_str = f"{cd_mins} minute{'s' if cd_mins != 1 else ''}" if cd_mins < 60 else f"{cd_mins // 60} hour{'s' if cd_mins // 60 != 1 else ''}"
                 text = (
                     "😔 <b>Hard Luck!</b>\n\n"
                     f"You picked <b>#{ticket_number:02d}</b>.\n\n"
                     f"#{ticket_number:02d} wasn't a winning number.\n\n"
-                    "Next attempt: in 1 hour\n\n"
+                    f"Next attempt: in {cd_str}\n\n"
                     "💡 <i>Tip: Invite friends to earn more instant tickets without waiting!</i>"
                 )
                 buttons = [
@@ -5223,11 +5244,13 @@ class TelegramBot:
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
         elif result.type == AttemptResultType.ALREADY_CLAIMED:
+            cd_mins = math.ceil((getattr(gw, "cooldown_seconds", 3600) or 3600) / 60)
+            cd_str = f"{cd_mins} minute{'s' if cd_mins != 1 else ''}" if cd_mins < 60 else f"{cd_mins // 60} hour{'s' if cd_mins // 60 != 1 else ''}"
             text = (
                 "🔒 <b>Too late!</b>\n\n"
                 f"Winning number <b>#{ticket_number:02d}</b> was just claimed\n"
                 "by another participant.\n\n"
-                "⏱ You can try again in 1 hour."
+                f"⏱ You can try again in {cd_str}."
             )
             buttons = [[('🎁 Back to Giveaways', 'giveaways')]]
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
@@ -5235,8 +5258,9 @@ class TelegramBot:
         elif result.type == AttemptResultType.COOLDOWN_ACTIVE:
             rem_mins = math.ceil(result.remaining_cooldown_seconds / 60)
             time_str = f"{rem_mins} minute{'s' if rem_mins != 1 else ''}"
+            cd_header = "Bonus ticket cooldown active" if getattr(result, "attempt_type", "FREE") == "BONUS" else "You're on cooldown"
             text = (
-                "⏱ <b>You're on cooldown.</b>\n\n"
+                f"⏱ <b>{cd_header}.</b>\n\n"
                 f"You can try again in:\n<b>{time_str}</b>\n\n"
                 "💡 <i>Want to play right now? Invite friends with your referral link to earn instant tickets!</i>"
             )

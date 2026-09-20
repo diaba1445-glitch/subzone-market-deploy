@@ -41,6 +41,8 @@ class AdminGiveawayListItem(BaseModel):
     product_name: str | None = None
     winner_message: str | None = None
     auto_broadcast_winners: bool = True
+    cooldown_seconds: int = 3600
+    bonus_cooldown_seconds: int = 300
     ticket_count: int
     winner_count: int
     winners_claimed: int
@@ -81,6 +83,8 @@ class AdminGiveawayDetailResponse(BaseModel):
     product_name: str | None = None
     winner_message: str | None = None
     auto_broadcast_winners: bool = True
+    cooldown_seconds: int = 3600
+    bonus_cooldown_seconds: int = 300
     ticket_count: int
     winner_count: int
     winning_ticket_numbers: list[int] = Field(default_factory=list, description="Pre-selected winning ticket numbers")
@@ -120,9 +124,16 @@ class AdminGiveawayCreateRequest(BaseModel):
     auto_broadcast_winners: bool = Field(default=True, description="Mass DM all bot users when a ticket wins")
     ticket_count: int = Field(..., ge=MIN_TICKETS, le=MAX_TICKETS)
     winner_count: int = Field(..., ge=MIN_WINNERS, le=MAX_WINNERS)
+    cooldown_seconds: int = Field(default=3600, ge=60, le=86400, description="Free turn cooldown in seconds (60 to 86400)")
+    bonus_cooldown_seconds: int = Field(default=300, ge=0, le=3600, description="Bonus ticket cooldown in seconds (0 to 3600)")
     description: str | None = Field(default=None, max_length=2000)
     starts_at: datetime | None = None
     ends_at: datetime | None = None
+
+
+class AdminGiveawayCooldownUpdateRequest(BaseModel):
+    cooldown_seconds: int | None = Field(default=None, ge=60, le=86400, description="Free turn cooldown in seconds (60 to 86400)")
+    bonus_cooldown_seconds: int | None = Field(default=None, ge=0, le=3600, description="Bonus ticket cooldown in seconds (0 to 3600)")
 
 
 class AdminGiveawayPatchRequest(BaseModel):
@@ -173,6 +184,8 @@ def _build_list_item(gw: Giveaway, winners_claimed: int) -> AdminGiveawayListIte
         product_name=gw.product.display_name if gw.product else "",
         winner_message=gw.winner_message,
         auto_broadcast_winners=getattr(gw, "auto_broadcast_winners", True),
+        cooldown_seconds=getattr(gw, "cooldown_seconds", 3600) or 3600,
+        bonus_cooldown_seconds=getattr(gw, "bonus_cooldown_seconds", 300) if getattr(gw, "bonus_cooldown_seconds", None) is not None else 300,
         ticket_count=gw.ticket_count,
         winner_count=gw.winner_count,
         winners_claimed=winners_claimed,
@@ -206,6 +219,8 @@ def _build_detail_response(gw: Giveaway, stats: Any, db: Session | None = None) 
         product_name=gw.product.display_name if gw.product else "",
         winner_message=gw.winner_message,
         auto_broadcast_winners=getattr(gw, "auto_broadcast_winners", True),
+        cooldown_seconds=getattr(gw, "cooldown_seconds", 3600) or 3600,
+        bonus_cooldown_seconds=getattr(gw, "bonus_cooldown_seconds", 300) if getattr(gw, "bonus_cooldown_seconds", None) is not None else 300,
         ticket_count=gw.ticket_count,
         winner_count=gw.winner_count,
         winning_ticket_numbers=winning_numbers,
@@ -320,6 +335,8 @@ def create_giveaway(
             prize_type=body.prize_type,
             winner_message=body.winner_message,
             auto_broadcast_winners=body.auto_broadcast_winners,
+            cooldown_seconds=body.cooldown_seconds,
+            bonus_cooldown_seconds=body.bonus_cooldown_seconds,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
@@ -330,7 +347,7 @@ def create_giveaway(
         admin_user_id=admin.id if admin.id != 0 else None,
         resource_type="giveaway",
         resource_id=str(gw.id),
-        details={"name": gw.name, "prize_type": gw.prize_type, "product_id": gw.product_id, "ticket_count": gw.ticket_count, "winner_count": gw.winner_count, "auto_broadcast_winners": gw.auto_broadcast_winners},
+        details={"name": gw.name, "prize_type": gw.prize_type, "product_id": gw.product_id, "ticket_count": gw.ticket_count, "winner_count": gw.winner_count, "auto_broadcast_winners": gw.auto_broadcast_winners, "cooldown_seconds": gw.cooldown_seconds, "bonus_cooldown_seconds": gw.bonus_cooldown_seconds},
         ip_address=_get_client_ip(request),
     )
 
@@ -396,6 +413,43 @@ def patch_giveaway(
         resource_type="giveaway",
         resource_id=str(giveaway_id),
         details={"old_status": old_status, "new_status": gw.status, "action": action},
+        ip_address=_get_client_ip(request),
+    )
+
+    stats = svc.get_giveaway_statistics(gw.id)
+    return _build_detail_response(gw, stats, db)
+
+
+@router.patch("/{giveaway_id}/cooldowns", response_model=AdminGiveawayDetailResponse, summary="Update giveaway cooldown configuration")
+def update_giveaway_cooldowns_endpoint(
+    giveaway_id: int,
+    body: AdminGiveawayCooldownUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> AdminGiveawayDetailResponse:
+    """Atomically update free turn and/or bonus ticket cooldown amounts for a giveaway campaign."""
+    svc = GiveawayService(db)
+    try:
+        gw = svc.update_giveaway_cooldowns(
+            giveaway_id=giveaway_id,
+            cooldown_seconds=body.cooldown_seconds,
+            bonus_cooldown_seconds=body.bonus_cooldown_seconds,
+            admin_user_id=admin.id if admin.id != 0 else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    log_admin_audit(
+        db,
+        action="GIVEAWAY_COOLDOWNS_UPDATED",
+        admin_user_id=admin.id if admin.id != 0 else None,
+        resource_type="giveaway",
+        resource_id=str(giveaway_id),
+        details={
+            "cooldown_seconds": gw.cooldown_seconds,
+            "bonus_cooldown_seconds": gw.bonus_cooldown_seconds,
+        },
         ip_address=_get_client_ip(request),
     )
 

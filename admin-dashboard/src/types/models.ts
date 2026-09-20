@@ -368,6 +368,8 @@ export interface AdminGiveawayDetail {
   ticket_count: number;
   winner_count: number;
   winning_ticket_numbers?: number[];
+  cooldown_seconds: number;
+  bonus_cooldown_seconds: number;
   starts_at: string | null;
   ends_at: string | null;
   ended_at: string | null;
@@ -376,6 +378,11 @@ export interface AdminGiveawayDetail {
   updated_at: string;
   statistics: AdminGiveawayStatistics;
   allowed_transitions: string[];
+}
+
+export interface UpdateGiveawayCooldownsPayload {
+  cooldown_seconds?: number;
+  bonus_cooldown_seconds?: number;
 }
 
 export interface AdminGiveawayTicketItem {

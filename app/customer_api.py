@@ -312,7 +312,12 @@ class MarketGiveawaySummary(BaseModel):
     is_winner: bool = False
     is_cooldown: bool = False
     remaining_cooldown_seconds: int = 0
+    remaining_free_cooldown_seconds: int = 0
+    remaining_bonus_cooldown_seconds: int = 0
+    cooldown_seconds: int = 3600
+    bonus_cooldown_seconds: int = 300
     available_chances: int = 0
+    server_time: datetime | None = None
 
 
 class MarketGiveawayDetailResponse(MarketGiveawaySummary):
@@ -328,9 +333,15 @@ class GiveawayPickResponse(BaseModel):
     message: str
     ticket_number: int
     remaining_cooldown_seconds: int = 0
+    remaining_free_cooldown_seconds: int = 0
+    remaining_bonus_cooldown_seconds: int = 0
+    cooldown_seconds: int = 3600
+    bonus_cooldown_seconds: int = 300
+    attempt_type: str | None = None  # "FREE" | "BONUS"
     remaining_chances: int = 0
     prize_name: str | None = None
     winner_order_id: int | None = None
+    server_time: datetime | None = None
 
 
 class PromoRedeemRequest(BaseModel):
@@ -985,15 +996,17 @@ def get_market_giveaways(
 
         is_winner = False
         is_cooldown = False
-        rem_cooldown = 0
+        rem_free = 0
+        rem_bonus = 0
         avail_chances = 0
+        now_dt = datetime.now(UTC)
 
         if customer:
             participant = gw_svc.get_user_participation(gw.id, customer.id)
             if participant and participant.is_winner:
                 is_winner = True
-            rem_cooldown = gw_svc.get_remaining_cooldown(gw.id, customer.id)
-            if rem_cooldown > 0:
+            rem_free, rem_bonus = gw_svc.get_remaining_cooldowns(gw.id, customer.id, now_dt)
+            if rem_free > 0:
                 is_cooldown = True
             avail_chances = ref_svc.get_available_giveaway_chances_count(customer.id, gw.id)
 
@@ -1013,8 +1026,13 @@ def get_market_giveaways(
                 ends_at=gw.ends_at,
                 is_winner=is_winner,
                 is_cooldown=is_cooldown,
-                remaining_cooldown_seconds=rem_cooldown,
+                remaining_cooldown_seconds=rem_free,
+                remaining_free_cooldown_seconds=rem_free,
+                remaining_bonus_cooldown_seconds=rem_bonus,
+                cooldown_seconds=getattr(gw, "cooldown_seconds", 3600) or 3600,
+                bonus_cooldown_seconds=getattr(gw, "bonus_cooldown_seconds", 300) if getattr(gw, "bonus_cooldown_seconds", None) is not None else 300,
                 available_chances=avail_chances,
+                server_time=now_dt,
             )
         )
     return results
@@ -1049,16 +1067,18 @@ def get_market_giveaway_detail(
 
     is_winner = False
     is_cooldown = False
-    rem_cooldown = 0
+    rem_free = 0
+    rem_bonus = 0
     avail_chances = 0
+    now_dt = datetime.now(UTC)
 
     if customer:
         ref_svc = ReferralService(db, settings)
         participant = gw_svc.get_user_participation(gw.id, customer.id)
         if participant and participant.is_winner:
             is_winner = True
-        rem_cooldown = gw_svc.get_remaining_cooldown(gw.id, customer.id)
-        if rem_cooldown > 0:
+        rem_free, rem_bonus = gw_svc.get_remaining_cooldowns(gw.id, customer.id, now_dt)
+        if rem_free > 0:
             is_cooldown = True
         avail_chances = ref_svc.get_available_giveaway_chances_count(customer.id, gw.id)
 
@@ -1077,9 +1097,14 @@ def get_market_giveaway_detail(
         ends_at=gw.ends_at,
         is_winner=is_winner,
         is_cooldown=is_cooldown,
-        remaining_cooldown_seconds=rem_cooldown,
+        remaining_cooldown_seconds=rem_free,
+        remaining_free_cooldown_seconds=rem_free,
+        remaining_bonus_cooldown_seconds=rem_bonus,
+        cooldown_seconds=getattr(gw, "cooldown_seconds", 3600) or 3600,
+        bonus_cooldown_seconds=getattr(gw, "bonus_cooldown_seconds", 300) if getattr(gw, "bonus_cooldown_seconds", None) is not None else 300,
         available_chances=avail_chances,
         claimed_ticket_numbers=claimed_tickets,
+        server_time=now_dt,
     )
 
 
@@ -1104,15 +1129,23 @@ def pick_giveaway_ticket(
 
     ref_svc = ReferralService(db, settings)
     rem_chances = ref_svc.get_available_giveaway_chances_count(customer.id, giveaway_id)
+    now_dt = datetime.now(UTC)
+    gw = gw_svc.get_giveaway(giveaway_id)
 
     return GiveawayPickResponse(
         type=result.type.value,
         message=result.message,
         ticket_number=body.ticket_number,
         remaining_cooldown_seconds=result.remaining_cooldown_seconds,
+        remaining_free_cooldown_seconds=result.remaining_free_cooldown_seconds,
+        remaining_bonus_cooldown_seconds=result.remaining_bonus_cooldown_seconds,
+        cooldown_seconds=getattr(gw, "cooldown_seconds", 3600) or 3600 if gw else 3600,
+        bonus_cooldown_seconds=getattr(gw, "bonus_cooldown_seconds", 300) if gw and getattr(gw, "bonus_cooldown_seconds", None) is not None else 300,
+        attempt_type=result.attempt_type,
         remaining_chances=rem_chances,
         prize_name=prize_name,
         winner_order_id=winner_order_id,
+        server_time=now_dt,
     )
 
 

@@ -198,7 +198,12 @@ export interface MarketGiveaway {
   is_winner: boolean;
   is_cooldown: boolean;
   remaining_cooldown_seconds: number;
+  remaining_free_cooldown_seconds: number;
+  remaining_bonus_cooldown_seconds: number;
+  cooldown_seconds: number;
+  bonus_cooldown_seconds: number;
   available_chances: number;
+  server_time?: string | null;
 }
 
 export interface MarketGiveawayDetail extends MarketGiveaway {
@@ -210,9 +215,15 @@ export interface GiveawayPickResult {
   message: string;
   ticket_number: number;
   remaining_cooldown_seconds: number;
+  remaining_free_cooldown_seconds?: number;
+  remaining_bonus_cooldown_seconds?: number;
+  cooldown_seconds?: number;
+  bonus_cooldown_seconds?: number;
+  attempt_type?: "FREE" | "BONUS" | null;
   remaining_chances: number;
   prize_name?: string | null;
   winner_order_id?: number | null;
+  server_time?: string | null;
 }
 
 export interface PromoRedeemResult {

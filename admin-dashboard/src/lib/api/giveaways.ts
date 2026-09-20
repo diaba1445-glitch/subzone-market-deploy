@@ -67,3 +67,14 @@ export async function getGiveawayTickets(id: number): Promise<AdminGiveawayTicke
     method: "GET",
   });
 }
+
+export async function updateGiveawayCooldowns(
+  id: number,
+  payload: { cooldown_seconds?: number; bonus_cooldown_seconds?: number }
+): Promise<AdminGiveawayDetail> {
+  return apiClient<AdminGiveawayDetail>(`/api/v1/admin/giveaways/${id}/cooldowns`, {
+    method: "PATCH",
+    body: payload,
+  });
+}
+

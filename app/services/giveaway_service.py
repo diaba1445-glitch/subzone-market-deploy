@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 from ..config import Settings
 from ..models import (
+    AdminAuditLog,
     AuditLog,
     Giveaway,
     GiveawayAttempt,
@@ -56,6 +57,14 @@ MIN_WINNERS = 1
 MAX_WINNERS = 20
 COOLDOWN_SECONDS = 3600
 
+# Cooldown Configuration Bounds
+MIN_FREE_COOLDOWN_SECONDS = 60
+MAX_FREE_COOLDOWN_SECONDS = 86400  # 24 hours
+MIN_BONUS_COOLDOWN_SECONDS = 0
+MAX_BONUS_COOLDOWN_SECONDS = 3600  # 1 hour
+DEFAULT_FREE_COOLDOWN_SECONDS = 3600
+DEFAULT_BONUS_COOLDOWN_SECONDS = 300
+
 
 class AttemptResultType(StrEnum):
     WIN = "WIN"
@@ -77,6 +86,9 @@ class AttemptResult:
     ticket_id: int | None = None
     winner_id: int | None = None
     remaining_cooldown_seconds: int = 0
+    remaining_free_cooldown_seconds: int = 0
+    remaining_bonus_cooldown_seconds: int = 0
+    attempt_type: str = "FREE"  # "FREE" | "BONUS"
     message: str = ""
 
 
@@ -158,6 +170,8 @@ class GiveawayService:
         prize_type: str = "PRODUCT",
         winner_message: str | None = None,
         auto_broadcast_winners: bool = True,
+        cooldown_seconds: int = DEFAULT_FREE_COOLDOWN_SECONDS,
+        bonus_cooldown_seconds: int = DEFAULT_BONUS_COOLDOWN_SECONDS,
     ) -> Giveaway:
         """Create a new Giveaway campaign and atomically pre-generate all tickets."""
         clean_name = name.strip()
@@ -170,6 +184,16 @@ class GiveawayService:
         if winner_count < MIN_WINNERS or winner_count > min(ticket_count, MAX_WINNERS):
             raise ValueError(
                 f"Winner count must be between {MIN_WINNERS} and {min(ticket_count, MAX_WINNERS)}. Got {winner_count}."
+            )
+
+        # Validate cooldown bounds
+        if cooldown_seconds < MIN_FREE_COOLDOWN_SECONDS or cooldown_seconds > MAX_FREE_COOLDOWN_SECONDS:
+            raise ValueError(
+                f"Free turn cooldown must be between {MIN_FREE_COOLDOWN_SECONDS} and {MAX_FREE_COOLDOWN_SECONDS} seconds."
+            )
+        if bonus_cooldown_seconds < MIN_BONUS_COOLDOWN_SECONDS or bonus_cooldown_seconds > MAX_BONUS_COOLDOWN_SECONDS:
+            raise ValueError(
+                f"Bonus ticket cooldown must be between {MIN_BONUS_COOLDOWN_SECONDS} and {MAX_BONUS_COOLDOWN_SECONDS} seconds."
             )
 
         # Validate dates
@@ -206,6 +230,8 @@ class GiveawayService:
             ticket_count=ticket_count,
             status=GiveawayStatus.DRAFT.value,
             auto_broadcast_winners=auto_broadcast_winners,
+            cooldown_seconds=cooldown_seconds,
+            bonus_cooldown_seconds=bonus_cooldown_seconds,
             starts_at=starts_at,
             ends_at=ends_at,
             created_by=created_by,
@@ -558,40 +584,112 @@ class GiveawayService:
         # Acquire and lock participant row
         participant, is_first = self._acquire_and_lock_participant(giveaway_id, user_id, now)
 
-        # Check if user has an available earned referral chance for this giveaway
+        # Evaluate prior win
+        if not is_first and participant.is_winner:
+            return AttemptResult(
+                type=AttemptResultType.ALREADY_WON,
+                giveaway_id=giveaway_id,
+                user_id=user_id,
+                ticket_number=ticket_number,
+                message="You have already won this giveaway.",
+            )
+
+        free_cd = getattr(giveaway, "cooldown_seconds", None) or DEFAULT_FREE_COOLDOWN_SECONDS
+        bonus_cd = getattr(giveaway, "bonus_cooldown_seconds", None) if getattr(giveaway, "bonus_cooldown_seconds", None) is not None else DEFAULT_BONUS_COOLDOWN_SECONDS
+
+        # Authoritative timestamps
+        # Fallback to last_attempted_at for unmigrated test fixtures if last_free_attempt_at is None
+        last_free = _ensure_utc(participant.last_free_attempt_at)
+        if last_free is None and not is_first and participant.last_bonus_attempt_at is None and participant.last_attempted_at is not None:
+            last_free = _ensure_utc(participant.last_attempted_at)
+
+        last_bonus = _ensure_utc(participant.last_bonus_attempt_at)
+
+        # Free turn cooldown calculation
+        if last_free is None:
+            remaining_free = 0
+        else:
+            free_elapsed = (now - last_free).total_seconds()
+            remaining_free = max(0, int(free_cd - free_elapsed))
+
+        is_free_available = is_first or remaining_free == 0
+
+        # Bonus cooldown calculation
+        if last_bonus is None:
+            remaining_bonus = 0
+        else:
+            bonus_elapsed = (now - last_bonus).total_seconds()
+            remaining_bonus = max(0, int(bonus_cd - bonus_elapsed))
+
+        # Check referral chances
         from .referral_service import ReferralService
         ref_svc = ReferralService(self.db, self.settings)
-        used_chance = ref_svc.consume_giveaway_chance(user_id, giveaway_id)
+        avail_bonus_tickets = ref_svc.get_available_giveaway_chances_count(user_id, giveaway_id)
 
-        # Evaluate cooldown & prior win
-        if not is_first:
-            if participant.is_winner:
-                return AttemptResult(
-                    type=AttemptResultType.ALREADY_WON,
-                    giveaway_id=giveaway_id,
-                    user_id=user_id,
-                    ticket_number=ticket_number,
-                    message="You have already won this giveaway.",
-                )
+        # Explicit Attempt Type Decision:
+        if is_free_available:
+            # Case A: Free Turn is available -> CONSUME FREE TURN
+            attempt_type = "FREE"
+            participant.last_free_attempt_at = now
+            participant.last_attempted_at = now
+            participant.updated_at = now
+            self.db.flush()
 
-            last_attempt = _ensure_utc(participant.last_attempted_at)
-            elapsed = (now - last_attempt).total_seconds() if last_attempt else COOLDOWN_SECONDS
-            # If user has an earned referral chance, cooldown is bypassed!
-            if elapsed < COOLDOWN_SECONDS and not used_chance:
-                remaining_secs = int(COOLDOWN_SECONDS - elapsed)
+        elif avail_bonus_tickets > 0:
+            # Case B: Free turn is on cooldown, but user has Bonus Tickets
+            if remaining_bonus > 0:
+                rem_mins = math.ceil(remaining_bonus / 60)
+                time_str = f"{rem_mins} minute{'s' if rem_mins != 1 else ''}"
                 return AttemptResult(
                     type=AttemptResultType.COOLDOWN_ACTIVE,
                     giveaway_id=giveaway_id,
                     user_id=user_id,
                     ticket_number=ticket_number,
-                    remaining_cooldown_seconds=remaining_secs,
-                    message=f"Cooldown active. Please wait {math.ceil(remaining_secs / 60)} minutes or invite a friend to earn an instant ticket!",
+                    remaining_cooldown_seconds=remaining_bonus,
+                    remaining_free_cooldown_seconds=remaining_free,
+                    remaining_bonus_cooldown_seconds=remaining_bonus,
+                    attempt_type="BONUS",
+                    message=f"Bonus ticket cooldown active. Please wait {time_str} before using another ticket.",
                 )
 
-        # Update participant timestamp on accepted attempt
-        participant.last_attempted_at = now
-        participant.updated_at = now
-        self.db.flush()
+            used_chance = ref_svc.consume_giveaway_chance(user_id, giveaway_id)
+            if used_chance is None:
+                rem_mins = math.ceil(remaining_free / 60)
+                time_str = f"{rem_mins} minute{'s' if rem_mins != 1 else ''}"
+                return AttemptResult(
+                    type=AttemptResultType.COOLDOWN_ACTIVE,
+                    giveaway_id=giveaway_id,
+                    user_id=user_id,
+                    ticket_number=ticket_number,
+                    remaining_cooldown_seconds=remaining_free,
+                    remaining_free_cooldown_seconds=remaining_free,
+                    remaining_bonus_cooldown_seconds=0,
+                    attempt_type="FREE",
+                    message=f"Cooldown active. Please wait {time_str} or invite a friend to earn an instant ticket!",
+                )
+
+            # ABSOLUTE REQUIREMENT: Bonus Ticket usage MUST NOT modify participant.last_free_attempt_at!
+            attempt_type = "BONUS"
+            participant.last_bonus_attempt_at = now
+            participant.last_attempted_at = now
+            participant.updated_at = now
+            self.db.flush()
+
+        else:
+            # Case C: Free turn is on cooldown and user has NO bonus tickets
+            rem_mins = math.ceil(remaining_free / 60)
+            time_str = f"{rem_mins} minute{'s' if rem_mins != 1 else ''}"
+            return AttemptResult(
+                type=AttemptResultType.COOLDOWN_ACTIVE,
+                giveaway_id=giveaway_id,
+                user_id=user_id,
+                ticket_number=ticket_number,
+                remaining_cooldown_seconds=remaining_free,
+                remaining_free_cooldown_seconds=remaining_free,
+                remaining_bonus_cooldown_seconds=remaining_bonus,
+                attempt_type="FREE",
+                message=f"Cooldown active. Please wait {time_str} or invite a friend to earn an instant ticket!",
+            )
 
         # Evaluate ticket
         ticket = self.db.scalar(
@@ -623,12 +721,17 @@ class GiveawayService:
                 )
             )
             self.db.commit()
+            post_rem_free, post_rem_bonus = self.get_remaining_cooldowns(giveaway_id, user_id, now)
             return AttemptResult(
                 type=AttemptResultType.LOSS,
                 giveaway_id=giveaway_id,
                 user_id=user_id,
                 ticket_number=ticket_number,
                 ticket_id=ticket.id,
+                remaining_cooldown_seconds=post_rem_free if attempt_type == "FREE" else post_rem_bonus,
+                remaining_free_cooldown_seconds=post_rem_free,
+                remaining_bonus_cooldown_seconds=post_rem_bonus,
+                attempt_type=attempt_type,
                 message="Hard luck! This number was empty.",
             )
 
@@ -718,6 +821,7 @@ class GiveawayService:
                     )
 
             self.db.commit()
+            post_rem_free, post_rem_bonus = self.get_remaining_cooldowns(giveaway_id, user_id, now)
             return AttemptResult(
                 type=AttemptResultType.WIN,
                 giveaway_id=giveaway_id,
@@ -725,6 +829,10 @@ class GiveawayService:
                 ticket_number=ticket_number,
                 ticket_id=ticket.id,
                 winner_id=winner.id,
+                remaining_cooldown_seconds=post_rem_free if attempt_type == "FREE" else post_rem_bonus,
+                remaining_free_cooldown_seconds=post_rem_free,
+                remaining_bonus_cooldown_seconds=post_rem_bonus,
+                attempt_type=attempt_type,
                 message="Congratulations! You won the giveaway!",
             )
         else:
@@ -1017,24 +1125,110 @@ class GiveawayService:
             )
         )
 
+    def get_remaining_cooldowns(
+        self,
+        giveaway_id: int,
+        user_id: int,
+        now: datetime | None = None,
+    ) -> tuple[int, int]:
+        """Return (remaining_free_cooldown_seconds, remaining_bonus_cooldown_seconds) dynamically.
+        Always calculated dynamically from current time + last attempt timestamps + giveaway configuration.
+        """
+        gw = self.db.get(Giveaway, giveaway_id)
+        if gw is None:
+            return 0, 0
+        participant = self.get_user_participation(giveaway_id, user_id)
+        if participant is None or participant.is_winner:
+            return 0, 0
+
+        current_time = _ensure_utc(now) if now is not None else utc_now()
+        free_cd = getattr(gw, "cooldown_seconds", None) or DEFAULT_FREE_COOLDOWN_SECONDS
+        bonus_cd = getattr(gw, "bonus_cooldown_seconds", None) if getattr(gw, "bonus_cooldown_seconds", None) is not None else DEFAULT_BONUS_COOLDOWN_SECONDS
+
+        # Free cooldown
+        last_free = _ensure_utc(participant.last_free_attempt_at)
+        if last_free is None and participant.last_attempted_at is not None and participant.last_bonus_attempt_at is None:
+            last_free = _ensure_utc(participant.last_attempted_at)
+
+        if last_free is None:
+            rem_free = 0
+        else:
+            elapsed_free = (current_time - last_free).total_seconds()
+            rem_free = max(0, int(free_cd - elapsed_free))
+
+        # Bonus cooldown
+        last_bonus = _ensure_utc(participant.last_bonus_attempt_at)
+        if last_bonus is None:
+            rem_bonus = 0
+        else:
+            elapsed_bonus = (current_time - last_bonus).total_seconds()
+            rem_bonus = max(0, int(bonus_cd - elapsed_bonus))
+
+        return rem_free, rem_bonus
+
     def get_remaining_cooldown(
         self,
         giveaway_id: int,
         user_id: int,
         now: datetime | None = None,
     ) -> int:
-        """Return remaining cooldown seconds for user in giveaway (0 if no active cooldown)."""
-        participant = self.get_user_participation(giveaway_id, user_id)
-        if participant is None or participant.is_winner or participant.last_attempted_at is None:
-            return 0
-        current_time = _ensure_utc(now) if now is not None else utc_now()
-        last_attempt = _ensure_utc(participant.last_attempted_at)
-        if last_attempt is None:
-            return 0
-        elapsed = (current_time - last_attempt).total_seconds()
-        if elapsed < COOLDOWN_SECONDS:
-            return max(0, int(COOLDOWN_SECONDS - elapsed))
-        return 0
+        """Return remaining free cooldown seconds for user in giveaway (0 if no active cooldown)."""
+        rem_free, _ = self.get_remaining_cooldowns(giveaway_id, user_id, now)
+        return rem_free
+
+    def update_giveaway_cooldowns(
+        self,
+        giveaway_id: int,
+        cooldown_seconds: int | None = None,
+        bonus_cooldown_seconds: int | None = None,
+        admin_user_id: int | None = None,
+    ) -> Giveaway:
+        """Update cooldown configuration for a giveaway atomically with validation and audit log.
+        Allowed on DRAFT, SCHEDULED, ACTIVE, PAUSED. Prohibited on ENDED, CANCELLED.
+        """
+        gw = self.db.get(Giveaway, giveaway_id)
+        if gw is None:
+            raise ValueError(f"Giveaway {giveaway_id} not found.")
+
+        if gw.status in (GiveawayStatus.ENDED.value, GiveawayStatus.CANCELLED.value):
+            raise ValueError(f"Cannot update cooldowns for a {gw.status.lower()} giveaway.")
+
+        details: dict[str, Any] = {"giveaway_id": giveaway_id}
+
+        if cooldown_seconds is not None:
+            if cooldown_seconds < MIN_FREE_COOLDOWN_SECONDS or cooldown_seconds > MAX_FREE_COOLDOWN_SECONDS:
+                raise ValueError(
+                    f"Free turn cooldown must be between {MIN_FREE_COOLDOWN_SECONDS} and {MAX_FREE_COOLDOWN_SECONDS} seconds."
+                )
+            details["old_cooldown_seconds"] = gw.cooldown_seconds
+            details["new_cooldown_seconds"] = cooldown_seconds
+            gw.cooldown_seconds = cooldown_seconds
+
+        if bonus_cooldown_seconds is not None:
+            if bonus_cooldown_seconds < MIN_BONUS_COOLDOWN_SECONDS or bonus_cooldown_seconds > MAX_BONUS_COOLDOWN_SECONDS:
+                raise ValueError(
+                    f"Bonus cooldown must be between {MIN_BONUS_COOLDOWN_SECONDS} and {MAX_BONUS_COOLDOWN_SECONDS} seconds."
+                )
+            details["old_bonus_cooldown_seconds"] = gw.bonus_cooldown_seconds
+            details["new_bonus_cooldown_seconds"] = bonus_cooldown_seconds
+            gw.bonus_cooldown_seconds = bonus_cooldown_seconds
+
+        now = utc_now()
+        gw.updated_at = now
+
+        self.db.add(
+            AuditLog(
+                order_id=None,
+                actor_type="admin",
+                actor_id=str(admin_user_id) if admin_user_id else "system",
+                event_type="GIVEAWAY_COOLDOWNS_UPDATED",
+                from_state=gw.status,
+                to_state=gw.status,
+                details=details,
+            )
+        )
+        self.db.commit()
+        return gw
 
     def get_giveaway_statistics(self, giveaway_id: int) -> GiveawayStatistics:
         """Return aggregate operational statistics for a giveaway."""

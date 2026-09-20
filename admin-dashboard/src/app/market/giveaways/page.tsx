@@ -22,7 +22,7 @@ import {
   Check,
   Zap,
 } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTelegram } from "@/context/TelegramContext";
 import { safeCopyToClipboard } from "@/lib/clipboard";
 import {
@@ -40,13 +40,15 @@ import { PromoRedeemModal } from "@/components/market/PromoRedeemModal";
 import { EventsSubNav } from "@/components/market/EventsSubNav";
 
 export default function GiveawaysPage() {
+  const queryClient = useQueryClient();
   const { t, isRTL, haptic, isReady, user, openTelegramLink } = useTelegram();
   const [giveaways, setGiveaways] = useState<MarketGiveaway[]>([]);
   const [selectedGiveaway, setSelectedGiveaway] = useState<MarketGiveawayDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [pickingTicket, setPickingTicket] = useState<number | null>(null);
   const [pickResult, setPickResult] = useState<GiveawayPickResult | null>(null);
-  const [cooldownSeconds, setCooldownSeconds] = useState<number>(0);
+  const [freeCooldownSeconds, setFreeCooldownSeconds] = useState<number>(0);
+  const [bonusCooldownSeconds, setBonusCooldownSeconds] = useState<number>(0);
   const [isRedeemOpen, setIsRedeemOpen] = useState(false);
   const [imgError, setImgError] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -68,7 +70,8 @@ export default function GiveawaysPage() {
         // Load details for first giveaway
         const detail = await getMarketGiveawayDetail(list[0].id);
         setSelectedGiveaway(detail);
-        setCooldownSeconds(detail.remaining_cooldown_seconds || 0);
+        setFreeCooldownSeconds(detail.remaining_free_cooldown_seconds ?? detail.remaining_cooldown_seconds ?? 0);
+        setBonusCooldownSeconds(detail.remaining_bonus_cooldown_seconds ?? 0);
         setImgError(false);
       } else {
         setSelectedGiveaway(null);
@@ -85,20 +88,23 @@ export default function GiveawaysPage() {
     loadGiveaways();
   }, [loadGiveaways, isReady]);
 
-  // Live countdown timer for cooldown
+  // Live countdown timer for Free Turn cooldown
   useEffect(() => {
-    if (cooldownSeconds <= 0) return;
+    if (freeCooldownSeconds <= 0) return;
     const interval = setInterval(() => {
-      setCooldownSeconds((prev) => {
-        if (prev <= 1) {
-          clearInterval(interval);
-          return 0;
-        }
-        return prev - 1;
-      });
+      setFreeCooldownSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => clearInterval(interval);
-  }, [cooldownSeconds]);
+  }, [freeCooldownSeconds]);
+
+  // Live countdown timer for Bonus Ticket cooldown
+  useEffect(() => {
+    if (bonusCooldownSeconds <= 0) return;
+    const interval = setInterval(() => {
+      setBonusCooldownSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [bonusCooldownSeconds]);
 
   const handleSelectGiveaway = async (g: MarketGiveaway) => {
     try {
@@ -106,7 +112,8 @@ export default function GiveawaysPage() {
       setLoading(true);
       const detail = await getMarketGiveawayDetail(g.id);
       setSelectedGiveaway(detail);
-      setCooldownSeconds(detail.remaining_cooldown_seconds || 0);
+      setFreeCooldownSeconds(detail.remaining_free_cooldown_seconds ?? detail.remaining_cooldown_seconds ?? 0);
+      setBonusCooldownSeconds(detail.remaining_bonus_cooldown_seconds ?? 0);
       setPickResult(null);
       setImgError(false);
     } catch (err) {
@@ -138,9 +145,13 @@ export default function GiveawaysPage() {
     openTelegramLink(shareUrl);
   };
 
+  const isFreeReady = freeCooldownSeconds <= 0;
+  const isBonusReady = giveawayTickets > 0 && bonusCooldownSeconds <= 0;
+  const canPick = isFreeReady || isBonusReady;
+
   const handlePickTicket = async (ticketNumber: number) => {
     if (!selectedGiveaway || pickingTicket !== null) return;
-    if (cooldownSeconds > 0) {
+    if (!canPick) {
       haptic.notification("warning");
       return;
     }
@@ -156,14 +167,24 @@ export default function GiveawaysPage() {
         haptic.notification("success");
       } else if (res.type === "LOSS") {
         haptic.notification("warning");
-        setCooldownSeconds(res.remaining_cooldown_seconds || 3600);
+        if (res.remaining_free_cooldown_seconds !== undefined) {
+          setFreeCooldownSeconds(res.remaining_free_cooldown_seconds);
+        } else if (res.attempt_type === "FREE") {
+          setFreeCooldownSeconds(res.cooldown_seconds || selectedGiveaway.cooldown_seconds || 3600);
+        }
+        if (res.remaining_bonus_cooldown_seconds !== undefined) {
+          setBonusCooldownSeconds(res.remaining_bonus_cooldown_seconds);
+        } else if (res.attempt_type === "BONUS") {
+          setBonusCooldownSeconds(res.bonus_cooldown_seconds ?? selectedGiveaway.bonus_cooldown_seconds ?? 300);
+        }
       } else {
         haptic.notification("error");
       }
 
-      // Refresh giveaway details to mark ticket as claimed
+      // Refresh giveaway details to mark ticket as claimed & update ticket count
       const updated = await getMarketGiveawayDetail(selectedGiveaway.id);
       setSelectedGiveaway(updated);
+      queryClient.invalidateQueries({ queryKey: ["market", "referrals", "boxes"] });
     } catch (err: any) {
       haptic.notification("error");
       console.error("Failed to pick ticket:", err);
@@ -350,14 +371,57 @@ export default function GiveawaysPage() {
                 </div>
               )}
 
-              {cooldownSeconds > 0 && !selectedGiveaway.is_winner && (
-                <div className="mt-3.5 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs flex items-center gap-2.5">
-                  <Clock className="w-5 h-5 shrink-0 text-amber-400 animate-pulse" />
-                  <div>
-                    <span className="font-semibold block">{t("cooldown_wait")}</span>
-                    <span className="font-mono font-bold text-sm tracking-widest text-amber-200">
-                      {formatTime(cooldownSeconds)}
-                    </span>
+              {/* Independent Cooldown Banners */}
+              {!isFreeReady && !selectedGiveaway.is_winner && (
+                <div
+                  className={`mt-3.5 p-3 rounded-2xl border text-xs flex items-center gap-2.5 ${
+                    isBonusReady
+                      ? "bg-indigo-500/10 border-indigo-500/20 text-indigo-200"
+                      : bonusCooldownSeconds > 0 && giveawayTickets > 0
+                      ? "bg-purple-500/10 border-purple-500/20 text-purple-200"
+                      : "bg-amber-500/10 border-amber-500/20 text-amber-300"
+                  }`}
+                >
+                  {giveawayTickets > 0 ? (
+                    <Zap className="w-5 h-5 shrink-0 text-indigo-400" />
+                  ) : (
+                    <Clock className="w-5 h-5 shrink-0 text-amber-400 animate-pulse" />
+                  )}
+                  <div className="flex-1">
+                    {isBonusReady ? (
+                      <div>
+                        <span className="font-semibold block text-indigo-300">
+                          {isRTL
+                            ? `تذكرة إضافية جاهزة للمشاركة الفورية!`
+                            : `Bonus ticket ready to use now!`}
+                        </span>
+                        <span className="text-[11px] text-indigo-400/80">
+                          {isRTL
+                            ? `الفرصة المجانية القادمة بعد (${formatTime(freeCooldownSeconds)}) — اضغط على أي رقم للمشاركة.`
+                            : `Next free turn in (${formatTime(freeCooldownSeconds)}) — tap any number to pick now.`}
+                        </span>
+                      </div>
+                    ) : bonusCooldownSeconds > 0 && giveawayTickets > 0 ? (
+                      <div>
+                        <span className="font-semibold block text-purple-300">
+                          {isRTL
+                            ? `انتظار التذكرة الإضافية (${formatTime(bonusCooldownSeconds)})`
+                            : `Bonus ticket cooldown: ready in (${formatTime(bonusCooldownSeconds)})`}
+                        </span>
+                        <span className="text-[11px] text-purple-400/80">
+                          {isRTL
+                            ? `الفرصة المجانية بعد (${formatTime(freeCooldownSeconds)}) (مؤقت غير متأثر).`
+                            : `Free turn in (${formatTime(freeCooldownSeconds)}) (uninterrupted timer).`}
+                        </span>
+                      </div>
+                    ) : (
+                      <div>
+                        <span className="font-semibold block">{t("cooldown_wait")}</span>
+                        <span className="font-mono font-bold text-sm tracking-widest text-amber-200">
+                          {formatTime(freeCooldownSeconds)}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -382,6 +446,8 @@ export default function GiveawaysPage() {
                     <p className="font-bold text-sm">
                       {pickResult.type === "WIN"
                         ? t("congrats_win")
+                        : giveawayTickets > 0
+                        ? (isRTL ? "حظ أوفر! لديك تذاكر إضافية للمحاولة فوراً" : "Hard luck! You have tickets to try again now")
                         : t("try_again_luck")}
                     </p>
                     <p className="text-slate-400 text-xs mt-0.5 leading-relaxed">
@@ -407,35 +473,35 @@ export default function GiveawaysPage() {
                 <span className="relative flex h-2.5 w-2.5 shrink-0">
                   <span
                     className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
-                      cooldownSeconds > 0 && giveawayTickets === 0
-                        ? "bg-amber-400"
-                        : "bg-emerald-400"
+                      canPick ? "bg-emerald-400" : "bg-amber-400"
                     }`}
                   />
                   <span
                     className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
-                      cooldownSeconds > 0 && giveawayTickets === 0
-                        ? "bg-amber-500"
-                        : "bg-emerald-500"
+                      canPick ? "bg-emerald-500" : "bg-amber-500"
                     }`}
                   />
                 </span>
                 <p className="font-semibold text-slate-200 truncate">
-                  {cooldownSeconds > 0 && giveawayTickets === 0
+                  {isFreeReady
                     ? isRTL
-                      ? `فترة انتظار (${formatTime(cooldownSeconds)}) — استخدم تذكرة للتخطي`
-                      : `Cooldown (${formatTime(cooldownSeconds)}) — use a ticket to skip`
-                    : giveawayTickets > 0
+                      ? "محاولتك المجانية جاهزة الآن! اختر رقمك المحظوظ"
+                      : "1 Free Pick Available! Tap any open number to test luck"
+                    : isBonusReady
                     ? isRTL
-                      ? `لديك ${giveawayTickets} تذكرة إضافية جاهزة للمشاركة الفورية`
-                      : `You have ${giveawayTickets} bonus tickets ready for instant picks`
+                      ? `لديك ${giveawayTickets} تذكرة إضافية جاهزة للمشاركة الفورية!`
+                      : `You have ${giveawayTickets} bonus ticket(s) ready for instant picks!`
+                    : giveawayTickets > 0 && bonusCooldownSeconds > 0
+                    ? isRTL
+                      ? `انتظار التذكرة (${formatTime(bonusCooldownSeconds)}) • الفرصة المجانية (${formatTime(freeCooldownSeconds)})`
+                      : `Bonus ticket delay (${formatTime(bonusCooldownSeconds)}) • Free turn (${formatTime(freeCooldownSeconds)})`
                     : isRTL
-                    ? "محاولتك المجانية جاهزة الآن! اختر رقمك المحظوظ"
-                    : "1 Free Pick Available! Tap any open number to test luck"}
+                    ? `فترة انتظار (${formatTime(freeCooldownSeconds)}) — احصل على تذاكر للتخطي`
+                    : `Cooldown (${formatTime(freeCooldownSeconds)}) — invite friends for instant tickets`}
                 </p>
               </div>
 
-              {cooldownSeconds > 0 && giveawayTickets === 0 && (
+              {!canPick && giveawayTickets === 0 && (
                 <button
                   onClick={() => {
                     haptic.impact("light");
@@ -464,7 +530,7 @@ export default function GiveawaysPage() {
                 {Array.from({ length: totalTickets }, (_, i) => i + 1).map((num) => {
                   const isClaimed = claimedSet.has(num);
                   const isCurrentPicking = pickingTicket === num;
-                  const isLocked = (cooldownSeconds > 0 && giveawayTickets === 0) || isClaimed || selectedGiveaway.is_winner;
+                  const isLocked = !canPick || isClaimed || selectedGiveaway.is_winner;
 
                   return (
                     <button

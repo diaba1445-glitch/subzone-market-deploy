@@ -43,7 +43,11 @@ import {
   List,
   Lock,
   Check,
+  Clock,
+  Zap,
+  Sliders,
 } from "lucide-react";
+import { EditCooldownsDialog } from "@/components/giveaways/EditCooldownsDialog";
 
 export default function GiveawayDetailPage() {
   const params = useParams();
@@ -52,6 +56,7 @@ export default function GiveawayDetailPage() {
 
   // Action dialog state
   const [activeAction, setActiveAction] = useState<GiveawayActionType | null>(null);
+  const [isEditCooldownsOpen, setIsEditCooldownsOpen] = useState<boolean>(false);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
 
   // Ticket Pool Filters & View Modes
@@ -385,6 +390,88 @@ export default function GiveawayDetailPage() {
               )}
             </div>
           )}
+        </CardContent>
+      </Card>
+
+      {/* Cooldown Settings & Pacing Card */}
+      <Card className="border-slate-800 bg-slate-900/80">
+        <CardHeader className="border-b border-slate-800/80">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <CardTitle className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                <Clock className="w-4 h-4 text-amber-400" />
+                <span>Cooldown Settings & Player Pacing</span>
+              </CardTitle>
+              <CardDescription className="text-xs text-slate-400 mt-0.5">
+                Independent cooldown controls for free scheduled turns vs. bonus referral ticket picks.
+              </CardDescription>
+            </div>
+            {giveaway.status !== "ENDED" && giveaway.status !== "CANCELLED" && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setIsEditCooldownsOpen(true)}
+                className="text-xs shrink-0 border-amber-500/30 text-amber-300 hover:bg-amber-500/10"
+              >
+                <Sliders className="w-3.5 h-3.5 mr-1.5" />
+                <span>Edit Cooldowns</span>
+              </Button>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="p-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Free Turn Cooldown Display */}
+            <div className="p-4 rounded-2xl bg-slate-950/60 border border-slate-800/80 flex items-start justify-between gap-4">
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
+                  <Clock className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Free Turn Cooldown</span>
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Waiting period required after using a free daily turn before the next scheduled turn unlocks.
+                </p>
+                <div className="pt-2 flex items-baseline gap-2">
+                  <span className="text-xl font-mono font-black text-amber-300">
+                    {Math.round((giveaway.cooldown_seconds || 3600) / 60)} min
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-500">
+                    ({(giveaway.cooldown_seconds || 3600).toLocaleString()} seconds)
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Bonus Ticket Cooldown Display */}
+            <div className="p-4 rounded-2xl bg-slate-950/60 border border-slate-800/80 flex items-start justify-between gap-4">
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
+                  <Zap className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Bonus Ticket Cooldown</span>
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Pacing delay between consecutive bonus ticket uses to prevent rapid-fire board sweeping.
+                </p>
+                <div className="pt-2 flex items-baseline gap-2">
+                  <span className="text-xl font-mono font-black text-indigo-300">
+                    {giveaway.bonus_cooldown_seconds === 0
+                      ? "Instant (0 min)"
+                      : `${Math.round((giveaway.bonus_cooldown_seconds || 300) / 60)} min`}
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-500">
+                    ({(giveaway.bonus_cooldown_seconds ?? 300).toLocaleString()} seconds)
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-4 p-3 rounded-xl bg-slate-950/40 border border-slate-800/50 flex items-center gap-2 text-xs text-slate-400">
+            <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+            <span>
+              <strong>Guaranteed Independence:</strong> Players using bonus tickets will <em>never</em> delay or reset their scheduled free turn countdown.
+            </span>
+          </div>
         </CardContent>
       </Card>
 
@@ -1076,6 +1163,22 @@ export default function GiveawayDetailPage() {
         action={activeAction}
         onSuccess={handleActionSuccess}
         refetchGiveaway={refetchGw}
+      />
+
+      {/* Edit Cooldowns Dialog */}
+      <EditCooldownsDialog
+        isOpen={isEditCooldownsOpen}
+        onClose={() => setIsEditCooldownsOpen(false)}
+        giveawayId={giveaway.id}
+        currentFreeSeconds={giveaway.cooldown_seconds || 3600}
+        currentBonusSeconds={giveaway.bonus_cooldown_seconds ?? 300}
+        onSuccess={(updated) => {
+          queryClient.invalidateQueries({ queryKey: ["giveaway", giveaway.id] });
+          queryClient.invalidateQueries({ queryKey: ["giveaways"] });
+          setSuccessNotice(
+            `Cooldowns updated: Free Turn = ${Math.round((updated.cooldown_seconds || 3600) / 60)}m, Bonus Ticket = ${Math.round((updated.bonus_cooldown_seconds ?? 300) / 60)}m`
+          );
+        }}
       />
     </div>
   );
