@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import React, { useState } from "react";
 import Link from "next/link";
@@ -476,14 +476,14 @@ export default function GiveawaysPage() {
                   : "text-slate-400"
               }
             >
-              {notifySettings?.enabled ? "ðŸŸ¢ Enabled" : "ðŸ”´ Disabled"}
+              <><span className={`w-2 h-2 rounded-full mr-1.5 inline-block ${notifySettings?.enabled ? "bg-white" : "bg-slate-500"}`} />{notifySettings?.enabled ? "Enabled" : "Disabled"}</>
             </Button>
           </div>
 
           <div className="text-[11px] text-slate-400 bg-slate-950/40 p-3 rounded-lg border border-slate-800 flex items-start gap-2">
-            <span className="text-indigo-400 font-bold">â„¹ï¸</span>
+            <span className="text-indigo-400 font-bold">i</span>
             <span>
-              When disabled, no admin notifications are queued for any giveaway event. Re-enabling will resume notifications for new events only â€” past events are not replayed.
+              When disabled, no admin notifications are queued for any giveaway event. Re-enabling will resume notifications for new events only - past events are not replayed.
             </span>
           </div>
         </div>

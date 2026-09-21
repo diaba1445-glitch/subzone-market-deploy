@@ -539,7 +539,7 @@ export default function CustomersPage() {
                   : "text-slate-400"
               }
             >
-              {notifySettings?.new_customer_enabled ? "🟢 Enabled" : "🔴 Disabled"}
+              <><span className={`w-2 h-2 rounded-full mr-1.5 inline-block ${notifySettings?.new_customer_enabled ? "bg-white" : "bg-slate-500"}`} />{notifySettings?.new_customer_enabled ? "Enabled" : "Disabled"}</>
             </Button>
           </div>
 
