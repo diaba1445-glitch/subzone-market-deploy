@@ -78,3 +78,27 @@ export async function updateGiveawayCooldowns(
   });
 }
 
+// ---------------------------------------------------------------------------
+// Giveaway Notification Settings
+// ---------------------------------------------------------------------------
+
+import {
+  GiveawayNotificationSettings,
+  GiveawayNotificationSettingsUpdateRequest,
+} from "@/types/models";
+
+export async function getGiveawayNotificationSettings(): Promise<GiveawayNotificationSettings> {
+  return apiClient<GiveawayNotificationSettings>(
+    "/api/v1/admin/giveaways/notifications/settings",
+    { method: "GET" }
+  );
+}
+
+export async function updateGiveawayNotificationSettings(
+  payload: GiveawayNotificationSettingsUpdateRequest
+): Promise<GiveawayNotificationSettings> {
+  return apiClient<GiveawayNotificationSettings>(
+    "/api/v1/admin/giveaways/notifications/settings",
+    { method: "PATCH", body: payload }
+  );
+}

@@ -1,9 +1,13 @@
-"use client";
+﻿"use client";
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
-import { getGiveaways } from "@/lib/api/giveaways";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  getGiveaways,
+  getGiveawayNotificationSettings,
+  updateGiveawayNotificationSettings,
+} from "@/lib/api/giveaways";
 import { AdminGiveawayListItem } from "@/types/models";
 import { formatDate } from "@/lib/utils";
 import { CreateGiveawayDialog } from "@/components/giveaways/CreateGiveawayDialog";
@@ -11,6 +15,7 @@ import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
 import { Alert } from "@/components/ui/Alert";
+import { Dialog } from "@/components/ui/Dialog";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import {
@@ -19,10 +24,12 @@ import {
   RefreshCw,
   ChevronLeft,
   ChevronRight,
+  ChevronRight as ChevronRightIcon,
   Package,
   Trophy,
   Calendar,
   MessageSquareText,
+  Bell,
 } from "lucide-react";
 
 export function getGiveawayStatusBadgeVariant(
@@ -46,11 +53,17 @@ export function getGiveawayStatusBadgeVariant(
 }
 
 export default function GiveawaysPage() {
+  const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
+
+  // Notification settings modal state
+  const [notifSettingsOpen, setNotifSettingsOpen] = useState(false);
+  const [notifySuccess, setNotifySuccess] = useState<string | null>(null);
+  const [notifyError, setNotifyError] = useState<string | null>(null);
 
   const {
     data: giveawaysData,
@@ -67,6 +80,28 @@ export default function GiveawaysPage() {
         page_size: pageSize,
         status: statusFilter || undefined,
       }),
+  });
+
+  // Query giveaway notification settings
+  const { data: notifySettings } = useQuery({
+    queryKey: ["giveawayNotificationSettings"],
+    queryFn: () => getGiveawayNotificationSettings(),
+  });
+
+  const updateNotifyMutation = useMutation({
+    mutationFn: (payload: { enabled: boolean }) =>
+      updateGiveawayNotificationSettings(payload),
+    onSuccess: (data) => {
+      queryClient.setQueryData(["giveawayNotificationSettings"], data);
+      queryClient.invalidateQueries({ queryKey: ["giveawayNotificationSettings"] });
+      setNotifySuccess("Notification settings updated!");
+      setNotifyError(null);
+      setTimeout(() => setNotifySuccess(null), 3000);
+    },
+    onError: (err: any) => {
+      setNotifyError(err?.message || "Failed to update notification settings");
+      setNotifySuccess(null);
+    },
   });
 
   const giveaways = giveawaysData?.items ?? [];
@@ -90,6 +125,28 @@ export default function GiveawaysPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          {/* Notification Settings Toggle Button */}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setNotifySuccess(null);
+              setNotifyError(null);
+              setNotifSettingsOpen(true);
+            }}
+            className="h-9 px-3 text-slate-300 hover:text-white border-slate-700/80 bg-slate-800/40"
+            title="Configure Giveaway Notifications"
+          >
+            <Bell className="w-3.5 h-3.5 mr-1.5 text-indigo-400" />
+            <span>Notifications</span>
+            <Badge
+              variant={notifySettings?.enabled ? "success" : "neutral"}
+              className="ml-2 text-[10px] px-1.5 py-0"
+            >
+              {notifySettings?.enabled ? "ON" : "OFF"}
+            </Badge>
+          </Button>
+
           <Button
             variant="outline"
             size="sm"
@@ -234,7 +291,7 @@ export default function GiveawaysPage() {
                           </Link>
                           {gw.auto_broadcast_winners !== false && (
                             <span className="text-[10px] text-emerald-400/90 font-normal flex items-center gap-1">
-                              <span>📢</span> Mass DM Enabled
+                              <span>ðŸ“¢</span> Mass DM Enabled
                             </span>
                           )}
                         </div>
@@ -304,7 +361,7 @@ export default function GiveawaysPage() {
                             className="h-8 px-2.5 text-slate-300 hover:text-white"
                           >
                             <span>Manage</span>
-                            <ChevronRight className="w-3.5 h-3.5 ml-1 text-slate-500" />
+                            <ChevronRightIcon className="w-3.5 h-3.5 ml-1 text-slate-500" />
                           </Button>
                         </Link>
                       </td>
@@ -376,6 +433,61 @@ export default function GiveawaysPage() {
           setTimeout(() => setSuccessNotice(null), 5000);
         }}
       />
+
+      {/* Giveaway Notification Settings Dialog */}
+      <Dialog
+        isOpen={notifSettingsOpen}
+        onClose={() => setNotifSettingsOpen(false)}
+        title="Giveaway Admin Notifications"
+        description="Enable or disable automated Telegram alerts for all giveaway lifecycle events."
+        size="md"
+      >
+        <div className="space-y-5 py-1">
+          {notifySuccess && (
+            <Alert variant="success" className="text-xs py-2">
+              {notifySuccess}
+            </Alert>
+          )}
+          {notifyError && (
+            <Alert variant="error" className="text-xs py-2">
+              {notifyError}
+            </Alert>
+          )}
+
+          {/* Toggle Card */}
+          <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 flex items-center justify-between">
+            <div>
+              <p className="text-sm font-medium text-white">Notification Delivery</p>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Send alerts for: Created, Winner Selected, Prize Delivered, Completed, and Cancelled.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant={notifySettings?.enabled ? "primary" : "outline"}
+              size="sm"
+              onClick={() =>
+                updateNotifyMutation.mutate({ enabled: !notifySettings?.enabled })
+              }
+              disabled={updateNotifyMutation.isPending}
+              className={
+                notifySettings?.enabled
+                  ? "bg-emerald-600 hover:bg-emerald-500 text-white"
+                  : "text-slate-400"
+              }
+            >
+              {notifySettings?.enabled ? "ðŸŸ¢ Enabled" : "ðŸ”´ Disabled"}
+            </Button>
+          </div>
+
+          <div className="text-[11px] text-slate-400 bg-slate-950/40 p-3 rounded-lg border border-slate-800 flex items-start gap-2">
+            <span className="text-indigo-400 font-bold">â„¹ï¸</span>
+            <span>
+              When disabled, no admin notifications are queued for any giveaway event. Re-enabling will resume notifications for new events only â€” past events are not replayed.
+            </span>
+          </div>
+        </div>
+      </Dialog>
     </div>
   );
 }

@@ -840,3 +840,12 @@ export interface CustomerNotificationSettingsUpdateRequest {
   topic_name?: string;
 }
 
+export interface GiveawayNotificationSettings {
+  enabled: boolean;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface GiveawayNotificationSettingsUpdateRequest {
+  enabled?: boolean;
+}
