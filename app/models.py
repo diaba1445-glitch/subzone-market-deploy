@@ -675,6 +675,24 @@ class CustomerNotificationSettings(Base):
     updated_by: Mapped[str] = mapped_column(String(255), nullable=False, default="system")
 
 
+class GiveawayNotificationSettings(Base):
+    """Singleton table (always id=1) storing giveaway admin notification configuration.
+
+    Controls whether admin giveaway event notifications (CREATED, WINNER_SELECTED,
+    PRIZE_DELIVERED, PRIZE_DELIVERY_FAILED, COMPLETED, CANCELLED) are sent to the
+    support group.  When enabled=False, enqueue_giveaway_notification() skips silently.
+    """
+
+    __tablename__ = "giveaway_notification_settings"
+    SINGLETON_ID: int = 1  # class constant, not a column
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(255), nullable=False, default="system")
+
+
+
 class ProviderFundingSettings(Base):
     """Singleton table (always id=1) storing the global provider funding configuration.
 

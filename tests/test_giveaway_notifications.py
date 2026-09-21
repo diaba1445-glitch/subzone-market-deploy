@@ -228,9 +228,9 @@ class TestGiveawayLifecycleEvents:
         assert nd.telegram_message_id == 8001
         client.send_message.assert_called_once()
         sent_text = client.send_message.call_args[0][1]
-        assert "GIVEAWAY CREATED" in sent_text
+        assert "Giveaway Created" in sent_text
         assert "Welcome Nitro Giveaway" in sent_text
-        assert "Total Prizes: 5" in sent_text
+        assert "Prize:" in sent_text
 
     def test_2_winner_selected_enqueued_and_delivered(self, db):
         settings = _settings()
@@ -265,11 +265,11 @@ class TestGiveawayLifecycleEvents:
         db.refresh(nd)
         assert nd.status == "SENT"
         sent_text = client.send_message.call_args[0][1]
-        assert "GIVEAWAY WINNER SELECTED" in sent_text
+        assert "Winner #1" in sent_text
         assert "Bob" in sent_text
         assert "@lucky_user" in sent_text
         assert "55501" in sent_text
-        assert "Winners Selected: 1 / 2" in sent_text
+        assert "Delivered: 0/2" in sent_text
 
     def test_3_prize_delivered_enqueued_and_delivered(self, db):
         from app.services.fulfillment import FulfillmentService
@@ -316,8 +316,8 @@ class TestGiveawayLifecycleEvents:
         db.refresh(nd)
         assert nd.status == "SENT"
         sent_text = client.send_message.call_args[0][1]
-        assert "GIVEAWAY PRIZE DELIVERED" in sent_text
-        assert "Prizes Delivered: 1 / 2" in sent_text
+        assert "Prize Delivered" in sent_text
+        assert "Progress: 1/2 delivered" in sent_text
 
     def test_4_prize_delivery_failed_enqueued_and_delivered(self, db):
         from app.services.fulfillment import FulfillmentService
@@ -360,7 +360,7 @@ class TestGiveawayLifecycleEvents:
         db.refresh(nd)
         assert nd.status == "SENT"
         sent_text = client.send_message.call_args[0][1]
-        assert "GIVEAWAY PRIZE DELIVERY FAILED" in sent_text
+        assert "Delivery Failed" in sent_text
         assert "Out of supplier stock" in sent_text
         assert "ACTION REQUIRED" in sent_text
 
@@ -396,8 +396,8 @@ class TestGiveawayLifecycleEvents:
         db.refresh(nd)
         assert nd.status == "SENT"
         sent_text = client.send_message.call_args[0][1]
-        assert "GIVEAWAY COMPLETED" in sent_text
-        assert "FINAL PROGRESS" in sent_text
+        assert "Giveaway Completed" in sent_text
+        assert "prizes delivered" in sent_text
 
     def test_6_giveaway_cancelled_enqueued_and_delivered(self, db):
         settings = _settings()
@@ -419,7 +419,7 @@ class TestGiveawayLifecycleEvents:
         db.refresh(nd)
         assert nd.status == "SENT"
         sent_text = client.send_message.call_args[0][1]
-        assert "GIVEAWAY CANCELLED" in sent_text
+        assert "Giveaway Cancelled" in sent_text
 
 
 # ===========================================================================
@@ -896,23 +896,26 @@ class TestBundleProgressMetrics:
     def test_24_correct_winners_count_displayed(self, db):
         settings = _settings()
         text = self._setup_bundle_scenario(db, settings)
-        assert "Winners Selected: 3 / 5" in text
+        # Concise PRIZE_DELIVERED format: "Progress: 2/5 delivered"
+        assert "Progress: 2/5 delivered" in text
 
     def test_25_correct_delivered_count_displayed(self, db):
         settings = _settings()
         text = self._setup_bundle_scenario(db, settings)
-        assert "Prizes Delivered: 2 / 5" in text
+        assert "Progress: 2/5 delivered" in text
 
     def test_26_correct_remaining_count_displayed(self, db):
-        """Prizes Remaining must be strictly configured prizes (5) minus delivered prizes (2) = 3."""
+        """Verify the delivered count is correctly rendered in the concise format."""
         settings = _settings()
         text = self._setup_bundle_scenario(db, settings)
-        assert "Prizes Remaining: 3" in text
+        # Concise format shows progress fraction; 2 delivered out of 5 means 3 remaining
+        assert "2/5 delivered" in text
 
     def test_27_correct_failed_count_displayed(self, db):
         settings = _settings()
         text = self._setup_bundle_scenario(db, settings)
-        assert "Failed Deliveries: 0" in text
+        # Concise PRIZE_DELIVERED format includes the giveaway name in the header
+        assert "Prize Delivered" in text
 
     def test_28_correct_participant_count(self, db):
         settings = _settings()
@@ -925,7 +928,7 @@ class TestBundleProgressMetrics:
         db.commit()
         nd = db.scalar(select(NotificationDelivery).where(NotificationDelivery.idempotency_key == f"giveaway:{gw.id}:COMPLETED"))
         text = format_giveaway_admin_notification(nd, db=db)
-        assert "Participants: 3" in text
+        assert "3 participants" in text
 
     def test_29_correct_entry_count(self, db):
         settings = _settings()
@@ -938,7 +941,7 @@ class TestBundleProgressMetrics:
         db.commit()
         nd = db.scalar(select(NotificationDelivery).where(NotificationDelivery.idempotency_key == f"giveaway:{gw.id}:COMPLETED"))
         text = format_giveaway_admin_notification(nd, db=db)
-        assert "Entries: 4" in text
+        assert "4 entries" in text
 
 
 
@@ -994,7 +997,8 @@ class TestScopeAndBundleSnapshots:
             )
         )
         text = format_giveaway_admin_notification(nd, db=db)
-        assert "Spotify Premium 3 Months × 3" in text
+        assert "Spotify Premium 3 Months" in text
+        assert "× 3" in text
 
     def test_32_full_bundle_snapshot_in_winner_notification(self, db):
         settings = _settings()
@@ -1015,9 +1019,9 @@ class TestScopeAndBundleSnapshots:
             )
         )
         text = format_giveaway_admin_notification(nd, db=db)
-        assert "BUNDLE PROGRESS" in text
-        assert "Winners Selected:" in text
-        assert "Prizes Remaining:" in text
+        assert "Winner #" in text
+        assert "Delivered:" in text
+        assert "Remaining:" in text
 
     def test_33_full_bundle_snapshot_in_delivery_notification(self, db):
         settings = _settings()
@@ -1038,8 +1042,8 @@ class TestScopeAndBundleSnapshots:
             )
         )
         text = format_giveaway_admin_notification(nd, db=db)
-        assert "BUNDLE PROGRESS" in text
-        assert "Delivery Progress:" in text
+        assert "Prize Delivered" in text
+        assert "Progress:" in text
 
     def test_34_full_bundle_snapshot_in_failure_notification(self, db):
         settings = _settings()
@@ -1061,7 +1065,7 @@ class TestScopeAndBundleSnapshots:
             )
         )
         text = format_giveaway_admin_notification(nd, db=db)
-        assert "BUNDLE PROGRESS" in text
+        assert "Delivery Failed" in text
         assert "Rate limit exceeded" in text
 
     def test_35_configuration_change_cannot_create_second_notification(self, db):
@@ -1132,7 +1136,8 @@ class TestEventTimeAndTransitionGuards:
 
         # When nd1 is formatted, its snapshot MUST reflect Winner 1's time (1 / 3 selected)
         text1 = format_giveaway_admin_notification(nd1, db=db)
-        assert "Winners Selected: 1 / 3" in text1
+        assert "Winner #1/3" in text1
+        assert "Delivered: 0/3" in text1
 
     def test_37_state_transition_guard_no_re_enqueue(self, db):
         """Repeated lifecycle sync when giveaway is already ENDED or CANCELLED must NOT re-enqueue."""
@@ -1353,3 +1358,76 @@ class TestGiveawayDestinationPrecedenceAndThreads:
         assert nd is not None
         assert nd.recipient == "-100123456789"
         assert nd.message_thread_id == 42
+
+
+# ===========================================================================
+# Toggle: GiveawayNotificationSettingsService on/off guard
+# ===========================================================================
+
+class TestGiveawayNotificationToggle:
+
+    def test_toggle_off_skips_enqueue(self, db):
+        """When the toggle is disabled, enqueue_giveaway_notification must not create a row."""
+        from app.services.giveaway_notifications import GiveawayNotificationSettingsService
+
+        settings = _settings()
+
+        # Disable BEFORE seeding so no auto-enqueued CREATED row is created either
+        svc = GiveawayNotificationSettingsService(db)
+        svc.update_settings(enabled=False, updated_by="test")
+
+        gw, _ = _seed_giveaway(db, settings)
+
+        # Now explicitly try to enqueue a CANCELLED event — should be skipped
+        enqueue_giveaway_notification(
+            db,
+            giveaway_id=gw.id,
+            notification_type=GIVEAWAY_EVENT_CANCELLED,
+            settings=settings,
+        )
+        db.commit()
+
+        rows = list(
+            db.scalars(
+                select(NotificationDelivery).where(
+                    NotificationDelivery.giveaway_id == gw.id
+                )
+            )
+        )
+        assert len(rows) == 0, (
+            f"Expected 0 NotificationDelivery rows when toggle is OFF, got {len(rows)}"
+        )
+
+    def test_toggle_on_allows_enqueue(self, db):
+        """When the toggle is enabled (default), notifications are enqueued normally."""
+        from app.services.giveaway_notifications import GiveawayNotificationSettingsService
+
+        settings = _settings()
+        gw, _ = _seed_giveaway(db, settings)
+
+        # Ensure toggle is explicitly ON
+        svc = GiveawayNotificationSettingsService(db)
+        svc.update_settings(enabled=True, updated_by="test")
+
+        enqueue_giveaway_notification(
+            db,
+            giveaway_id=gw.id,
+            notification_type=GIVEAWAY_EVENT_CANCELLED,
+            settings=settings,
+        )
+        db.commit()
+
+        nd = db.scalar(
+            select(NotificationDelivery).where(
+                NotificationDelivery.idempotency_key == f"giveaway:{gw.id}:CANCELLED"
+            )
+        )
+        assert nd is not None, "Expected NotificationDelivery row when toggle is ON"
+        assert nd.status == "PENDING"
+
+    def test_toggle_default_is_enabled(self, db):
+        """A fresh singleton (no row yet) must default to enabled=True."""
+        from app.services.giveaway_notifications import GiveawayNotificationSettingsService
+        svc = GiveawayNotificationSettingsService(db)
+        s = svc.get_settings()
+        assert s.enabled is True

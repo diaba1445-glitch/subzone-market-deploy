@@ -44,6 +44,7 @@ from ..logging_config import log_event
 from ..models import (
     Giveaway,
     GiveawayAttempt,
+    GiveawayNotificationSettings,
     GiveawayParticipant,
     GiveawayWinner,
     NotificationDelivery,
@@ -67,6 +68,55 @@ GIVEAWAY_EVENT_PRIZE_DELIVERED = "GIVEAWAY_PRIZE_DELIVERED"
 GIVEAWAY_EVENT_PRIZE_DELIVERY_FAILED = "GIVEAWAY_PRIZE_DELIVERY_FAILED"
 GIVEAWAY_EVENT_COMPLETED = "GIVEAWAY_COMPLETED"
 GIVEAWAY_EVENT_CANCELLED = "GIVEAWAY_CANCELLED"
+
+
+# ---------------------------------------------------------------------------
+# Settings Service
+# ---------------------------------------------------------------------------
+
+class GiveawayNotificationSettingsService:
+    """Manages the GiveawayNotificationSettings singleton record."""
+
+    def __init__(self, db: Session) -> None:
+        self.db = db
+
+    def get_settings(self) -> GiveawayNotificationSettings:
+        """Fetch or initialize the singleton settings row."""
+        from sqlalchemy.exc import IntegrityError as _IntegrityError
+        row = self.db.get(
+            GiveawayNotificationSettings, GiveawayNotificationSettings.SINGLETON_ID
+        )
+        if row is None:
+            from datetime import UTC, datetime as _dt
+            row = GiveawayNotificationSettings(
+                id=GiveawayNotificationSettings.SINGLETON_ID,
+                enabled=True,
+                updated_at=_dt.now(UTC),
+                updated_by="system",
+            )
+            self.db.add(row)
+            try:
+                self.db.commit()
+            except _IntegrityError:
+                self.db.rollback()
+                row = self.db.get(
+                    GiveawayNotificationSettings, GiveawayNotificationSettings.SINGLETON_ID
+                )
+        return row
+
+    def update_settings(
+        self,
+        enabled: bool | None = None,
+        updated_by: str = "system",
+    ) -> GiveawayNotificationSettings:
+        """Update the singleton settings row."""
+        row = self.get_settings()
+        if enabled is not None:
+            row.enabled = enabled
+        row.updated_by = updated_by
+        self.db.commit()
+        self.db.refresh(row)
+        return row
 
 
 # ---------------------------------------------------------------------------
@@ -312,7 +362,22 @@ def enqueue_giveaway_notification(
         )
         return
 
-    thread_id = settings.support_general_thread_id or None
+    # Respect the admin on/off toggle stored in giveaway_notification_settings.
+    notif_settings = GiveawayNotificationSettingsService(db).get_settings()
+    if not notif_settings.enabled:
+        log_event(
+            logger,
+            "GIVEAWAY_NOTIFICATION_SKIPPED_DISABLED",
+            giveaway_id=giveaway_id,
+            notification_type=notification_type,
+        )
+        return
+
+    thread_id = (
+        getattr(settings, "giveaway_notifications_thread_id", None)
+        or settings.support_general_thread_id
+        or None
+    )
     if chat_id > 0:
         thread_id = None
 
@@ -378,7 +443,7 @@ def format_giveaway_admin_notification(
     delivery: NotificationDelivery,
     db: Session | None = None,
 ) -> str:
-    """Format a Giveaway admin notification as an HTML Telegram message.
+    """Format a concise Giveaway admin notification as an HTML Telegram message.
 
     Renders primarily from the persisted delivery.payload snapshot to ensure
     delayed worker runs do not produce skewed statistics.
@@ -418,22 +483,7 @@ def format_giveaway_admin_notification(
     )
 
     notif_type = delivery.notification_type
-
-    # -----------------------------------------------------------------------
-    # Common Bundle Progress Block
-    # -----------------------------------------------------------------------
-    def _bundle_progress_block(include_progress_line: bool = False) -> str:
-        lines = [
-            "━━━━━━━━━━━━━━━━━━━━",
-            "📦 <b>BUNDLE PROGRESS</b>\n",
-            f"Winners Selected: {winners_selected} / {total_prizes}",
-            f"Prizes Delivered: {prizes_delivered} / {total_prizes}",
-            f"Prizes Remaining: {prizes_remaining}",
-            f"Failed Deliveries: {failed_deliveries}",
-        ]
-        if include_progress_line:
-            lines.append(f"Delivery Progress: {prizes_delivered} / {total_prizes}")
-        return "\n".join(lines)
+    event_time = e(event_data.get("event_time") or "")
 
     # -----------------------------------------------------------------------
     # Event 1: GIVEAWAY_CREATED
@@ -443,25 +493,11 @@ def format_giveaway_admin_notification(
         starts_str = e(gw_info.get("starts_at") or "N/A")
         ends_str = e(gw_info.get("ends_at") or "Until claimed")
         return (
-            "🎁 <b>GIVEAWAY CREATED</b>\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "🎁 <b>GIVEAWAY BUNDLE</b>\n\n"
-            f"Name: <b>{gw_name}</b>\n"
-            f"ID: <code>#{gw_id}</code>\n"
-            f"Status: {status_badge}\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "📦 <b>BUNDLE</b>\n\n"
-            f"Total Prizes: {total_prizes}\n"
-            f"Winners: 0 / {total_prizes}\n"
-            f"Delivered: 0 / {total_prizes}\n"
-            f"Remaining: {total_prizes}\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "📋 <b>PRIZES</b>\n\n"
-            f"{prize_name} × {total_prizes}\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "📅 <b>SCHEDULE</b>\n\n"
-            f"Starts: {starts_str}\n"
-            f"Ends: {ends_str}"
+            f"🎁 <b>Giveaway Created</b> — {gw_name} (<code>#{gw_id}</code>)\n"
+            f"🎁 Prize: <b>{prize_name}</b> × {total_prizes}\n"
+            f"📅 Starts: {starts_str}\n"
+            f"⏳ Ends: {ends_str}\n"
+            f"Status: {status_badge}"
         )
 
     # -----------------------------------------------------------------------
@@ -470,43 +506,20 @@ def format_giveaway_admin_notification(
     if notif_type == GIVEAWAY_EVENT_WINNER_SELECTED:
         winner_name = e(event_data.get("winner_name") or "N/A")
         raw_username = event_data.get("winner_username")
-        winner_username = f"@{e(raw_username)}" if raw_username else "—"
+        winner_username = f" (@{e(raw_username)})" if raw_username else ""
         tg_id = event_data.get("telegram_id")
         tg_id_str = str(tg_id) if tg_id is not None else "N/A"
         prize_name = e(event_data.get("prize_name") or gw_info.get("prize_name") or "Prize")
         winner_index = event_data.get("winner_index") or winners_selected
         ticket_num = event_data.get("ticket_number")
         ticket_str = f"#{ticket_num:02d}" if ticket_num is not None else "N/A"
-        starts_str = e(gw_info.get("starts_at") or "N/A")
-        ends_str = e(gw_info.get("ends_at") or "Until claimed")
-        won_at_str = e(event_data.get("won_at") or event_data.get("event_time") or "N/A")
-
         return (
-            "🏆 <b>GIVEAWAY WINNER SELECTED</b>\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "🎁 <b>GIVEAWAY BUNDLE</b>\n\n"
-            f"Name: <b>{gw_name}</b>\n"
-            f"ID: <code>#{gw_id}</code>\n"
-            f"Status: {status_badge}\n\n"
-            f"{_bundle_progress_block(include_progress_line=False)}\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "👑 <b>NEW WINNER</b>\n\n"
-            f"Name: {winner_name}\n"
-            f"Username: {winner_username}\n"
-            f"Telegram ID: <code>{tg_id_str}</code>\n"
-            f"Ticket: <b>{ticket_str}</b>\n\n"
-            "🎁 Prize:\n"
-            f"<b>{prize_name}</b>\n\n"
-            f"Winner: {winner_index} of {total_prizes}\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "📊 <b>GIVEAWAY STATS</b>\n\n"
-            f"Participants: {participants}\n"
-            f"Entries: {entries}\n\n"
-            f"Start: {starts_str}\n"
-            f"End: {ends_str}\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "⏰ <b>EVENT</b>\n\n"
-            f"Winner selected:\n{won_at_str}"
+            f"🏆 <b>Winner #{winner_index}/{total_prizes}</b> — {gw_name}\n"
+            f"👤 {winner_name}{winner_username} | TG: <code>{tg_id_str}</code>\n"
+            f"🎟 Ticket: <b>{ticket_str}</b>\n"
+            f"🎁 Prize: {prize_name}\n"
+            f"📦 Delivered: {prizes_delivered}/{total_prizes} | Remaining: {prizes_remaining} | Failed: {failed_deliveries}"
+            + (f"\n⏰ {event_time}" if event_time else "")
         )
 
     # -----------------------------------------------------------------------
@@ -515,27 +528,14 @@ def format_giveaway_admin_notification(
     if notif_type == GIVEAWAY_EVENT_PRIZE_DELIVERED:
         winner_name = e(event_data.get("winner_name") or "N/A")
         raw_username = event_data.get("winner_username")
-        winner_username = f"@{e(raw_username)}" if raw_username else "—"
+        winner_username = f" (@{e(raw_username)})" if raw_username else ""
         prize_name = e(event_data.get("prize_name") or gw_info.get("prize_name") or "Prize")
-        completed_at = e(event_data.get("event_time") or "N/A")
-
         return (
-            "✅ <b>GIVEAWAY PRIZE DELIVERED</b>\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "🎁 <b>GIVEAWAY BUNDLE</b>\n\n"
-            f"Name: <b>{gw_name}</b>\n"
-            f"ID: <code>#{gw_id}</code>\n"
-            f"Status: {status_badge}\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "🏆 <b>WINNER</b>\n\n"
-            f"Name: {winner_name}\n"
-            f"Username: {winner_username}\n\n"
-            "🎁 Prize:\n"
-            f"<b>{prize_name}</b>\n\n"
-            f"{_bundle_progress_block(include_progress_line=True)}\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "⏰ <b>EVENT</b>\n\n"
-            f"Completed:\n{completed_at}"
+            f"✅ <b>Prize Delivered</b> — {gw_name}\n"
+            f"👤 {winner_name}{winner_username}\n"
+            f"🎁 Prize: {prize_name}\n"
+            f"📦 Progress: {prizes_delivered}/{total_prizes} delivered"
+            + (f"\n⏰ {event_time}" if event_time else "")
         )
 
     # -----------------------------------------------------------------------
@@ -544,34 +544,17 @@ def format_giveaway_admin_notification(
     if notif_type == GIVEAWAY_EVENT_PRIZE_DELIVERY_FAILED:
         winner_name = e(event_data.get("winner_name") or "N/A")
         raw_username = event_data.get("winner_username")
-        winner_username = f"@{e(raw_username)}" if raw_username else "—"
+        winner_username = f" (@{e(raw_username)})" if raw_username else ""
         prize_name = e(event_data.get("prize_name") or gw_info.get("prize_name") or "Prize")
         raw_error = str(event_data.get("error") or "Fulfillment error")
-        safe_error = e(raw_error[:300])
-
+        safe_error = e(raw_error[:200])
         attempt_str = str(event_data.get("attempt") or 1)
         max_attempts_str = str(event_data.get("max_attempts") or 5)
-
         return (
-            "🚨 <b>GIVEAWAY PRIZE DELIVERY FAILED</b>\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "🎁 <b>GIVEAWAY BUNDLE</b>\n\n"
-            f"Name: <b>{gw_name}</b>\n"
-            f"ID: <code>#{gw_id}</code>\n"
-            f"Status: {status_badge}\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "🏆 <b>WINNER</b>\n\n"
-            f"Name: {winner_name}\n"
-            f"Username: {winner_username}\n\n"
-            "🎁 Prize:\n"
-            f"<b>{prize_name}</b>\n\n"
-            f"{_bundle_progress_block(include_progress_line=False)}\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "❌ <b>DELIVERY</b>\n\n"
-            "Status: <b>FAILED</b>\n"
-            f"Attempt: {attempt_str} / {max_attempts_str}\n\n"
-            "Error:\n"
-            f"<code>{safe_error}</code>\n\n"
+            f"🚨 <b>Delivery Failed</b> — {gw_name}\n"
+            f"👤 {winner_name}{winner_username} | 🎁 {prize_name}\n"
+            f"⚠️ Attempt {attempt_str}/{max_attempts_str}\n"
+            f"❌ Error: <code>{safe_error}</code>\n"
             "⚠️ <b>ACTION REQUIRED</b>"
         )
 
@@ -579,56 +562,31 @@ def format_giveaway_admin_notification(
     # Event 5: GIVEAWAY_COMPLETED
     # -----------------------------------------------------------------------
     if notif_type == GIVEAWAY_EVENT_COMPLETED:
-        starts_str = e(gw_info.get("starts_at") or "N/A")
-        ended_str = e(gw_info.get("ended_at") or "N/A")
-
+        ended_str = e(gw_info.get("ended_at") or event_time or "N/A")
         return (
-            "🏁 <b>GIVEAWAY COMPLETED</b>\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "🎁 <b>GIVEAWAY BUNDLE</b>\n\n"
-            f"Name: <b>{gw_name}</b>\n"
-            f"ID: <code>#{gw_id}</code>\n"
-            f"Status: {status_badge}\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "📦 <b>FINAL PROGRESS</b>\n\n"
-            f"Winners Selected: {winners_selected} / {total_prizes}\n"
-            f"Prizes Delivered: {prizes_delivered} / {total_prizes}\n"
-            f"Prizes Remaining: {prizes_remaining}\n"
-            f"Failed Deliveries: {failed_deliveries}\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "📊 <b>STATS</b>\n\n"
-            f"Participants: {participants}\n"
-            f"Entries: {entries}\n\n"
-            f"Started: {starts_str}\n"
-            f"Ended: {ended_str}"
+            f"🏁 <b>Giveaway Completed</b> — {gw_name}\n"
+            f"📦 {prizes_delivered}/{total_prizes} prizes delivered"
+            + (f" | {failed_deliveries} failed" if failed_deliveries else "")
+            + f"\n👥 {participants} participants | {entries} entries"
+            + (f"\n⏰ {ended_str}" if ended_str else "")
         )
 
     # -----------------------------------------------------------------------
     # Event 6: GIVEAWAY_CANCELLED
     # -----------------------------------------------------------------------
     if notif_type == GIVEAWAY_EVENT_CANCELLED:
-        ended_str = e(gw_info.get("ended_at") or "N/A")
+        ended_str = e(gw_info.get("ended_at") or event_time or "N/A")
         raw_reason = str(event_data.get("reason") or "Manual admin cancellation")
         safe_reason = e(raw_reason[:200])
-
         return (
-            "❌ <b>GIVEAWAY CANCELLED</b>\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "🎁 <b>GIVEAWAY BUNDLE</b>\n\n"
-            f"Name: <b>{gw_name}</b>\n"
-            f"ID: <code>#{gw_id}</code>\n"
-            "Status: ❌ CANCELLED\n\n"
-            f"{_bundle_progress_block(include_progress_line=False)}\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "📊 <b>STATS</b>\n\n"
-            f"Participants: {participants}\n"
-            f"Entries: {entries}\n\n"
-            f"Cancelled: {ended_str}\n"
-            f"Reason: {safe_reason}"
+            f"❌ <b>Giveaway Cancelled</b> — {gw_name}\n"
+            f"📊 {prizes_delivered}/{total_prizes} prizes claimed | {participants} participants\n"
+            f"📝 Reason: {safe_reason}"
+            + (f"\n⏰ {ended_str}" if ended_str else "")
         )
 
     # Fallback generic format
     return (
-        f"🎁 <b>Giveaway Notification ({e(notif_type)})</b>\n"
-        f"Giveaway: <b>{gw_name}</b> (#{gw_id})"
+        f"🎁 <b>Giveaway Event: {e(notif_type)}</b>\n"
+        f"Giveaway: <b>{gw_name}</b> (<code>#{gw_id}</code>)"
     )

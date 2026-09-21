@@ -122,6 +122,11 @@ class Settings(BaseSettings):
     # When set, purchase notifications are posted to that specific topic thread.
     # Coerced to int | None (None = no thread / non-forum group).
     support_general_thread_id: Any = Field(default=None)
+    # Optional: Telegram forum message_thread_id for the dedicated Giveaway admin notifications topic.
+    # When set, giveaway admin events (CREATED, WINNER_SELECTED, PRIZE_DELIVERED, etc.) are posted
+    # to this topic instead of the General thread. Falls back to support_general_thread_id if not set.
+    # Coerced to int | None (None = use general thread fallback).
+    giveaway_notifications_thread_id: Any = Field(default=None)
     # Seconds a delivery may remain in SENDING before being eligible for retry.
     # Must be >= 30 to avoid aggressive re-claim loops.
     purchase_notification_sending_stale_seconds: int = Field(default=120, ge=30)
@@ -299,6 +304,17 @@ class Settings(BaseSettings):
     @field_validator("support_general_thread_id", mode="before")
     @classmethod
     def parse_support_general_thread_id(cls, value: Any) -> "int | None":
+        if value in (None, ""):
+            return None
+        try:
+            result = int(value)
+            return result if result != 0 else None
+        except (ValueError, TypeError):
+            return None
+
+    @field_validator("giveaway_notifications_thread_id", mode="before")
+    @classmethod
+    def parse_giveaway_notifications_thread_id(cls, value: Any) -> "int | None":
         if value in (None, ""):
             return None
         try:

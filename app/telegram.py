@@ -58,6 +58,11 @@ logger = logging.getLogger(__name__)
 
 ADMIN_PAGE_SIZE = 8
 CATALOG_PAGE_SIZE = 5
+# Minimum seconds a user must wait between giveaway-chance promo code redemptions.
+# Prevents rapid back-to-back code stacking to accumulate bonus tickets.
+# Applies only to GIVEAWAY_CHANCE reward type; discount/product/message codes are unaffected.
+PROMO_GIVEAWAY_COOLDOWN_SECONDS = 60
+
 
 
 def validate_admin_price_input(raw_text: str) -> Decimal:
@@ -508,6 +513,9 @@ class TelegramBot:
         self.db_factory = db_factory or SessionLocal
         self._admin_states: dict[int, dict[str, Any]] = {}
         self._user_states: dict[int, dict[str, Any]] = {}
+        # Tracks timestamp of last successful GIVEAWAY_CHANCE promo code redemption per user.
+        # Used to enforce PROMO_GIVEAWAY_COOLDOWN_SECONDS between back-to-back redemptions.
+        self._giveaway_promo_cooldowns: dict[int, float] = {}
 
     def handle_update(self, update: dict[str, Any]) -> None:
         if update.get("callback_query"):
@@ -2765,6 +2773,21 @@ class TelegramBot:
             )
             return
 
+        # Per-user cooldown guard for giveaway-chance promo codes (anti-spam).
+        # We check BEFORE calling the service so we don't waste a DB round-trip.
+        # The service's own max_uses_per_user check remains as the definitive DB-level guard.
+        last_gw_redeem = self._giveaway_promo_cooldowns.get(uid, 0)
+        elapsed = time.time() - last_gw_redeem
+        if elapsed < PROMO_GIVEAWAY_COOLDOWN_SECONDS:
+            remaining = math.ceil(PROMO_GIVEAWAY_COOLDOWN_SECONDS - elapsed)
+            self.client.send_message(
+                chat_id,
+                f"⏱ <b>Please wait before redeeming another giveaway ticket code.</b>\n\n"
+                f"You can redeem your next code in <b>{remaining} second{'s' if remaining != 1 else ''}</b>.",
+                keyboard([[('🎁 Back to Giveaways', 'giveaways')]])
+            )
+            return
+
         db_user = db.scalar(select(User).where(User.telegram_user_id == uid))
         if db_user is None:
             orders = OrderService(db, self.settings)
@@ -2830,6 +2853,9 @@ class TelegramBot:
                     buttons.append([(f"🎁 Play {gw_name_safe}", f"giveaway:{gw_id}")])
                 buttons.append([('🎁 All Giveaways', 'giveaways')])
                 buttons.append([('🛍️ Store', 'store')])
+                # Stamp cooldown AFTER successful redemption so the in-memory guard
+                # is only triggered on the next attempt, not the current one.
+                self._giveaway_promo_cooldowns[uid] = time.time()
                 self.client.send_message(chat_id, text, keyboard(buttons))
         else:
             if details.get("is_discount_code"):

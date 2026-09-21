@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..admin_dependencies import get_current_admin
 from ..db import get_db
-from ..models import AdminUser, Giveaway, GiveawayTicket, GiveawayWinner, User
+from ..models import AdminUser, Giveaway, GiveawayNotificationSettings, GiveawayTicket, GiveawayWinner, User
 from ..services.admin_audit import log_admin_audit
 from ..services.giveaway_service import GiveawayService, MIN_TICKETS, MAX_TICKETS, MIN_WINNERS, MAX_WINNERS
 from ..state_machine import GiveawayStatus, InvalidTransition, validate_giveaway_transition
@@ -535,3 +535,76 @@ def list_giveaway_tickets(
         winning_ticket_numbers=winning_numbers,
         total=len(items),
     )
+
+
+# ---------------------------------------------------------------------------
+# Giveaway Notification Settings
+# ---------------------------------------------------------------------------
+
+class GiveawayNotificationSettingsResponse(BaseModel):
+    enabled: bool
+    updated_at: datetime
+    updated_by: str
+
+
+class GiveawayNotificationSettingsUpdateRequest(BaseModel):
+    enabled: bool | None = None
+
+
+@router.get(
+    "/notifications/settings",
+    response_model=GiveawayNotificationSettingsResponse,
+    summary="Get giveaway admin notification settings",
+)
+def get_giveaway_notification_settings(
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> GiveawayNotificationSettingsResponse:
+    """Return the current giveaway notification on/off toggle state."""
+    from ..services.giveaway_notifications import GiveawayNotificationSettingsService
+    svc = GiveawayNotificationSettingsService(db)
+    s = svc.get_settings()
+    return GiveawayNotificationSettingsResponse(
+        enabled=s.enabled,
+        updated_at=s.updated_at,
+        updated_by=s.updated_by,
+    )
+
+
+@router.patch(
+    "/notifications/settings",
+    response_model=GiveawayNotificationSettingsResponse,
+    summary="Update giveaway admin notification settings",
+)
+def update_giveaway_notification_settings(
+    body: GiveawayNotificationSettingsUpdateRequest,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> GiveawayNotificationSettingsResponse:
+    """Enable or disable admin giveaway event notifications.
+
+    When disabled, all giveaway lifecycle events (CREATED, WINNER_SELECTED,
+    PRIZE_DELIVERED, PRIZE_DELIVERY_FAILED, COMPLETED, CANCELLED) are silently
+    skipped — no NotificationDelivery rows are created.
+    """
+    from ..services.giveaway_notifications import GiveawayNotificationSettingsService
+    svc = GiveawayNotificationSettingsService(db)
+    updated_by = admin.username or f"admin_{admin.id}"
+    s = svc.update_settings(
+        enabled=body.enabled,
+        updated_by=updated_by,
+    )
+    log_admin_audit(
+        db=db,
+        action="GIVEAWAY_NOTIFICATION_SETTINGS_UPDATED",
+        admin_user_id=admin.id if admin.id != 0 else None,
+        resource_type="giveaway_notification_settings",
+        resource_id="1",
+        details={"enabled": s.enabled},
+    )
+    return GiveawayNotificationSettingsResponse(
+        enabled=s.enabled,
+        updated_at=s.updated_at,
+        updated_by=s.updated_by,
+    )
+
