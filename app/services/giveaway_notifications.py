@@ -31,12 +31,13 @@ Architecture & Invariants:
 """
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -71,8 +72,9 @@ GIVEAWAY_EVENT_PRIZE_DELIVERY_FAILED = "GIVEAWAY_PRIZE_DELIVERY_FAILED"
 GIVEAWAY_EVENT_COMPLETED = "GIVEAWAY_COMPLETED"
 GIVEAWAY_EVENT_CANCELLED = "GIVEAWAY_CANCELLED"
 GIVEAWAY_TICKET_ATTEMPT = "GIVEAWAY_TICKET_ATTEMPT"
+GIVEAWAY_ATTEMPT_NOTIFICATION_CHANNEL = "telegram_giveaway_attempt"
 
-DEFAULT_ATTEMPT_TOPIC_NAME_GIVEAWAY = "Giveaway Attempts"
+DEFAULT_ATTEMPT_TOPIC_NAME_GIVEAWAY = "🎟 Giveaway Attempts"
 
 
 # ---------------------------------------------------------------------------
@@ -608,7 +610,7 @@ class GiveawayAttemptNotificationSettingsService:
     and CustomerNotificationSettingsService.
     """
 
-    DEFAULT_TOPIC_NAME = "Giveaway Attempts"
+    DEFAULT_TOPIC_NAME = "🎟 Giveaway Attempts"
     DEFAULT_TOPIC_COLOR = 0x6FB9F0  # Blue
 
     def __init__(self, db: Session) -> None:
@@ -641,6 +643,10 @@ class GiveawayAttemptNotificationSettingsService:
                     GiveawayAttemptNotificationSettings,
                     GiveawayAttemptNotificationSettings.SINGLETON_ID,
                 )
+        elif row.topic_name == "Giveaway Attempts":
+            # Auto-upgrade legacy default without emoji
+            row.topic_name = self.DEFAULT_TOPIC_NAME
+            self.db.commit()
         return row
 
     def update_settings(
@@ -681,13 +687,21 @@ class GiveawayAttemptNotificationSettingsService:
         from datetime import UTC, datetime as _dt
         from sqlalchemy import select as _select
 
-        # Acquire row-level lock to serialize concurrent topic creation
+        # Row lock on non-sqlite to serialize concurrent topic creation across workers
         try:
-            settings = self.db.scalar(
-                _select(GiveawayAttemptNotificationSettings)
-                .where(GiveawayAttemptNotificationSettings.id == GiveawayAttemptNotificationSettings.SINGLETON_ID)
-                .with_for_update()
-            )
+            bind = self.db.get_bind()
+            if bind and getattr(bind.dialect, "name", "") != "sqlite":
+                stmt = (
+                    _select(GiveawayAttemptNotificationSettings)
+                    .where(GiveawayAttemptNotificationSettings.id == GiveawayAttemptNotificationSettings.SINGLETON_ID)
+                    .with_for_update()
+                )
+            else:
+                stmt = (
+                    _select(GiveawayAttemptNotificationSettings)
+                    .where(GiveawayAttemptNotificationSettings.id == GiveawayAttemptNotificationSettings.SINGLETON_ID)
+                )
+            settings = self.db.scalar(stmt)
         except Exception:
             settings = self.get_settings()
 
@@ -809,7 +823,7 @@ def enqueue_giveaway_attempt_notification(
             delivery = NotificationDelivery(
                 giveaway_id=attempt.giveaway_id,
                 notification_type=GIVEAWAY_TICKET_ATTEMPT,
-                channel=GIVEAWAY_NOTIFICATION_CHANNEL,
+                channel=GIVEAWAY_ATTEMPT_NOTIFICATION_CHANNEL,
                 recipient=str(chat_id),
                 message_thread_id=thread_id,
                 idempotency_key=idem_key,
@@ -860,3 +874,200 @@ def format_giveaway_attempt_notification(delivery: "NotificationDelivery") -> st
     if event_time:
         text += f"\nTime: {event_time}"
     return text
+
+
+def _is_thread_error(exc: Exception) -> bool:
+    """Return True if Telegram rejected sendMessage due to an invalid message_thread_id."""
+    err_str = str(exc).lower()
+    thread_keywords = (
+        "message thread not found",
+        "thread not found",
+        "message_thread_id",
+        "topic not found",
+        "topic_deleted",
+        "topic deleted",
+        "topic_closed",
+        "topic closed",
+        "chat is not a forum",
+        "not a forum",
+        "forum is not enabled",
+    )
+    return any(kw in err_str for kw in thread_keywords)
+
+
+# ---------------------------------------------------------------------------
+# Giveaway Attempt Notification Delivery Worker (called from jobs.py)
+# ---------------------------------------------------------------------------
+
+async def deliver_pending_giveaway_attempt_notifications(
+    db: Session,
+    support_client: Any,
+    settings: Any,
+) -> int:
+    """Deliver all eligible PENDING/FAILED/stale-SENDING giveaway attempt notifications.
+
+    Ensures the dedicated Forum Topic (default: '🎟 Giveaway Attempts') exists in the
+    Telegram supergroup before delivering. If topic_thread_id is missing, it is automatically
+    created via support_client.create_forum_topic().
+    """
+    if support_client is None or settings is None:
+        return 0
+
+    settings_svc = GiveawayAttemptNotificationSettingsService(db)
+    cfg = settings_svc.get_settings()
+    if not cfg.enabled:
+        stale_pending_cutoff = datetime.now(UTC) - timedelta(hours=24)
+        db.execute(
+            update(NotificationDelivery)
+            .where(
+                NotificationDelivery.notification_type == GIVEAWAY_TICKET_ATTEMPT,
+                NotificationDelivery.status == "PENDING",
+                NotificationDelivery.created_at < stale_pending_cutoff,
+            )
+            .values(
+                status="SKIPPED",
+                last_error="Skipped: giveaway attempt notifications disabled for >24h",
+            )
+        )
+        db.commit()
+        return 0
+
+    chat_id = settings.effective_support_group_chat_id()
+    if not chat_id:
+        return 0
+
+    # Ensure topic exists if chat is a supergroup
+    thread_id = cfg.topic_thread_id
+    if not thread_id and chat_id < 0:
+        thread_id = await asyncio.to_thread(settings_svc.sync_or_create_topic, support_client, chat_id)
+
+    stale_threshold = datetime.now(UTC) - timedelta(seconds=120)
+
+    # Candidate deliveries: supports both new GIVEAWAY_ATTEMPT_NOTIFICATION_CHANNEL and legacy telegram_group rows
+    candidate_ids = list(
+        db.scalars(
+            select(NotificationDelivery.id)
+            .where(
+                NotificationDelivery.notification_type == GIVEAWAY_TICKET_ATTEMPT,
+                NotificationDelivery.channel.in_([GIVEAWAY_ATTEMPT_NOTIFICATION_CHANNEL, GIVEAWAY_NOTIFICATION_CHANNEL]),
+                NotificationDelivery.idempotency_key.isnot(None),
+                or_(
+                    and_(
+                        NotificationDelivery.status.in_(["PENDING", "FAILED"]),
+                        NotificationDelivery.attempts < 5,
+                    ),
+                    and_(
+                        NotificationDelivery.status == "SENDING",
+                        NotificationDelivery.sending_started_at < stale_threshold,
+                        NotificationDelivery.attempts < 5,
+                    ),
+                ),
+            )
+            .limit(50)
+        )
+    )
+
+    if not candidate_ids:
+        return 0
+
+    now = datetime.now(UTC)
+    delivered_count = 0
+
+    for delivery_id in candidate_ids:
+        claim_result = db.execute(
+            update(NotificationDelivery)
+            .where(
+                NotificationDelivery.id == delivery_id,
+                or_(
+                    and_(
+                        NotificationDelivery.status.in_(["PENDING", "FAILED"]),
+                        NotificationDelivery.attempts < 5,
+                    ),
+                    and_(
+                        NotificationDelivery.status == "SENDING",
+                        NotificationDelivery.sending_started_at < stale_threshold,
+                        NotificationDelivery.attempts < 5,
+                    ),
+                ),
+            )
+            .values(
+                status="SENDING",
+                sending_started_at=now,
+                attempts=NotificationDelivery.attempts + 1,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        db.commit()
+
+        if claim_result.rowcount == 0:
+            continue
+
+        delivery = db.get(NotificationDelivery, delivery_id)
+        if not delivery:
+            continue
+
+        text = format_giveaway_attempt_notification(delivery)
+        target_thread = thread_id if chat_id < 0 else None
+
+        try:
+            try:
+                res = await asyncio.to_thread(
+                    support_client.send_message,
+                    chat_id=chat_id,
+                    text=text,
+                    parse_mode="HTML",
+                    message_thread_id=target_thread,
+                )
+            except Exception as send_exc:
+                if target_thread is not None and _is_thread_error(send_exc):
+                    log_event(
+                        logger,
+                        "GIVEAWAY_ATTEMPT_NOTIFICATION_THREAD_FALLBACK",
+                        delivery_id=delivery_id,
+                        chat_id=chat_id,
+                        original_thread_id=target_thread,
+                        error=str(send_exc)[:200],
+                    )
+                    cfg_reload = settings_svc.get_settings()
+                    if cfg_reload.topic_thread_id == target_thread:
+                        cfg_reload.topic_thread_id = None
+                        db.commit()
+
+                    target_thread = None
+                    res = await asyncio.to_thread(
+                        support_client.send_message,
+                        chat_id=chat_id,
+                        text=text,
+                        parse_mode="HTML",
+                        message_thread_id=None,
+                    )
+                else:
+                    raise send_exc
+
+            msg_id = res.get("message_id") if isinstance(res, dict) else None
+            delivery.status = "SENT"
+            delivery.sent_at = datetime.now(UTC)
+            delivery.message_thread_id = target_thread
+            delivery.telegram_message_id = msg_id
+            db.commit()
+            delivered_count += 1
+            log_event(
+                logger,
+                "GIVEAWAY_ATTEMPT_NOTIFICATION_SENT",
+                delivery_id=delivery_id,
+                giveaway_id=delivery.giveaway_id,
+                telegram_message_id=msg_id,
+            )
+        except Exception as exc:
+            delivery.status = "FAILED"
+            delivery.last_error = str(exc)[:500]
+            db.commit()
+            log_event(
+                logger,
+                "GIVEAWAY_ATTEMPT_NOTIFICATION_FAILED",
+                delivery_id=delivery_id,
+                giveaway_id=delivery.giveaway_id,
+                error=str(exc)[:200],
+            )
+
+    return delivered_count

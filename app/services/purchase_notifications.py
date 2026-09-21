@@ -145,6 +145,7 @@ async def deliver_pending_purchase_notifications(
     candidate_ids: list[int] = list(db.scalars(
         select(NotificationDelivery.id).where(
             NotificationDelivery.channel == PURCHASE_NOTIFICATION_CHANNEL,
+            NotificationDelivery.notification_type.notin_(["GIVEAWAY_TICKET_ATTEMPT", "LUCK_EVENT_ATTEMPT"]),
             NotificationDelivery.idempotency_key.isnot(None),
             or_(
                 and_(
@@ -247,7 +248,6 @@ async def _attempt_delivery(
         delivery.notification_type.startswith("GIVEAWAY_")
         and delivery.notification_type != "GIVEAWAY_TICKET_ATTEMPT"
     )
-    is_giveaway_attempt = delivery.notification_type == "GIVEAWAY_TICKET_ATTEMPT"
 
     if is_purchase:
         order = db.scalar(
@@ -290,17 +290,6 @@ async def _attempt_delivery(
             "GIVEAWAY_NOTIFICATION_SENDING",
             giveaway_id=delivery.giveaway_id,
             notification_type=delivery.notification_type,
-            delivery_id=delivery_id,
-            attempt=delivery.attempts,
-        )
-    elif is_giveaway_attempt:
-        from .giveaway_notifications import format_giveaway_attempt_notification
-
-        text = format_giveaway_attempt_notification(delivery)
-        log_event(
-            logger,
-            "GIVEAWAY_ATTEMPT_NOTIFICATION_SENDING",
-            giveaway_id=delivery.giveaway_id,
             delivery_id=delivery_id,
             attempt=delivery.attempts,
         )

@@ -36,9 +36,9 @@ NOTIFICATION_TYPE_LUCK_ATTEMPT = "LUCK_EVENT_ATTEMPT"
 MAX_DELIVERY_ATTEMPTS = 5
 LUCK_NOTIFICATION_STALE_SECONDS_DEFAULT = 120
 
-LUCK_ATTEMPT_NOTIFICATION_CHANNEL = "telegram_group"
-DEFAULT_LUCK_ATTEMPT_TOPIC_NAME = "Luck Event Attempts"
-DEFAULT_LUCK_ATTEMPT_TOPIC_COLOR = 0x6FB9F0  # Blue
+LUCK_ATTEMPT_NOTIFICATION_CHANNEL = "telegram_luck_attempt"
+DEFAULT_LUCK_ATTEMPT_TOPIC_NAME = "🎲 Luck Event Attempts"
+DEFAULT_LUCK_ATTEMPT_TOPIC_COLOR = 0xCB86DB  # Purple
 
 
 def _is_notification_idempotency_violation(exc: IntegrityError) -> bool:
@@ -339,6 +339,10 @@ class LuckAttemptNotificationSettingsService:
                     LuckAttemptNotificationSettings,
                     LuckAttemptNotificationSettings.SINGLETON_ID,
                 )
+        elif row.topic_name == "Luck Event Attempts":
+            # Auto-upgrade legacy default without emoji
+            row.topic_name = DEFAULT_LUCK_ATTEMPT_TOPIC_NAME
+            self.db.commit()
         return row
 
     def update_settings(
@@ -370,11 +374,19 @@ class LuckAttemptNotificationSettingsService:
     ) -> int | None:
         """Ensure the Forum Topic exists in the Telegram supergroup."""
         try:
-            settings = self.db.scalar(
-                select(LuckAttemptNotificationSettings)
-                .where(LuckAttemptNotificationSettings.id == LuckAttemptNotificationSettings.SINGLETON_ID)
-                .with_for_update()
-            )
+            bind = self.db.get_bind()
+            if bind and getattr(bind.dialect, "name", "") != "sqlite":
+                stmt = (
+                    select(LuckAttemptNotificationSettings)
+                    .where(LuckAttemptNotificationSettings.id == LuckAttemptNotificationSettings.SINGLETON_ID)
+                    .with_for_update()
+                )
+            else:
+                stmt = (
+                    select(LuckAttemptNotificationSettings)
+                    .where(LuckAttemptNotificationSettings.id == LuckAttemptNotificationSettings.SINGLETON_ID)
+                )
+            settings = self.db.scalar(stmt)
         except Exception:
             settings = self.get_settings()
 
@@ -562,10 +574,42 @@ async def deliver_pending_luck_attempt_notifications(
 ) -> int:
     """Deliver pending LUCK_EVENT_ATTEMPT notifications via the outbox worker.
 
-    Follows the same atomic claim-then-deliver pattern as deliver_pending_luck_notifications.
+    Ensures the dedicated Forum Topic (default: '🎲 Luck Event Attempts') exists in the
+    Telegram supergroup before delivering. If topic_thread_id is missing, it is automatically
+    created via support_client.create_forum_topic().
     """
-    if support_client is None:
+    if support_client is None or settings is None:
         return 0
+
+    settings_svc = LuckAttemptNotificationSettingsService(db)
+    cfg = settings_svc.get_settings()
+    if not cfg.enabled:
+        stale_pending_cutoff = datetime.now(UTC) - timedelta(hours=24)
+        db.execute(
+            update(NotificationDelivery)
+            .where(
+                NotificationDelivery.notification_type == NOTIFICATION_TYPE_LUCK_ATTEMPT,
+                NotificationDelivery.status == "PENDING",
+                NotificationDelivery.created_at < stale_pending_cutoff,
+            )
+            .values(
+                status="SKIPPED",
+                last_error="Skipped: luck attempt notifications disabled for >24h",
+            )
+        )
+        db.commit()
+        return 0
+
+    chat_id = settings.effective_support_group_chat_id()
+    if not chat_id:
+        return 0
+
+    import asyncio as _asyncio
+
+    # Ensure topic exists if chat is a supergroup
+    thread_id = cfg.topic_thread_id
+    if not thread_id and chat_id < 0:
+        thread_id = await _asyncio.to_thread(settings_svc.sync_or_create_topic, support_client, chat_id)
 
     now = datetime.now(UTC)
     stale_seconds = getattr(settings, "purchase_notification_sending_stale_seconds", LUCK_NOTIFICATION_STALE_SECONDS_DEFAULT)
@@ -576,7 +620,8 @@ async def deliver_pending_luck_attempt_notifications(
             select(NotificationDelivery.id)
             .where(
                 NotificationDelivery.notification_type == NOTIFICATION_TYPE_LUCK_ATTEMPT,
-                NotificationDelivery.channel == LUCK_ATTEMPT_NOTIFICATION_CHANNEL,
+                NotificationDelivery.channel.in_([LUCK_ATTEMPT_NOTIFICATION_CHANNEL, "telegram_group"]),
+                NotificationDelivery.idempotency_key.isnot(None),
                 or_(
                     and_(
                         NotificationDelivery.status.in_(["PENDING", "FAILED"]),
@@ -631,18 +676,16 @@ async def deliver_pending_luck_attempt_notifications(
             continue
 
         try:
-            chat_id = int(delivery.recipient)
-            thread_id: int | None = delivery.message_thread_id
             text = format_luck_attempt_notification(delivery)
+            target_thread = thread_id if chat_id < 0 else None
 
-            import asyncio as _asyncio
             try:
                 result_msg = await _asyncio.to_thread(
                     support_client.send_message,
                     chat_id,
                     text,
                     parse_mode="HTML",
-                    message_thread_id=thread_id,
+                    message_thread_id=target_thread,
                 )
             except Exception as send_exc:
                 # Thread not found — retry without thread_id
@@ -651,7 +694,12 @@ async def deliver_pending_luck_attempt_notifications(
                     "message thread not found", "thread not found",
                     "topic not found", "topic_deleted", "chat is not a forum",
                 )
-                if thread_id is not None and any(kw in err_lower for kw in thread_keywords):
+                if target_thread is not None and any(kw in err_lower for kw in thread_keywords):
+                    cfg_reload = settings_svc.get_settings()
+                    if cfg_reload.topic_thread_id == target_thread:
+                        cfg_reload.topic_thread_id = None
+                        db.commit()
+                    target_thread = None
                     result_msg = await _asyncio.to_thread(
                         support_client.send_message,
                         chat_id,
@@ -662,10 +710,17 @@ async def deliver_pending_luck_attempt_notifications(
                 else:
                     raise send_exc
 
+            msg_id = (result_msg or {}).get("message_id")
             db.execute(
                 update(NotificationDelivery)
                 .where(NotificationDelivery.id == delivery_id)
-                .values(status="SENT", sent_at=datetime.now(UTC), last_error=None)
+                .values(
+                    status="SENT",
+                    sent_at=datetime.now(UTC),
+                    message_thread_id=target_thread,
+                    telegram_message_id=msg_id,
+                    last_error=None,
+                )
             )
             db.commit()
             delivered_count += 1
