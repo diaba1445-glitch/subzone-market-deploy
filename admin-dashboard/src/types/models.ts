@@ -849,3 +849,31 @@ export interface GiveawayNotificationSettings {
 export interface GiveawayNotificationSettingsUpdateRequest {
   enabled?: boolean;
 }
+
+export interface GiveawayAttemptNotificationSettings {
+  enabled: boolean;
+  topic_thread_id: number | null;
+  topic_name: string;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface GiveawayAttemptNotificationSettingsUpdateRequest {
+  enabled?: boolean;
+  topic_thread_id?: number | null;
+  topic_name?: string;
+}
+
+export interface LuckAttemptNotificationSettings {
+  enabled: boolean;
+  topic_thread_id: number | null;
+  topic_name: string;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface LuckAttemptNotificationSettingsUpdateRequest {
+  enabled?: boolean;
+  topic_thread_id?: number | null;
+  topic_name?: string;
+}

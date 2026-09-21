@@ -102,3 +102,35 @@ export async function updateGiveawayNotificationSettings(
     { method: "PATCH", body: payload }
   );
 }
+
+// ---------------------------------------------------------------------------
+// Giveaway Attempt Notification Settings
+// ---------------------------------------------------------------------------
+
+import {
+  GiveawayAttemptNotificationSettings,
+  GiveawayAttemptNotificationSettingsUpdateRequest,
+} from "@/types/models";
+
+export async function getGiveawayAttemptNotificationSettings(): Promise<GiveawayAttemptNotificationSettings> {
+  return apiClient<GiveawayAttemptNotificationSettings>(
+    "/api/v1/admin/giveaways/attempt-notifications/settings",
+    { method: "GET" }
+  );
+}
+
+export async function updateGiveawayAttemptNotificationSettings(
+  payload: GiveawayAttemptNotificationSettingsUpdateRequest
+): Promise<GiveawayAttemptNotificationSettings> {
+  return apiClient<GiveawayAttemptNotificationSettings>(
+    "/api/v1/admin/giveaways/attempt-notifications/settings",
+    { method: "PATCH", body: payload }
+  );
+}
+
+export async function syncGiveawayAttemptNotificationTopic(): Promise<GiveawayAttemptNotificationSettings> {
+  return apiClient<GiveawayAttemptNotificationSettings>(
+    "/api/v1/admin/giveaways/attempt-notifications/sync-topic",
+    { method: "POST" }
+  );
+}

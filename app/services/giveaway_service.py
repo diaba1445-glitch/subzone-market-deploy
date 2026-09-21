@@ -48,6 +48,7 @@ from .giveaway_notifications import (
     GIVEAWAY_EVENT_CREATED,
     GIVEAWAY_EVENT_WINNER_SELECTED,
     enqueue_giveaway_notification,
+    enqueue_giveaway_attempt_notification,
 )
 
 # MVP Limits
@@ -711,15 +712,27 @@ class GiveawayService:
         # Scenario A: Losing Ticket
         # -------------------------------------------------------------------
         if not ticket.is_winner:
-            self.db.add(
-                GiveawayAttempt(
-                    giveaway_id=giveaway_id,
-                    user_id=user_id,
-                    ticket_number=ticket_number,
-                    result=AttemptResultType.LOSS.value,
-                    attempted_at=now,
-                )
+            attempt_obj = GiveawayAttempt(
+                giveaway_id=giveaway_id,
+                user_id=user_id,
+                ticket_number=ticket_number,
+                result=AttemptResultType.LOSS.value,
+                attempted_at=now,
             )
+            self.db.add(attempt_obj)
+            self.db.flush()  # populate attempt_obj.id for idempotency key
+            # Enqueue admin attempt notification (SAVEPOINT-isolated; does not break LOSS path)
+            if self.settings:
+                db_user = self.db.get(User, user_id)
+                if db_user:
+                    enqueue_giveaway_attempt_notification(
+                        self.db,
+                        attempt=attempt_obj,
+                        user=db_user,
+                        giveaway=giveaway,
+                        result="LOSS",
+                        settings=self.settings,
+                    )
             self.db.commit()
             post_rem_free, post_rem_bonus = self.get_remaining_cooldowns(giveaway_id, user_id, now)
             return AttemptResult(
@@ -756,15 +769,14 @@ class GiveawayService:
         if result.rowcount == 1:
             # Atomic claim succeeded!
             participant.is_winner = True
-            self.db.add(
-                GiveawayAttempt(
-                    giveaway_id=giveaway_id,
-                    user_id=user_id,
-                    ticket_number=ticket_number,
-                    result=AttemptResultType.WIN.value,
-                    attempted_at=now,
-                )
+            win_attempt_obj = GiveawayAttempt(
+                giveaway_id=giveaway_id,
+                user_id=user_id,
+                ticket_number=ticket_number,
+                result=AttemptResultType.WIN.value,
+                attempted_at=now,
             )
+            self.db.add(win_attempt_obj)
             is_product_prize = bool(giveaway.product_id)
             winner = GiveawayWinner(
                 giveaway_id=giveaway_id,
@@ -778,7 +790,7 @@ class GiveawayService:
                 updated_at=now,
             )
             self.db.add(winner)
-            self.db.flush()
+            self.db.flush()  # populate win_attempt_obj.id and winner.id
 
             # Phase 1C: Create zero-cost grant Order and Payment if catalog product
             if is_product_prize:
@@ -817,6 +829,18 @@ class GiveawayService:
                         self.db,
                         giveaway_id=giveaway_id,
                         notification_type=GIVEAWAY_EVENT_COMPLETED,
+                        settings=self.settings,
+                    )
+
+                # Enqueue win attempt notification (SAVEPOINT-isolated)
+                db_user = self.db.get(User, user_id)
+                if db_user:
+                    enqueue_giveaway_attempt_notification(
+                        self.db,
+                        attempt=win_attempt_obj,
+                        user=db_user,
+                        giveaway=giveaway,
+                        result="WIN",
                         settings=self.settings,
                     )
 

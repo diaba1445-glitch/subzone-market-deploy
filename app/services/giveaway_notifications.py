@@ -44,11 +44,13 @@ from ..logging_config import log_event
 from ..models import (
     Giveaway,
     GiveawayAttempt,
+    GiveawayAttemptNotificationSettings,
     GiveawayNotificationSettings,
     GiveawayParticipant,
     GiveawayWinner,
     NotificationDelivery,
     Product,
+    User,
 )
 
 if TYPE_CHECKING:
@@ -68,6 +70,9 @@ GIVEAWAY_EVENT_PRIZE_DELIVERED = "GIVEAWAY_PRIZE_DELIVERED"
 GIVEAWAY_EVENT_PRIZE_DELIVERY_FAILED = "GIVEAWAY_PRIZE_DELIVERY_FAILED"
 GIVEAWAY_EVENT_COMPLETED = "GIVEAWAY_COMPLETED"
 GIVEAWAY_EVENT_CANCELLED = "GIVEAWAY_CANCELLED"
+GIVEAWAY_TICKET_ATTEMPT = "GIVEAWAY_TICKET_ATTEMPT"
+
+DEFAULT_ATTEMPT_TOPIC_NAME_GIVEAWAY = "Giveaway Attempts"
 
 
 # ---------------------------------------------------------------------------
@@ -590,3 +595,268 @@ def format_giveaway_admin_notification(
         f"🎁 <b>Giveaway Event: {e(notif_type)}</b>\n"
         f"Giveaway: <b>{gw_name}</b> (<code>#{gw_id}</code>)"
     )
+
+
+# ---------------------------------------------------------------------------
+# Giveaway Attempt Notification Settings Service
+# ---------------------------------------------------------------------------
+
+class GiveawayAttemptNotificationSettingsService:
+    """Manages the GiveawayAttemptNotificationSettings singleton record.
+
+    Follows the same lazy-initialize pattern as GiveawayNotificationSettingsService
+    and CustomerNotificationSettingsService.
+    """
+
+    DEFAULT_TOPIC_NAME = "Giveaway Attempts"
+    DEFAULT_TOPIC_COLOR = 0x6FB9F0  # Blue
+
+    def __init__(self, db: Session) -> None:
+        self.db = db
+
+    def get_settings(self) -> GiveawayAttemptNotificationSettings:
+        """Fetch or initialize the singleton settings row."""
+        from sqlalchemy.exc import IntegrityError as _IntegrityError
+        from datetime import UTC, datetime as _dt
+
+        row = self.db.get(
+            GiveawayAttemptNotificationSettings,
+            GiveawayAttemptNotificationSettings.SINGLETON_ID,
+        )
+        if row is None:
+            row = GiveawayAttemptNotificationSettings(
+                id=GiveawayAttemptNotificationSettings.SINGLETON_ID,
+                enabled=True,
+                topic_thread_id=None,
+                topic_name=self.DEFAULT_TOPIC_NAME,
+                updated_at=_dt.now(UTC),
+                updated_by="system",
+            )
+            self.db.add(row)
+            try:
+                self.db.commit()
+            except _IntegrityError:
+                self.db.rollback()
+                row = self.db.get(
+                    GiveawayAttemptNotificationSettings,
+                    GiveawayAttemptNotificationSettings.SINGLETON_ID,
+                )
+        return row
+
+    def update_settings(
+        self,
+        enabled: bool | None = None,
+        topic_thread_id: int | None = None,
+        topic_name: str | None = None,
+        updated_by: str = "system",
+    ) -> GiveawayAttemptNotificationSettings:
+        """Update toggle or topic configuration."""
+        from datetime import UTC, datetime as _dt
+
+        row = self.get_settings()
+        if enabled is not None:
+            row.enabled = enabled
+        if topic_thread_id is not None:
+            row.topic_thread_id = topic_thread_id if topic_thread_id > 0 else None
+        if topic_name is not None and topic_name.strip():
+            row.topic_name = topic_name.strip()[:128]
+        row.updated_at = _dt.now(UTC)
+        row.updated_by = updated_by
+        self.db.commit()
+        self.db.refresh(row)
+        return row
+
+    def sync_or_create_topic(
+        self,
+        support_client: "Any",
+        chat_id: int,
+        updated_by: str = "system",
+    ) -> int | None:
+        """Ensure the Forum Topic exists in the Telegram supergroup.
+
+        If topic_thread_id is already stored, returns it immediately (idempotent).
+        Otherwise creates a new Forum Topic via the Telegram API, persists the
+        resulting message_thread_id, and returns it.
+        """
+        from datetime import UTC, datetime as _dt
+        from sqlalchemy import select as _select
+
+        # Acquire row-level lock to serialize concurrent topic creation
+        try:
+            settings = self.db.scalar(
+                _select(GiveawayAttemptNotificationSettings)
+                .where(GiveawayAttemptNotificationSettings.id == GiveawayAttemptNotificationSettings.SINGLETON_ID)
+                .with_for_update()
+            )
+        except Exception:
+            settings = self.get_settings()
+
+        if settings is None:
+            settings = self.get_settings()
+
+        if settings.topic_thread_id:
+            return settings.topic_thread_id
+
+        topic_name = settings.topic_name or self.DEFAULT_TOPIC_NAME
+        try:
+            res = support_client.create_forum_topic(
+                chat_id=chat_id,
+                name=topic_name,
+                icon_color=self.DEFAULT_TOPIC_COLOR,
+            )
+            thread_id = res.get("message_thread_id") if isinstance(res, dict) else None
+            if thread_id:
+                settings.topic_thread_id = int(thread_id)
+                settings.updated_at = _dt.now(UTC)
+                settings.updated_by = updated_by
+                self.db.commit()
+                log_event(
+                    logger,
+                    "GIVEAWAY_ATTEMPT_NOTIFICATION_TOPIC_CREATED",
+                    chat_id=chat_id,
+                    thread_id=thread_id,
+                    name=topic_name,
+                )
+                return int(thread_id)
+        except Exception as exc:
+            logger.warning(
+                "giveaway_attempt_notification_topic_create_failed: chat_id=%s exc=%s",
+                chat_id,
+                exc,
+            )
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Giveaway Attempt Notification — Enqueue (SAVEPOINT-isolated)
+# ---------------------------------------------------------------------------
+
+def enqueue_giveaway_attempt_notification(
+    db: Session,
+    attempt: Any,
+    user: "User",
+    giveaway: Any,
+    result: str,
+    settings: "Settings | None" = None,
+) -> None:
+    """Insert a PENDING NotificationDelivery row for a per-ticket-pick attempt event.
+
+    Idempotency key: giveaway_attempt:{attempt_id}
+    GiveawayAttempt.id is the auto-incremented PK — globally unique per real attempt.
+    This prevents duplicate notifications without incorrectly collapsing any two
+    distinct attempts.
+
+    MUST be called inside the active DB transaction. Does NOT commit. Does NOT call Telegram.
+    Uses db.begin_nested() (SAVEPOINT) to isolate IntegrityError from the giveaway transaction.
+
+    Arguments:
+        attempt: GiveawayAttempt ORM object (must have .id, .giveaway_id attributes).
+        user: User ORM object (must have .telegram_user_id, .username).
+        giveaway: Giveaway ORM object (must have .name attribute).
+        result: "WIN" or "LOSS".
+        settings: app Settings (needed for support group chat ID).
+    """
+    if settings is None:
+        return
+
+    chat_id = settings.effective_support_group_chat_id()
+    if not chat_id:
+        return
+
+    # Respect the attempt on/off toggle
+    notif_settings = GiveawayAttemptNotificationSettingsService(db).get_settings()
+    if not notif_settings.enabled:
+        log_event(
+            logger,
+            "GIVEAWAY_ATTEMPT_NOTIFICATION_SKIPPED_DISABLED",
+            giveaway_id=attempt.giveaway_id,
+            attempt_id=attempt.id,
+        )
+        return
+
+    thread_id = notif_settings.topic_thread_id or None
+    if chat_id > 0:
+        thread_id = None  # Private chat — no threads
+
+    # Build player identity string
+    tg_id = getattr(user, "telegram_user_id", None)
+    username = getattr(user, "username", None)
+    player_str = f"@{username} (ID: {tg_id})" if username else f"No username (ID: {tg_id})"
+
+    # Build idempotency key — attempt.id is unique per real attempt
+    idem_key = f"giveaway_attempt:{attempt.id}"
+
+    # Build compact payload for the delivery worker to render
+    from datetime import UTC, datetime as _dt
+    giveaway_name = getattr(giveaway, "name", None) or "N/A"
+    ticket_number = getattr(attempt, "ticket_number", None)
+    ticket_str = f"#{ticket_number:02d}" if ticket_number is not None else "N/A"
+    now_str = _dt.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+    payload = {
+        "giveaway_id": attempt.giveaway_id,
+        "giveaway_name": giveaway_name,
+        "attempt_id": attempt.id,
+        "ticket_number": ticket_number,
+        "ticket_str": ticket_str,
+        "result": result,
+        "player_str": player_str,
+        "event_time": now_str,
+    }
+
+    try:
+        with db.begin_nested():  # SAVEPOINT
+            delivery = NotificationDelivery(
+                giveaway_id=attempt.giveaway_id,
+                notification_type=GIVEAWAY_TICKET_ATTEMPT,
+                channel=GIVEAWAY_NOTIFICATION_CHANNEL,
+                recipient=str(chat_id),
+                message_thread_id=thread_id,
+                idempotency_key=idem_key,
+                payload=payload,
+                status="PENDING",
+            )
+            db.add(delivery)
+    except IntegrityError:
+        log_event(
+            logger,
+            "GIVEAWAY_ATTEMPT_NOTIFICATION_SKIPPED_DUPLICATE",
+            attempt_id=attempt.id,
+            idempotency_key=idem_key,
+        )
+    else:
+        log_event(
+            logger,
+            "GIVEAWAY_ATTEMPT_NOTIFICATION_ENQUEUED",
+            attempt_id=attempt.id,
+            result=result,
+            giveaway_id=attempt.giveaway_id,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Formatter for GIVEAWAY_TICKET_ATTEMPT delivery worker
+# ---------------------------------------------------------------------------
+
+def format_giveaway_attempt_notification(delivery: "NotificationDelivery") -> str:
+    """Format a concise giveaway ticket attempt admin notification."""
+    e = html.escape
+    payload = delivery.payload or {}
+
+    giveaway_name = e(str(payload.get("giveaway_name") or "Giveaway"))
+    ticket_str = e(str(payload.get("ticket_str") or "N/A"))
+    result = str(payload.get("result") or "").upper()
+    player_str = e(str(payload.get("player_str") or "Unknown"))
+    event_time = e(str(payload.get("event_time") or ""))
+
+    result_display = "WIN \U0001f3c6" if result == "WIN" else "LOSS \u274c"
+
+    text = (
+        f"\U0001f9f5 <b>Giveaway Ticket Attempt</b>\n\n"
+        f"Campaign: <b>{giveaway_name}</b>\n"
+        f"Player: {player_str}\n"
+        f"Ticket {ticket_str} \u2192 {result_display}"
+    )
+    if event_time:
+        text += f"\nTime: {event_time}"
+    return text

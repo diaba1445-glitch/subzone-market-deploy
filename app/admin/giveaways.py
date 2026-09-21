@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..admin_dependencies import get_current_admin
 from ..db import get_db
-from ..models import AdminUser, Giveaway, GiveawayNotificationSettings, GiveawayTicket, GiveawayWinner, User
+from ..models import AdminUser, Giveaway, GiveawayAttemptNotificationSettings, GiveawayNotificationSettings, GiveawayTicket, GiveawayWinner, User
 from ..services.admin_audit import log_admin_audit
 from ..services.giveaway_service import GiveawayService, MIN_TICKETS, MAX_TICKETS, MIN_WINNERS, MAX_WINNERS
 from ..state_machine import GiveawayStatus, InvalidTransition, validate_giveaway_transition
@@ -570,6 +570,124 @@ def get_giveaway_notification_settings(
         updated_by=s.updated_by,
     )
 
+
+# ---------------------------------------------------------------------------
+# Giveaway Attempt Notification Settings
+# ---------------------------------------------------------------------------
+
+class GiveawayAttemptNotificationSettingsResponse(BaseModel):
+    enabled: bool
+    topic_thread_id: int | None
+    topic_name: str
+    updated_at: datetime
+    updated_by: str
+
+
+class GiveawayAttemptNotificationSettingsUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    topic_thread_id: int | None = None
+    topic_name: str | None = None
+
+
+@router.get(
+    "/attempt-notifications/settings",
+    response_model=GiveawayAttemptNotificationSettingsResponse,
+    summary="Get giveaway per-attempt admin notification settings",
+)
+def get_giveaway_attempt_notification_settings(
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> GiveawayAttemptNotificationSettingsResponse:
+    """Return the current giveaway ticket-attempt notification configuration."""
+    from ..services.giveaway_notifications import GiveawayAttemptNotificationSettingsService
+    s = GiveawayAttemptNotificationSettingsService(db).get_settings()
+    return GiveawayAttemptNotificationSettingsResponse(
+        enabled=s.enabled,
+        topic_thread_id=s.topic_thread_id,
+        topic_name=s.topic_name,
+        updated_at=s.updated_at,
+        updated_by=s.updated_by,
+    )
+
+
+@router.patch(
+    "/attempt-notifications/settings",
+    response_model=GiveawayAttemptNotificationSettingsResponse,
+    summary="Update giveaway per-attempt admin notification settings",
+)
+def update_giveaway_attempt_notification_settings(
+    body: GiveawayAttemptNotificationSettingsUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> GiveawayAttemptNotificationSettingsResponse:
+    """Enable or disable per-ticket-pick admin notifications, or update the Telegram Forum Topic."""
+    from ..services.giveaway_notifications import GiveawayAttemptNotificationSettingsService
+    svc = GiveawayAttemptNotificationSettingsService(db)
+    updated_by = admin.username or f"admin_{admin.id}"
+    s = svc.update_settings(
+        enabled=body.enabled,
+        topic_thread_id=body.topic_thread_id,
+        topic_name=body.topic_name,
+        updated_by=updated_by,
+    )
+    log_admin_audit(
+        db=db,
+        action="GIVEAWAY_ATTEMPT_NOTIFICATION_SETTINGS_UPDATED",
+        admin_user_id=admin.id if admin.id != 0 else None,
+        resource_type="giveaway_attempt_notification_settings",
+        resource_id="1",
+        details={"enabled": s.enabled, "topic_thread_id": s.topic_thread_id, "topic_name": s.topic_name},
+    )
+    return GiveawayAttemptNotificationSettingsResponse(
+        enabled=s.enabled,
+        topic_thread_id=s.topic_thread_id,
+        topic_name=s.topic_name,
+        updated_at=s.updated_at,
+        updated_by=s.updated_by,
+    )
+
+
+@router.post(
+    "/attempt-notifications/sync-topic",
+    response_model=GiveawayAttemptNotificationSettingsResponse,
+    summary="Create or sync the Giveaway Attempts Forum Topic",
+)
+def sync_giveaway_attempt_notification_topic(
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> GiveawayAttemptNotificationSettingsResponse:
+    """Idempotently create the Giveaway Attempts Forum Topic in the support Telegram group."""
+    from ..config import get_settings
+    from ..support_bot import SupportTelegramClient
+    from ..services.giveaway_notifications import GiveawayAttemptNotificationSettingsService
+    app_settings = get_settings()
+    chat_id = app_settings.effective_support_group_chat_id()
+    if not chat_id:
+        raise HTTPException(status_code=400, detail="No support group chat ID configured.")
+    token = app_settings.support_bot_token or app_settings.telegram_bot_token
+    if not token:
+        raise HTTPException(status_code=400, detail="No Telegram bot token configured.")
+    svc = GiveawayAttemptNotificationSettingsService(db)
+    support_client = SupportTelegramClient(token)
+    updated_by = admin.username or f"admin_{admin.id}"
+    svc.sync_or_create_topic(support_client, chat_id, updated_by=updated_by)
+    s = svc.get_settings()
+    log_admin_audit(
+        db=db,
+        action="GIVEAWAY_ATTEMPT_NOTIFICATION_TOPIC_SYNCED",
+        admin_user_id=admin.id if admin.id != 0 else None,
+        resource_type="giveaway_attempt_notification_settings",
+        resource_id="1",
+        details={"topic_thread_id": s.topic_thread_id, "topic_name": s.topic_name},
+    )
+    return GiveawayAttemptNotificationSettingsResponse(
+        enabled=s.enabled,
+        topic_thread_id=s.topic_thread_id,
+        topic_name=s.topic_name,
+        updated_at=s.updated_at,
+        updated_by=s.updated_by,
+    )
 
 @router.patch(
     "/notifications/settings",

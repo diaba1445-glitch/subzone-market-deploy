@@ -2,15 +2,21 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/context/AuthContext";
-import { listLuckEvents } from "@/lib/api/luckEvents";
+import {
+  listLuckEvents,
+  getLuckAttemptNotificationSettings,
+  updateLuckAttemptNotificationSettings,
+} from "@/lib/api/luckEvents";
 import { LuckEventForm } from "@/components/luck-events/LuckEventForm";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Input } from "@/components/ui/Input";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { Alert } from "@/components/ui/Alert";
+import { Dialog } from "@/components/ui/Dialog";
 import {
   Sparkles,
   Plus,
@@ -19,6 +25,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  Bell,
 } from "lucide-react";
 
 const STATUS_FILTERS = [
@@ -35,10 +42,37 @@ export default function LuckEventsPage() {
   const { user } = useAuth();
   const isSuperadmin = user?.role === "superadmin";
 
+  const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [search, setSearch] = useState<string>("");
   const [page, setPage] = useState<number>(1);
   const [isCreateOpen, setIsCreateOpen] = useState<boolean>(false);
+
+  // Attempt notification settings
+  const [attemptNotifOpen, setAttemptNotifOpen] = useState(false);
+  const [attemptNotifSuccess, setAttemptNotifSuccess] = useState<string | null>(null);
+  const [attemptNotifError, setAttemptNotifError] = useState<string | null>(null);
+
+  const { data: attemptNotifySettings } = useQuery({
+    queryKey: ["luckAttemptNotificationSettings"],
+    queryFn: () => getLuckAttemptNotificationSettings(),
+  });
+
+  const updateAttemptNotifyMutation = useMutation({
+    mutationFn: (payload: { enabled: boolean }) =>
+      updateLuckAttemptNotificationSettings(payload),
+    onSuccess: (data) => {
+      queryClient.setQueryData(["luckAttemptNotificationSettings"], data);
+      queryClient.invalidateQueries({ queryKey: ["luckAttemptNotificationSettings"] });
+      setAttemptNotifSuccess("Attempt notification settings updated!");
+      setAttemptNotifError(null);
+      setTimeout(() => setAttemptNotifSuccess(null), 3000);
+    },
+    onError: (err: any) => {
+      setAttemptNotifError(err?.message || "Failed to update attempt notification settings");
+      setAttemptNotifSuccess(null);
+    },
+  });
 
   const { data, isLoading, refetch, isFetching } = useQuery({
     queryKey: ["luckEventsList", statusFilter, search, page],
@@ -91,6 +125,28 @@ export default function LuckEventsPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          {/* Attempt Notification Toggle Button */}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setAttemptNotifSuccess(null);
+              setAttemptNotifError(null);
+              setAttemptNotifOpen(true);
+            }}
+            className="h-9 px-3 text-slate-300 hover:text-white border-slate-700/80 bg-slate-800/40"
+            title="Configure Luck Attempt Notifications"
+          >
+            <Bell className="w-3.5 h-3.5 mr-1.5 text-indigo-400" />
+            <span>Notifications</span>
+            <Badge
+              variant={attemptNotifySettings?.enabled ? "success" : "neutral"}
+              className="ml-2 text-[10px] px-1.5 py-0"
+            >
+              {attemptNotifySettings?.enabled ? "ON" : "OFF"}
+            </Badge>
+          </Button>
+
           <Button
             variant="outline"
             size="sm"
@@ -306,6 +362,69 @@ export default function LuckEventsPage() {
           refetch();
         }}
       />
+
+      {/* Luck Attempt Notification Settings Dialog */}
+      <Dialog
+        isOpen={attemptNotifOpen}
+        onClose={() => setAttemptNotifOpen(false)}
+        title="Luck Event Attempt Notifications"
+        description="Enable or disable automated Telegram alerts for every luck event play attempt (WIN and LOSS)."
+        size="md"
+      >
+        <div className="space-y-5 py-1">
+          {attemptNotifSuccess && (
+            <Alert variant="success" className="text-xs py-2">
+              {attemptNotifSuccess}
+            </Alert>
+          )}
+          {attemptNotifError && (
+            <Alert variant="error" className="text-xs py-2">
+              {attemptNotifError}
+            </Alert>
+          )}
+
+          {/* Toggle Card */}
+          <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 flex items-center justify-between">
+            <div>
+              <p className="text-sm font-medium text-white">Attempt Notifications</p>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Alert admins for every luck event play (WIN and LOSS) in a dedicated Telegram topic.
+              </p>
+              {attemptNotifySettings?.topic_name && (
+                <p className="text-[10px] text-indigo-400 mt-1">
+                  Topic: {attemptNotifySettings.topic_name}
+                  {attemptNotifySettings.topic_thread_id
+                    ? ` (ID: ${attemptNotifySettings.topic_thread_id})`
+                    : " (not yet created)"}
+                </p>
+              )}
+            </div>
+            <Button
+              type="button"
+              variant={attemptNotifySettings?.enabled ? "primary" : "outline"}
+              size="sm"
+              onClick={() =>
+                updateAttemptNotifyMutation.mutate({ enabled: !attemptNotifySettings?.enabled })
+              }
+              disabled={updateAttemptNotifyMutation.isPending}
+              className={
+                attemptNotifySettings?.enabled
+                  ? "bg-indigo-600 hover:bg-indigo-500 text-white"
+                  : "text-slate-400"
+              }
+            >
+              <><span className={`w-2 h-2 rounded-full mr-1.5 inline-block ${attemptNotifySettings?.enabled ? "bg-white" : "bg-slate-500"}`} />{attemptNotifySettings?.enabled ? "Enabled" : "Disabled"}</>
+            </Button>
+          </div>
+
+          <div className="text-[11px] text-slate-400 bg-slate-950/40 p-3 rounded-lg border border-slate-800 flex items-start gap-2">
+            <span className="text-indigo-400 font-bold">i</span>
+            <span>
+              When enabled, every luck event play (both win and loss) triggers an admin notification in a separate Telegram Forum Topic. Re-enabling resumes for new plays only.
+            </span>
+          </div>
+        </div>
+      </Dialog>
     </div>
   );
 }

@@ -210,3 +210,35 @@ export async function getLuckEventReconciliation(id: number): Promise<LuckEventR
     method: "GET",
   });
 }
+
+// ---------------------------------------------------------------------------
+// Luck Event Attempt Notification Settings
+// ---------------------------------------------------------------------------
+
+import {
+  LuckAttemptNotificationSettings,
+  LuckAttemptNotificationSettingsUpdateRequest,
+} from "@/types/models";
+
+export async function getLuckAttemptNotificationSettings(): Promise<LuckAttemptNotificationSettings> {
+  return apiClient<LuckAttemptNotificationSettings>(
+    "/api/v1/admin/luck-events/attempt-notifications/settings",
+    { method: "GET" }
+  );
+}
+
+export async function updateLuckAttemptNotificationSettings(
+  payload: LuckAttemptNotificationSettingsUpdateRequest
+): Promise<LuckAttemptNotificationSettings> {
+  return apiClient<LuckAttemptNotificationSettings>(
+    "/api/v1/admin/luck-events/attempt-notifications/settings",
+    { method: "PATCH", body: payload }
+  );
+}
+
+export async function syncLuckAttemptNotificationTopic(): Promise<LuckAttemptNotificationSettings> {
+  return apiClient<LuckAttemptNotificationSettings>(
+    "/api/v1/admin/luck-events/attempt-notifications/sync-topic",
+    { method: "POST" }
+  );
+}

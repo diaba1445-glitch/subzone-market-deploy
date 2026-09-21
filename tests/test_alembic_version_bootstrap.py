@@ -1,4 +1,4 @@
-﻿"""tests/test_alembic_version_bootstrap.py
+"""tests/test_alembic_version_bootstrap.py
 
 Tests for scripts/widen_alembic_version.py â€” the pre-migration bootstrap that
 widens alembic_version.version_num to VARCHAR(255) so revision IDs longer than
@@ -217,8 +217,8 @@ class TestBootstrapSQLiteSmoke:
         )
         assert result3.returncode == 0
         output = result3.stdout + result3.stderr
-        assert "0046_payout_attempt_uniqueness" in output, (
-            f"Expected HEAD (0046_payout_attempt_uniqueness) in alembic current output:\n{output}"
+        assert "0050_attempt_notification_settings" in output, (
+            f"Expected HEAD (0050_attempt_notification_settings) in alembic current output:\n{output}"
         )
 
     def test_5_alembic_current_and_heads_are_consistent(self, tmp_path):
@@ -242,8 +242,8 @@ class TestBootstrapSQLiteSmoke:
         )
         assert result.returncode == 0
         output = result.stdout + result.stderr
-        assert "0046_payout_attempt_uniqueness" in output, (
-            f"Expected single HEAD 0046_payout_attempt_uniqueness:\n{output}"
+        assert "0050_attempt_notification_settings" in output, (
+            f"Expected single HEAD 0050_attempt_notification_settings:\n{output}"
         )
 
 

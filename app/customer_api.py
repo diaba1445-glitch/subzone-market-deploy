@@ -1645,7 +1645,17 @@ def play_luck_event(
     else:
         enqueue_luck_loss_notification(db, attempt, customer, settings)
 
-    # 7. Single atomic commit
+    # 7. Enqueue per-attempt admin notification (SAVEPOINT-isolated, failure does not abort commit)
+    try:
+        from .services.luck_notifications import enqueue_luck_attempt_notification
+        enqueue_luck_attempt_notification(db, attempt, customer, settings)
+    except Exception:
+        logger.warning(
+            "luck_attempt_notification_enqueue_failed: attempt_id=%s",
+            attempt.attempt_id,
+        )
+
+    # 8. Single atomic commit
     db.commit()
     return _build_play_response(attempt, event_meta.name)
 

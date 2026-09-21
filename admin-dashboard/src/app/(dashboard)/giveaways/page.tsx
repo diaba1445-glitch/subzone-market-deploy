@@ -7,6 +7,8 @@ import {
   getGiveaways,
   getGiveawayNotificationSettings,
   updateGiveawayNotificationSettings,
+  getGiveawayAttemptNotificationSettings,
+  updateGiveawayAttemptNotificationSettings,
 } from "@/lib/api/giveaways";
 import { AdminGiveawayListItem } from "@/types/models";
 import { formatDate } from "@/lib/utils";
@@ -100,6 +102,28 @@ export default function GiveawaysPage() {
     },
     onError: (err: any) => {
       setNotifyError(err?.message || "Failed to update notification settings");
+      setNotifySuccess(null);
+    },
+  });
+
+  // Query + mutation for attempt notification settings
+  const { data: attemptNotifySettings } = useQuery({
+    queryKey: ["giveawayAttemptNotificationSettings"],
+    queryFn: () => getGiveawayAttemptNotificationSettings(),
+  });
+
+  const updateAttemptNotifyMutation = useMutation({
+    mutationFn: (payload: { enabled: boolean }) =>
+      updateGiveawayAttemptNotificationSettings(payload),
+    onSuccess: (data) => {
+      queryClient.setQueryData(["giveawayAttemptNotificationSettings"], data);
+      queryClient.invalidateQueries({ queryKey: ["giveawayAttemptNotificationSettings"] });
+      setNotifySuccess("Attempt notification settings updated!");
+      setNotifyError(null);
+      setTimeout(() => setNotifySuccess(null), 3000);
+    },
+    onError: (err: any) => {
+      setNotifyError(err?.message || "Failed to update attempt notification settings");
       setNotifySuccess(null);
     },
   });
@@ -454,12 +478,12 @@ export default function GiveawaysPage() {
             </Alert>
           )}
 
-          {/* Toggle Card */}
+          {/* Toggle Card — Lifecycle Notifications */}
           <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 flex items-center justify-between">
             <div>
-              <p className="text-sm font-medium text-white">Notification Delivery</p>
+              <p className="text-sm font-medium text-white">Lifecycle Notifications</p>
               <p className="text-xs text-slate-400 mt-0.5">
-                Send alerts for: Created, Winner Selected, Prize Delivered, Completed, and Cancelled.
+                Alerts for: Created, Winner Selected, Prize Delivered, Completed, and Cancelled.
               </p>
             </div>
             <Button
@@ -480,10 +504,44 @@ export default function GiveawaysPage() {
             </Button>
           </div>
 
+          {/* Toggle Card — Attempt Notifications */}
+          <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 flex items-center justify-between">
+            <div>
+              <p className="text-sm font-medium text-white">Ticket Attempt Notifications</p>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Alert admins for every ticket pick attempt (WIN and LOSS) in a separate topic.
+              </p>
+              {attemptNotifySettings?.topic_name && (
+                <p className="text-[10px] text-indigo-400 mt-1">
+                  Topic: {attemptNotifySettings.topic_name}
+                  {attemptNotifySettings.topic_thread_id
+                    ? ` (ID: ${attemptNotifySettings.topic_thread_id})`
+                    : " (not yet created)"}
+                </p>
+              )}
+            </div>
+            <Button
+              type="button"
+              variant={attemptNotifySettings?.enabled ? "primary" : "outline"}
+              size="sm"
+              onClick={() =>
+                updateAttemptNotifyMutation.mutate({ enabled: !attemptNotifySettings?.enabled })
+              }
+              disabled={updateAttemptNotifyMutation.isPending}
+              className={
+                attemptNotifySettings?.enabled
+                  ? "bg-indigo-600 hover:bg-indigo-500 text-white"
+                  : "text-slate-400"
+              }
+            >
+              <><span className={`w-2 h-2 rounded-full mr-1.5 inline-block ${attemptNotifySettings?.enabled ? "bg-white" : "bg-slate-500"}`} />{attemptNotifySettings?.enabled ? "Enabled" : "Disabled"}</>
+            </Button>
+          </div>
+
           <div className="text-[11px] text-slate-400 bg-slate-950/40 p-3 rounded-lg border border-slate-800 flex items-start gap-2">
-            <span className="text-indigo-400 font-bold">i</span>
+            <span className="text-indigo-400 font-bold">i</span>
             <span>
-              When disabled, no admin notifications are queued for any giveaway event. Re-enabling will resume notifications for new events only - past events are not replayed.
+              Lifecycle notifications cover campaign milestones. Attempt notifications fire for every ticket pick and use a separate Telegram Forum Topic.
             </span>
           </div>
         </div>

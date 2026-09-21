@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from ..admin_dependencies import get_current_admin, require_admin, require_superadmin
 from ..db import get_db
-from ..models import AdminUser, LuckEvent, LuckEventAttempt, utc_now
+from ..models import AdminUser, LuckAttemptNotificationSettings, LuckEvent, LuckEventAttempt, utc_now
 from ..services.admin_audit import log_admin_audit
 from ..services.luck_reconciliation import LuckReconciliationService
 from ..services.luck_service import (
@@ -1258,4 +1258,125 @@ async def get_luck_event_reconciliation(
             )
             for c in report.checks
         ],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Luck Event Attempt Notification Settings
+# ---------------------------------------------------------------------------
+
+class LuckAttemptNotificationSettingsResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    enabled: bool
+    topic_thread_id: int | None
+    topic_name: str
+    updated_at: datetime
+    updated_by: str
+
+
+class LuckAttemptNotificationSettingsUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    topic_thread_id: int | None = None
+    topic_name: str | None = None
+
+
+@router.get(
+    "/attempt-notifications/settings",
+    response_model=LuckAttemptNotificationSettingsResponse,
+    summary="Get luck event per-attempt admin notification settings",
+)
+def get_luck_attempt_notification_settings(
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> LuckAttemptNotificationSettingsResponse:
+    """Return the current luck event attempt notification configuration."""
+    from ..services.luck_notifications import LuckAttemptNotificationSettingsService
+    s = LuckAttemptNotificationSettingsService(db).get_settings()
+    return LuckAttemptNotificationSettingsResponse(
+        enabled=s.enabled,
+        topic_thread_id=s.topic_thread_id,
+        topic_name=s.topic_name,
+        updated_at=s.updated_at,
+        updated_by=s.updated_by,
+    )
+
+
+@router.patch(
+    "/attempt-notifications/settings",
+    response_model=LuckAttemptNotificationSettingsResponse,
+    summary="Update luck event per-attempt admin notification settings",
+)
+def update_luck_attempt_notification_settings(
+    body: LuckAttemptNotificationSettingsUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> LuckAttemptNotificationSettingsResponse:
+    """Enable or disable per-play admin notifications, or update the Telegram Forum Topic."""
+    from ..services.luck_notifications import LuckAttemptNotificationSettingsService
+    svc = LuckAttemptNotificationSettingsService(db)
+    updated_by = admin.username or f"admin_{admin.id}"
+    s = svc.update_settings(
+        enabled=body.enabled,
+        topic_thread_id=body.topic_thread_id,
+        topic_name=body.topic_name,
+        updated_by=updated_by,
+    )
+    log_admin_audit(
+        db=db,
+        action="LUCK_ATTEMPT_NOTIFICATION_SETTINGS_UPDATED",
+        admin_user_id=admin.id if admin.id != 0 else None,
+        resource_type="luck_attempt_notification_settings",
+        resource_id="1",
+        details={"enabled": s.enabled, "topic_thread_id": s.topic_thread_id, "topic_name": s.topic_name},
+    )
+    return LuckAttemptNotificationSettingsResponse(
+        enabled=s.enabled,
+        topic_thread_id=s.topic_thread_id,
+        topic_name=s.topic_name,
+        updated_at=s.updated_at,
+        updated_by=s.updated_by,
+    )
+
+
+@router.post(
+    "/attempt-notifications/sync-topic",
+    response_model=LuckAttemptNotificationSettingsResponse,
+    summary="Create or sync the Luck Event Attempts Forum Topic",
+)
+def sync_luck_attempt_notification_topic(
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> LuckAttemptNotificationSettingsResponse:
+    """Idempotently create the Luck Event Attempts Forum Topic in the support Telegram group."""
+    from ..config import get_settings as _get_settings
+    from ..support_bot import SupportTelegramClient
+    from ..services.luck_notifications import LuckAttemptNotificationSettingsService
+    app_settings = _get_settings()
+    chat_id = app_settings.effective_support_group_chat_id()
+    if not chat_id:
+        raise HTTPException(status_code=400, detail="No support group chat ID configured.")
+    token = app_settings.support_bot_token or app_settings.telegram_bot_token
+    if not token:
+        raise HTTPException(status_code=400, detail="No Telegram bot token configured.")
+    svc = LuckAttemptNotificationSettingsService(db)
+    support_client = SupportTelegramClient(token)
+    updated_by = admin.username or f"admin_{admin.id}"
+    svc.sync_or_create_topic(support_client, chat_id, updated_by=updated_by)
+    s = svc.get_settings()
+    log_admin_audit(
+        db=db,
+        action="LUCK_ATTEMPT_NOTIFICATION_TOPIC_SYNCED",
+        admin_user_id=admin.id if admin.id != 0 else None,
+        resource_type="luck_attempt_notification_settings",
+        resource_id="1",
+        details={"topic_thread_id": s.topic_thread_id, "topic_name": s.topic_name},
+    )
+    return LuckAttemptNotificationSettingsResponse(
+        enabled=s.enabled,
+        topic_thread_id=s.topic_thread_id,
+        topic_name=s.topic_name,
+        updated_at=s.updated_at,
+        updated_by=s.updated_by,
     )

@@ -692,6 +692,43 @@ class GiveawayNotificationSettings(Base):
     updated_by: Mapped[str] = mapped_column(String(255), nullable=False, default="system")
 
 
+class GiveawayAttemptNotificationSettings(Base):
+    """Singleton table (always id=1) storing per-attempt giveaway notification configuration.
+
+    Controls whether admin notifications are sent for every giveaway ticket pick attempt
+    (both WIN and LOSS) to a dedicated Telegram Forum Topic separate from lifecycle notifications.
+    When enabled=False, enqueue_giveaway_attempt_notification() skips silently.
+    """
+
+    __tablename__ = "giveaway_attempt_notification_settings"
+    SINGLETON_ID: int = 1  # class constant, not a column
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
+    topic_thread_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    topic_name: Mapped[str] = mapped_column(String(128), default="🎟 Giveaway Attempts", server_default="🎟 Giveaway Attempts", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(255), nullable=False, default="system")
+
+
+class LuckAttemptNotificationSettings(Base):
+    """Singleton table (always id=1) storing per-attempt luck event notification configuration.
+
+    Controls whether admin notifications are sent for every luck event play attempt
+    (both WIN and LOSS) to a dedicated Telegram Forum Topic.
+    When enabled=False, enqueue_luck_attempt_notification() skips silently.
+    """
+
+    __tablename__ = "luck_attempt_notification_settings"
+    SINGLETON_ID: int = 1  # class constant, not a column
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
+    topic_thread_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    topic_name: Mapped[str] = mapped_column(String(128), default="🎲 Luck Event Attempts", server_default="🎲 Luck Event Attempts", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(255), nullable=False, default="system")
+
 
 class ProviderFundingSettings(Base):
     """Singleton table (always id=1) storing the global provider funding configuration.
