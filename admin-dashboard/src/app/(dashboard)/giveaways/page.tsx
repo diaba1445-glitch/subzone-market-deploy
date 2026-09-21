@@ -291,7 +291,7 @@ export default function GiveawaysPage() {
                           </Link>
                           {gw.auto_broadcast_winners !== false && (
                             <span className="text-[10px] text-emerald-400/90 font-normal flex items-center gap-1">
-                              <span>ðŸ“¢</span> Mass DM Enabled
+                              <span className="text-[10px] font-bold mr-1">DM</span> Mass DM Enabled
                             </span>
                           )}
                         </div>
