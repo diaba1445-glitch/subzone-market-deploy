@@ -67,12 +67,35 @@ export default function GiveawaysPage() {
       const list = await getMarketGiveaways();
       setGiveaways(list);
       if (list.length > 0) {
-        // Load details for first giveaway
-        const detail = await getMarketGiveawayDetail(list[0].id);
-        setSelectedGiveaway(detail);
-        setFreeCooldownSeconds(detail.remaining_free_cooldown_seconds ?? detail.remaining_cooldown_seconds ?? 0);
-        setBonusCooldownSeconds(detail.remaining_bonus_cooldown_seconds ?? 0);
-        setImgError(false);
+        // Check for ?id=<id> parameter in search params
+        let targetItem = list[0];
+        if (typeof window !== "undefined") {
+          const urlParams = new URLSearchParams(window.location.search);
+          const rawId = urlParams.get("id");
+          if (rawId && !isNaN(Number(rawId))) {
+            const matched = list.find((g) => g.id === Number(rawId));
+            if (matched) {
+              targetItem = matched;
+            }
+          }
+        }
+
+        try {
+          const detail = await getMarketGiveawayDetail(targetItem.id);
+          setSelectedGiveaway(detail);
+          setFreeCooldownSeconds(detail.remaining_free_cooldown_seconds ?? detail.remaining_cooldown_seconds ?? 0);
+          setBonusCooldownSeconds(detail.remaining_bonus_cooldown_seconds ?? 0);
+          setImgError(false);
+        } catch (detailErr) {
+          console.error("Failed to load giveaway detail for target:", detailErr);
+          if (targetItem.id !== list[0].id) {
+            const fallbackDetail = await getMarketGiveawayDetail(list[0].id);
+            setSelectedGiveaway(fallbackDetail);
+            setFreeCooldownSeconds(fallbackDetail.remaining_free_cooldown_seconds ?? fallbackDetail.remaining_cooldown_seconds ?? 0);
+            setBonusCooldownSeconds(fallbackDetail.remaining_bonus_cooldown_seconds ?? 0);
+            setImgError(false);
+          }
+        }
       } else {
         setSelectedGiveaway(null);
       }

@@ -41,7 +41,7 @@ export default function MarketWalletPage() {
   const [isWithdrawalModalOpen, setIsWithdrawalModalOpen] = useState(false);
   const [isDepositModalOpen, setIsDepositModalOpen] = useState(false);
   const [ledgerPage, setLedgerPage] = useState(1);
-  const [activeTab, setActiveTab] = useState<"withdrawals" | "ledger">("withdrawals");
+  const [activeTab, setActiveTab] = useState<"withdrawals" | "deposits">("withdrawals");
 
   // React Query: Wallet Info
   const { data: wallet, isLoading: walletLoading } = useQuery<CustomerWalletInfo>({
@@ -64,11 +64,11 @@ export default function MarketWalletPage() {
     enabled: isReady,
   });
 
-  // React Query: Wallet History
-  const { data: walletHistory, isLoading: ledgerLoading } = useQuery<CustomerWalletHistoryResponse>({
-    queryKey: ["market", "wallet", "history", { page: ledgerPage, pageSize: 20 }],
-    queryFn: () => getCustomerWalletHistory(ledgerPage, 20),
-    enabled: isReady && activeTab === "ledger",
+  // React Query: Deposits History for Deposits tab
+  const { data: depositsData, isLoading: depositsLoading } = useQuery<CustomerDepositsResponse>({
+    queryKey: ["market", "deposits", { page: ledgerPage, pageSize: 20 }],
+    queryFn: () => getCustomerDeposits(ledgerPage, 20),
+    enabled: isReady && activeTab === "deposits",
   });
 
   const availableBalance = Number(wallet?.balance ?? 0);
@@ -100,17 +100,17 @@ export default function MarketWalletPage() {
           </span>
         </div>
 
-        <div className="space-y-1 mb-5">
-          <span className="text-xs text-slate-400 block">{isRTL ? "الرصيد المتاح" : "Available Balance"}</span>
-          <div className="flex items-baseline gap-2">
-            <span className="text-3xl font-black text-white tracking-tight">
+        <div className="flex flex-col items-center justify-center text-center space-y-1.5 my-5">
+          <span className="text-xs text-slate-400 block font-medium">{isRTL ? "الرصيد المتاح" : "Available Balance"}</span>
+          <div className="flex items-baseline justify-center gap-2">
+            <span className="text-4xl sm:text-5xl font-black text-white tracking-tight">
               {walletLoading ? "..." : availableBalance.toFixed(2)}
             </span>
-            <span className="text-sm font-bold text-slate-400">{wallet?.currency ?? "EGP"}</span>
+            <span className="text-base sm:text-lg font-bold text-slate-400">{wallet?.currency ?? "EGP"}</span>
           </div>
 
           {lockedBalance > 0 && (
-            <div className="flex items-center gap-1 text-xs text-amber-400 pt-1">
+            <div className="flex items-center justify-center gap-1 text-xs text-amber-400 pt-1">
               <Lock className="w-3.5 h-3.5" />
               <span>
                 {isRTL
@@ -195,7 +195,7 @@ export default function MarketWalletPage() {
         isLoading={withdrawalsLoading}
       />
 
-      {/* Segmented Tab Buttons: Withdrawals vs Wallet Ledger */}
+      {/* Segmented Tab Buttons: Withdrawals vs Deposits */}
       <div className="grid grid-cols-2 gap-1 p-1 bg-slate-900/60 rounded-2xl border border-white/5">
         <button
           type="button"
@@ -214,16 +214,16 @@ export default function MarketWalletPage() {
         <button
           type="button"
           onClick={() => {
-            setActiveTab("ledger");
+            setActiveTab("deposits");
             haptic.selection();
           }}
           className={`py-2 px-3 rounded-xl text-xs font-bold transition min-h-[40px] ${
-            activeTab === "ledger"
+            activeTab === "deposits"
               ? "bg-slate-800 text-white shadow"
               : "text-slate-400 hover:text-white"
           }`}
         >
-          {isRTL ? "سجل معاملات المحفظة" : "Wallet Ledger"}
+          {isRTL ? "الإيداعات" : "Deposits"}
         </button>
       </div>
 
@@ -232,68 +232,114 @@ export default function MarketWalletPage() {
         <CustomerWithdrawalHistory />
       ) : (
         <div className="space-y-2">
-          {ledgerLoading ? (
+          {depositsLoading ? (
             <div className="space-y-2">
               {[1, 2, 3].map((i) => (
                 <div key={i} className="h-16 bg-slate-900/60 rounded-2xl animate-pulse" />
               ))}
             </div>
-          ) : !walletHistory || (walletHistory.items?.length ?? 0) === 0 ? (
+          ) : !depositsData || (depositsData.items?.length ?? 0) === 0 ? (
             <div className="p-6 rounded-2xl bg-slate-900/40 border border-white/5 text-center text-xs text-slate-400">
-              {isRTL ? "لا توجد معاملات سابقة بالمحفظة." : "No wallet transactions yet."}
+              {isRTL ? "لا توجد إيداعات سابقة." : "No deposits yet."}
             </div>
           ) : (
-            (walletHistory.items ?? []).map((item) => {
-              const isCredit = item.amount > 0;
-              return (
-                <div
-                  key={item.id}
-                  className="p-3.5 rounded-2xl bg-slate-900/70 border border-white/5 flex items-center justify-between"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <div
-                      className={`w-8 h-8 rounded-xl flex items-center justify-center ${
-                        isCredit
-                          ? "bg-emerald-500/20 text-emerald-400"
-                          : "bg-rose-500/20 text-rose-400"
-                      }`}
-                    >
-                      {isCredit ? (
+            <>
+              {(depositsData.items ?? []).map((item) => {
+                const isCompleted = item.status === "COMPLETED";
+                const isPending = item.status === "PENDING";
+                return (
+                  <div
+                    key={item.id}
+                    className="p-3.5 rounded-2xl bg-slate-900/70 border border-white/5 flex items-center justify-between"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <div
+                        className={`w-8 h-8 rounded-xl flex items-center justify-center ${
+                          isCompleted
+                            ? "bg-emerald-500/20 text-emerald-400"
+                            : isPending
+                            ? "bg-amber-500/20 text-amber-400"
+                            : "bg-rose-500/20 text-rose-400"
+                        }`}
+                      >
                         <ArrowDownLeft className="w-4 h-4" />
-                      ) : (
-                        <ArrowUpRight className="w-4 h-4" />
-                      )}
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="block text-xs font-semibold text-white">
+                            {item.wallet_method.toUpperCase().replace("_", " ")}
+                          </span>
+                          {item.wallet_number_last4 && (
+                            <span className="text-[10px] text-slate-400 font-mono">
+                              (••• {item.wallet_number_last4})
+                            </span>
+                          )}
+                        </div>
+                        <span className="block text-[10px] text-slate-400 font-mono">
+                          {new Date(item.created_at).toLocaleDateString(isRTL ? "ar-EG" : "en-US", {
+                            month: "short",
+                            day: "numeric",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </span>
+                      </div>
                     </div>
-                    <div>
-                      <span className="block text-xs font-semibold text-white">
-                        {item.label_ar || item.type}
-                      </span>
-                      <span className="block text-[10px] text-slate-400 font-mono">
-                        {new Date(item.created_at).toLocaleDateString(isRTL ? "ar-EG" : "en-US", {
-                          month: "short",
-                          day: "numeric",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
-                      </span>
-                    </div>
-                  </div>
 
-                  <div className="text-right rtl:text-left">
-                    <span
-                      className={`text-sm font-bold ${
-                        isCredit ? "text-emerald-400" : "text-rose-400"
-                      }`}
-                    >
-                      {isCredit ? `+${Number(item.amount ?? 0).toFixed(2)}` : Number(item.amount ?? 0).toFixed(2)} {item.currency}
-                    </span>
-                    <span className="block text-[10px] text-slate-400 font-mono">
-                      {isRTL ? "الرصيد:" : "Bal:"} {Number(item.balance_after ?? 0).toFixed(2)}
-                    </span>
+                    <div className="text-right rtl:text-left flex flex-col items-end rtl:items-start gap-1">
+                      <span className="text-sm font-bold text-emerald-400">
+                        +{Number(item.amount ?? 0).toFixed(2)} {item.currency}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                          isCompleted
+                            ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/30"
+                            : isPending
+                            ? "bg-amber-500/20 text-amber-400 border-amber-500/30"
+                            : "bg-rose-500/20 text-rose-400 border-rose-500/30"
+                        }`}
+                      >
+                        {isCompleted
+                          ? isRTL
+                            ? "مكتمل"
+                            : "Completed"
+                          : isPending
+                          ? isRTL
+                            ? "قيد المراجعة"
+                            : "Pending"
+                          : item.status}
+                      </span>
+                    </div>
                   </div>
+                );
+              })}
+
+              {(depositsData.total_pages ?? 1) > 1 && (
+                <div className="flex items-center justify-between pt-2 px-1 text-xs text-slate-400">
+                  <button
+                    type="button"
+                    onClick={() => setLedgerPage((p) => Math.max(1, p - 1))}
+                    disabled={ledgerPage <= 1}
+                    className="p-2 rounded-xl bg-slate-900 border border-white/5 disabled:opacity-40"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span>
+                    {isRTL
+                      ? `صفحة ${ledgerPage} من ${depositsData.total_pages}`
+                      : `Page ${ledgerPage} of ${depositsData.total_pages}`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLedgerPage((p) => Math.min(depositsData.total_pages ?? 1, p + 1))}
+                    disabled={ledgerPage >= (depositsData.total_pages ?? 1)}
+                    className="p-2 rounded-xl bg-slate-900 border border-white/5 disabled:opacity-40"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
                 </div>
-              );
-            })
+              )}
+            </>
           )}
         </div>
       )}

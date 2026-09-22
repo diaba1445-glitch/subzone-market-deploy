@@ -20,10 +20,13 @@ function MarketBottomNav() {
       active: pathname === "/market",
     },
     {
-      href: "/market/luck",
+      href: "/market/events",
       label: isRTL ? "الفعاليات" : "Event",
       icon: Trophy,
-      active: pathname.startsWith("/market/luck") || pathname.startsWith("/market/giveaways"),
+      active:
+        pathname.startsWith("/market/events") ||
+        pathname.startsWith("/market/luck") ||
+        pathname.startsWith("/market/giveaways"),
     },
     {
       href: "/market/orders",

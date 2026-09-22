@@ -2848,11 +2848,19 @@ class TelegramBot:
                     f"{rew_msg_block}\n\n"
                     "Your free chance is now available to use immediately without waiting for cooldown!"
                 )
+                miniapp_base = self.settings.get_effective_miniapp_url()
                 buttons = []
-                if gw_id:
-                    buttons.append([(f"🎁 Play {gw_name_safe}", f"giveaway:{gw_id}")])
-                buttons.append([('🎁 All Giveaways', 'giveaways')])
-                buttons.append([('🛍️ Store', 'store')])
+                if miniapp_base:
+                    if gw_id:
+                        buttons.append([{"text": "🎁 فتح فعالية السحب | Open Giveaway in Mini App 🚀", "web_app": {"url": f"{miniapp_base}/giveaways?id={gw_id}"}}])
+                    else:
+                        buttons.append([{"text": "🎁 فتح السحوبات | Open Giveaways in Mini App 🚀", "web_app": {"url": f"{miniapp_base}/giveaways"}}])
+                    buttons.append([{"text": "🛍️ فتح المتجر | Open Store 🚀", "web_app": {"url": miniapp_base}}])
+                else:
+                    if gw_id:
+                        buttons.append([(f"🎁 Play {gw_name_safe}", f"giveaway:{gw_id}")])
+                    buttons.append([('🎁 All Giveaways', 'giveaways')])
+                    buttons.append([('🛍️ Store', 'store')])
                 # Stamp cooldown AFTER successful redemption so the in-memory guard
                 # is only triggered on the next attempt, not the current one.
                 self._giveaway_promo_cooldowns[uid] = time.time()
@@ -6163,10 +6171,27 @@ class TelegramBot:
     def _handle_referral_start(self, db, chat_id: int, user: dict, ref_param: str) -> None:
         """Handle incoming /start ref_<referrer_tg_id> deep link."""
         from .services.referral_service import ReferralService
+        from .models import ReferralChance, User
         uid = user["id"]
         raw_ref_id = ref_param[4:]  # strip 'ref_'
         if raw_ref_id.isdigit():
             referrer_tg_id = int(raw_ref_id)
+            referrer_user = db.scalar(select(User).where(User.telegram_user_id == referrer_tg_id))
+            referrer_username = referrer_user.username if referrer_user else None
+            referrer_first_name = referrer_user.first_name if referrer_user else None
+            referrer_last_name = referrer_user.last_name if referrer_user else None
+            referrer_full_name = " ".join(p for p in [referrer_first_name, referrer_last_name] if p).strip()
+
+            if referrer_username and referrer_full_name:
+                referrer_display_str = f"@{referrer_username} ({referrer_full_name})"
+            elif referrer_username:
+                referrer_display_str = f"@{referrer_username}"
+            elif referrer_full_name:
+                referrer_display_str = referrer_full_name
+            else:
+                referrer_display_str = f"User #{referrer_tg_id}"
+            referrer_display_safe = html.escape(referrer_display_str)
+
             ref_svc = ReferralService(db, self.settings)
             ref, status = ref_svc.register_referral(
                 referrer_telegram_id=referrer_tg_id,
@@ -6174,6 +6199,18 @@ class TelegramBot:
             )
             if status in {"SUCCESS", "SUCCESS_CAPPED"}:
                 cfg = ref_svc.get_settings()
+                reward_credited = False
+                if status == "SUCCESS" and cfg.tier1_enabled and getattr(cfg, "tier1_reward_friend", True) and ref:
+                    referee_chance = db.scalar(
+                        select(ReferralChance.id).where(
+                            ReferralChance.referral_id == ref.id,
+                            ReferralChance.user_id == ref.referee_id,
+                            ReferralChance.status == "AVAILABLE",
+                        )
+                    )
+                    if referee_chance is not None:
+                        reward_credited = True
+
                 is_giveaway_mode = getattr(cfg, "tier1_reward_mode", "GIVEAWAY") == "GIVEAWAY"
                 from .models import Giveaway
                 active_gw = None
@@ -6190,74 +6227,149 @@ class TelegramBot:
                             .order_by(Giveaway.id.desc())
                         )
 
+                miniapp_base = self.settings.get_effective_miniapp_url()
+
                 if is_giveaway_mode and active_gw:
                     gw_name_safe = html.escape(active_gw.name)
-                    # Referee welcome message with direct ticket picker
-                    welcome_text = (
-                        "🎉 <b>Welcome to SubZone Market!</b>\n"
-                        "━━━━━━━━━━━━━━━━━━━━\n"
-                        "You joined via an invite link! 🎁\n\n"
-                        f"You and your friend both earned a free ticket chance in our giveaway:\n"
-                        f"🎁 <b>{gw_name_safe}</b>\n\n"
-                        "Tap below to choose your lucky number and win!"
-                    )
-                    referee_btns = [
-                        [(f"🎟 Pick Lucky Number — {active_gw.name}", f"giveaway:{active_gw.id}")],
-                        [("🛍️ Browse Store", "store")],
-                    ]
+                    if active_gw.product:
+                        prize_details = active_gw.product.name
+                    elif active_gw.description:
+                        prize_details = active_gw.description
+                    else:
+                        prize_details = f"{active_gw.winner_count}x {active_gw.prize_type.capitalize()} Prize"
+                    prize_details_safe = html.escape(prize_details)
+
+                    if reward_credited:
+                        welcome_text = (
+                            "🎉 <b>مرحباً بك في سب زون ماركت! | Welcome to SubZone Market!</b>\n"
+                            "━━━━━━━━━━━━━━━━━━━━\n"
+                            f"👋 انضممت عبر دعوة من:\n"
+                            f"You joined via an invitation from:\n"
+                            f"<b>{referrer_display_safe}</b>\n\n"
+                            "🎁 <b>حصلت أنت وصديقك على تذكرة سحب مجانية!</b>\n"
+                            "🎁 <b>You and your friend each received 1 Free Giveaway Ticket!</b>\n\n"
+                            f"🎟 <b>الفعالية النشطة | Active campaign:</b>\n"
+                            f"<b>{gw_name_safe}</b>\n\n"
+                            f"🎁 <b>الجائزة | Prize:</b>\n"
+                            f"<b>{prize_details_safe}</b>\n\n"
+                            "✅ <b>تم شحن التذكرة وهي جاهزة لاختيار رقمك الآن!</b>\n"
+                            "✅ <b>Ticket credited and ready to pick!</b>"
+                        )
+                    else:
+                        welcome_text = (
+                            "🎉 <b>مرحباً بك في سب زون ماركت! | Welcome to SubZone Market!</b>\n"
+                            "━━━━━━━━━━━━━━━━━━━━\n"
+                            f"👋 انضممت عبر دعوة من:\n"
+                            f"You joined via an invitation from:\n"
+                            f"<b>{referrer_display_safe}</b>\n\n"
+                            f"🎟 <b>الفعالية النشطة | Active campaign:</b>\n"
+                            f"<b>{gw_name_safe}</b>\n\n"
+                            f"🎁 <b>الجائزة | Prize:</b>\n"
+                            f"<b>{prize_details_safe}</b>\n\n"
+                            "✨ تصفح فعالياتنا ومتجرنا للحصول على تذاكر وجوائز قيمة!"
+                        )
+
+                    referee_btns = []
+                    if miniapp_base:
+                        referee_btns.append([{"text": "🎁 فتح فعالية السحب | Open Giveaway in Mini App 🚀", "web_app": {"url": f"{miniapp_base}/giveaways?id={active_gw.id}"}}])
+                        referee_btns.append([{"text": "🛍️ فتح المتجر | Open Store 🚀", "web_app": {"url": miniapp_base}}])
+                    else:
+                        referee_btns.append([(f"🎟 Pick Lucky Number — {active_gw.name}", f"giveaway:{active_gw.id}")])
+                        referee_btns.append([("🛍️ Browse Store", "store")])
                     self.client.send_message(chat_id, welcome_text, reply_markup=keyboard(referee_btns))
 
-                    # Referrer notification with direct ticket picker
+                    # Referrer notification
                     try:
                         friend_tag = f"@{user.get('username')}" if user.get("username") else (user.get("first_name") or "A friend")
-                        referrer_btns = [
-                            [(f"🎟 Pick Lucky Number — {active_gw.name}", f"giveaway:{active_gw.id}")],
-                            [("👥 Referrals Hub", "referral_hub")],
-                        ]
+                        referrer_btns = []
+                        if miniapp_base:
+                            referrer_btns.append([{"text": "🎁 فتح فعالية السحب | Open Giveaway in Mini App 🚀", "web_app": {"url": f"{miniapp_base}/giveaways?id={active_gw.id}"}}])
+                            referrer_btns.append([{"text": "👥 Referrals Hub", "web_app": {"url": f"{miniapp_base}/account"}}])
+                        else:
+                            referrer_btns.append([(f"🎟 Pick Lucky Number — {active_gw.name}", f"giveaway:{active_gw.id}")])
+                            referrer_btns.append([("👥 Referrals Hub", "referral_hub")])
+
+                        earned_note = (
+                            f"🎁 <b>حصلتما معاً على تذكرة سحب مجانية في:</b>\n"
+                            f"You both earned 1 free ticket chance in: 🎁 <b>{gw_name_safe}</b>!\n\n"
+                        ) if reward_credited else ""
+
                         self.client.send_message(
                             referrer_tg_id,
-                            f"🎉 <b>New Referral!</b>\n\n"
+                            f"🎉 <b>صديق جديد انضم لدعوتك! | New Referral!</b>\n\n"
+                            f"انضم صديقك {friend_tag} عبر رابط دعوتك الخاص!\n"
                             f"Your friend {friend_tag} just joined SubZone via your invite link!\n\n"
-                            f"You both earned <b>1 free ticket chance</b> in: 🎁 <b>{gw_name_safe}</b>!\n\n"
-                            f"Tap below to choose your lucky number:",
+                            f"{earned_note}"
+                            "افتح الفعالية لاختيار رقمك وتأكيد مشاركتك 🚀",
                             reply_markup=keyboard(referrer_btns),
                         )
                     except Exception:
                         pass
                 elif is_giveaway_mode:
                     # Global Giveaway mode, but no campaign currently active
-                    welcome_text = (
-                        "🎉 <b>Welcome to SubZone Market!</b>\n"
-                        "━━━━━━━━━━━━━━━━━━━━\n"
-                        "You joined via an invite link! 🎁\n\n"
-                        "You and your friend both earned a <b>Global Free Ticket Chance</b> in our Giveaway System!\n\n"
-                        "Your ticket is saved and can be used on any giveaway. Check out our store to get started:"
-                    )
-                    referee_btns = [
-                        [("🎁 View Giveaways", "giveaways")],
-                        [("🛍️ Browse Store", "store")],
-                    ]
+                    if reward_credited:
+                        welcome_text = (
+                            "🎉 <b>مرحباً بك في سب زون ماركت! | Welcome to SubZone Market!</b>\n"
+                            "━━━━━━━━━━━━━━━━━━━━\n"
+                            f"👋 انضممت عبر دعوة من:\n"
+                            f"You joined via an invitation from:\n"
+                            f"<b>{referrer_display_safe}</b>\n\n"
+                            "🎁 <b>حصلت أنت وصديقك على تذكرة سحب عامة مجانية!</b>\n"
+                            "🎁 <b>You and your friend each received 1 Global Free Giveaway Ticket!</b>\n\n"
+                            "✅ <b>تم شحن التذكرة في حسابك!</b>\n"
+                            "✅ <b>Ticket credited to your account!</b>\n"
+                            "تذكرتك محفوظة ويمكنك استخدامها فور بدء السحب القادم 🚀\n"
+                            "Your ticket is saved and can be used on any upcoming giveaway 🚀"
+                        )
+                    else:
+                        welcome_text = (
+                            "🎉 <b>مرحباً بك في سب زون ماركت! | Welcome to SubZone Market!</b>\n"
+                            "━━━━━━━━━━━━━━━━━━━━\n"
+                            f"👋 انضممت عبر دعوة من:\n"
+                            f"You joined via an invitation from:\n"
+                            f"<b>{referrer_display_safe}</b>\n\n"
+                            "Welcome to SubZone! Browse our store and events to get started:"
+                        )
+
+                    referee_btns = []
+                    if miniapp_base:
+                        referee_btns.append([{"text": "🎁 فتح السحوبات | Open Giveaways in Mini App 🚀", "web_app": {"url": f"{miniapp_base}/giveaways"}}])
+                        referee_btns.append([{"text": "🛍️ فتح المتجر | Open Store 🚀", "web_app": {"url": miniapp_base}}])
+                    else:
+                        referee_btns.append([("🎁 View Giveaways", "giveaways")])
+                        referee_btns.append([("🛍️ Browse Store", "store")])
                     self.client.send_message(chat_id, welcome_text, reply_markup=keyboard(referee_btns))
+
                     try:
                         friend_tag = f"@{user.get('username')}" if user.get("username") else (user.get("first_name") or "A friend")
+                        earned_note = (
+                            "🎁 <b>حصلتما معاً على تذكرة سحب عامة مجانية!</b>\n"
+                            "You both earned 1 Global Free Ticket Chance in our Giveaway System!\n\n"
+                        ) if reward_credited else ""
                         self.client.send_message(
                             referrer_tg_id,
-                            f"🎉 <b>New Referral!</b>\n\n"
+                            f"🎉 <b>صديق جديد انضم لدعوتك! | New Referral!</b>\n\n"
+                            f"انضم صديقك {friend_tag} عبر رابط دعوتك الخاص!\n"
                             f"Your friend {friend_tag} just joined SubZone via your invite link!\n\n"
-                            f"You both earned <b>1 Global Free Ticket Chance</b> in our Giveaway System!\n\n"
-                            f"Use it on any giveaway in /referral.",
+                            f"{earned_note}"
+                            "Use it on any giveaway in /referral.",
                         )
                     except Exception:
                         pass
                 else:
                     welcome_text = (
-                        "🎉 <b>Welcome to SubZone Market!</b>\n"
+                        "🎉 <b>مرحباً بك في سب زون ماركت! | Welcome to SubZone Market!</b>\n"
                         "━━━━━━━━━━━━━━━━━━━━\n"
-                        "You were invited by a friend! 🎁\n\n"
+                        f"👋 انضممت عبر دعوة من:\n"
+                        f"You joined via an invitation from:\n"
+                        f"<b>{referrer_display_safe}</b>\n\n"
                         "Complete your first purchase to unlock exclusive Gold Lucky Boxes for both you and your friend!\n\n"
                         "Browse our catalog below to get started."
                     )
-                    self.client.send_message(chat_id, welcome_text)
+                    referee_btns = []
+                    if miniapp_base:
+                        referee_btns.append([{"text": "🛍️ فتح المتجر | Open Store 🚀", "web_app": {"url": miniapp_base}}])
+                    self.client.send_message(chat_id, welcome_text, reply_markup=keyboard(referee_btns) if referee_btns else None)
                     try:
                         friend_tag = f"@{user.get('username')}" if user.get("username") else (user.get("first_name") or "A friend")
                         earned_msg = "You earned <b>1 Silver Lucky Box 🥈</b>!\n\n" if status == "SUCCESS" else ""
@@ -6266,7 +6378,7 @@ class TelegramBot:
                             f"🎉 <b>New Referral!</b>\n\n"
                             f"Your friend {friend_tag} just joined SubZone via your invite link!\n"
                             f"{earned_msg}"
-                            f"Open /referral to check your rewards!",
+                            "Open /referral to check your rewards!",
                         )
                     except Exception:
                         pass

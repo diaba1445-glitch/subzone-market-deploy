@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     telegram_mode: str = "polling"
     telegram_poll_timeout_seconds: int = Field(default=25, ge=1, le=60)
     telegram_webhook_url: str = ""
+    giveaway_broadcast_rate: int = Field(default=25, ge=1, le=100)
 
     payment_gateway_base_url: str = ""
     payment_gateway_public_key: str = ""

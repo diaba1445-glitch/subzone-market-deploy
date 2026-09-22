@@ -16,9 +16,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
+import html
 import logging
 import math
 import secrets
+import threading
+import time
 from typing import Any
 
 from sqlalchemy import func, or_, select, update
@@ -36,6 +39,7 @@ from ..models import (
     GiveawayParticipant,
     GiveawayTicket,
     GiveawayWinner,
+    NotificationDelivery,
     Product,
     Provider,
     User,
@@ -467,6 +471,8 @@ class GiveawayService:
                 settings=self.settings,
             )
         self.db.commit()
+        if from_state != GiveawayStatus.ENDED.value:
+            dispatch_giveaway_completion_broadcast(gw.id, self.settings)
         return gw
 
     # -----------------------------------------------------------------------
@@ -845,6 +851,8 @@ class GiveawayService:
                     )
 
             self.db.commit()
+            if was_auto_completed:
+                dispatch_giveaway_completion_broadcast(giveaway_id, self.settings)
             post_rem_free, post_rem_bonus = self.get_remaining_cooldowns(giveaway_id, user_id, now)
             return AttemptResult(
                 type=AttemptResultType.WIN,
@@ -1063,6 +1071,7 @@ class GiveawayService:
                                 settings=self.settings,
                             )
                         self.db.commit()
+                        dispatch_giveaway_completion_broadcast(gw_id, self.settings)
                         stats["expired"] += 1
                         logger.info("giveaway_lifecycle_active_expired: giveaway_id=%s", gw_id)
                 except Exception:
@@ -1116,6 +1125,7 @@ class GiveawayService:
                                     settings=self.settings,
                                 )
                             self.db.commit()
+                            dispatch_giveaway_completion_broadcast(gw.id, self.settings)
                             stats["completed"] += 1
                             logger.info("giveaway_lifecycle_all_prizes_claimed_ended: giveaway_id=%s", gw.id)
                 except Exception:
@@ -1326,3 +1336,268 @@ class GiveawayService:
             already_claimed=already_claimed,
             win_probability_percent=round(win_odds, 1),
         )
+
+
+# ---------------------------------------------------------------------------
+# Giveaway Completion Broadcast Functions
+# ---------------------------------------------------------------------------
+
+def dispatch_giveaway_completion_broadcast(
+    giveaway_id: int,
+    settings: Settings | None = None,
+    db: Session | None = None,
+) -> bool:
+    """Atomically claim and asynchronously dispatch the giveaway completion broadcast.
+
+    Enforces the single-worker invariant:
+      ONE giveaway -> ONE successful broadcast claim -> ONE broadcast worker.
+    Uses the database unique constraint on NotificationDelivery.idempotency_key for atomic claiming.
+    Returns True if successfully claimed and dispatched; False if already claimed.
+    """
+    from ..config import get_settings
+    from ..db import SessionLocal
+
+    effective_settings = settings or get_settings()
+    idem_key = f"giveaway:{giveaway_id}:COMPLETION_BROADCAST"
+
+    claim_session = db if db is not None else SessionLocal()
+    owns_session = (db is None)
+    delivery_id: int | None = None
+    claimed = False
+
+    try:
+        try:
+            with claim_session.begin_nested():
+                delivery = NotificationDelivery(
+                    giveaway_id=giveaway_id,
+                    notification_type="GIVEAWAY_COMPLETION_BROADCAST",
+                    channel="telegram_broadcast",
+                    recipient="all_users",
+                    idempotency_key=idem_key,
+                    status="CLAIMED",
+                    payload={"giveaway_id": giveaway_id, "dispatched_at": datetime.now(UTC).isoformat()},
+                )
+                claim_session.add(delivery)
+                claim_session.flush()
+                delivery_id = delivery.id
+            if owns_session:
+                claim_session.commit()
+            claimed = True
+        except IntegrityError:
+            if owns_session:
+                claim_session.rollback()
+            claimed = False
+    except Exception as exc:
+        logger.error(
+            "giveaway_completion_broadcast_claim_failed gw_id=%s exc=%s",
+            giveaway_id,
+            exc,
+            exc_info=True,
+        )
+        if owns_session:
+            claim_session.rollback()
+        claimed = False
+    finally:
+        if owns_session:
+            claim_session.close()
+
+    if not claimed:
+        logger.info(
+            "giveaway_completion_broadcast_skipped_already_claimed gw_id=%s",
+            giveaway_id,
+        )
+        return False
+
+    thread = threading.Thread(
+        target=_run_giveaway_completion_broadcast,
+        args=(giveaway_id, effective_settings, delivery_id),
+        daemon=True,
+        name=f"gw-completion-broadcast-{giveaway_id}",
+    )
+    thread.start()
+    return True
+
+
+def _run_giveaway_completion_broadcast(
+    giveaway_id: int,
+    settings: Settings,
+    delivery_id: int | None = None,
+) -> None:
+    """Worker executing the mass broadcast to all registered bot users."""
+    from ..db import SessionLocal
+    from ..telegram import TelegramApiError, TelegramClient, keyboard
+
+    total = 0
+    sent_count = 0
+    blocked_count = 0
+    failed_count = 0
+
+    db = SessionLocal()
+    try:
+        gw = db.get(Giveaway, giveaway_id)
+        if not gw:
+            logger.warning("giveaway_completion_broadcast_gw_not_found gw_id=%s", giveaway_id)
+            return
+
+        prizes_delivered = (
+            db.scalar(
+                select(func.count(GiveawayWinner.id)).where(
+                    GiveawayWinner.giveaway_id == giveaway_id,
+                    GiveawayWinner.fulfillment_status == "DELIVERED",
+                )
+            )
+            or 0
+        )
+        total_prizes = gw.winner_count or 1
+        participants = (
+            db.scalar(
+                select(func.count(func.distinct(GiveawayParticipant.user_id))).where(
+                    GiveawayParticipant.giveaway_id == giveaway_id
+                )
+            )
+            or 0
+        )
+        entries = (
+            db.scalar(
+                select(func.count(GiveawayAttempt.id)).where(
+                    GiveawayAttempt.giveaway_id == giveaway_id
+                )
+            )
+            or 0
+        )
+
+        gw_name_safe = html.escape(gw.name)
+        broadcast_text = (
+            "🏁 <b>انتهت فعالية السحب! | Giveaway Completed!</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n\n"
+            f"🎁 <b>الفعالية:</b> {gw_name_safe}\n"
+            f"📦 <b>الجوائز المسلمة:</b> {prizes_delivered}/{total_prizes}\n"
+            f"👥 <b>المشاركون:</b> {participants} مشارك | {entries} تذكرة\n\n"
+            "✨ <b>شكراً لمشاركتكم الرائعة! ترقبوا فعالياتنا وجوائزنا القادمة قريباً جداً 🚀</b>\n"
+            "✨ <i>Stay tuned and wait for our upcoming events and prizes!</i>"
+        )
+
+        miniapp_url = settings.get_effective_miniapp_url() if settings else ""
+        buttons: list[list[Any]] = []
+        if miniapp_url:
+            buttons.append([{"text": "🛍️ فتح المتجر | Open Store", "web_app": {"url": miniapp_url}}])
+        else:
+            buttons.append([("🛍️ المتجر | Store", "store")])
+        markup = keyboard(buttons)
+
+        user_ids = list(
+            db.scalars(
+                select(User.telegram_user_id)
+                .where(User.telegram_user_id.is_not(None))
+                .distinct()
+            )
+        )
+        total = len(user_ids)
+
+        rate = getattr(settings, "giveaway_broadcast_rate", 25)
+        sleep_interval = 1.0 / max(1, rate)
+
+        tg_client = TelegramClient(settings)
+
+        for target_id in user_ids:
+            try:
+                tg_client.send_message(target_id, broadcast_text, reply_markup=markup)
+                sent_count += 1
+            except TelegramApiError as exc:
+                err_str = str(exc).lower()
+                if any(w in err_str for w in ("blocked", "deactivated", "bot was blocked", "user is deactivated")):
+                    blocked_count += 1
+                else:
+                    failed_count += 1
+                logger.debug("gw_completion_broadcast_delivery_failed target_id=%s exc=%s", target_id, exc)
+            except Exception as exc:
+                failed_count += 1
+                logger.debug("gw_completion_broadcast_unexpected_error target_id=%s exc=%s", target_id, exc)
+            time.sleep(sleep_interval)
+
+        if not delivery_id:
+            delivery_id = db.scalar(
+                select(NotificationDelivery.id).where(
+                    NotificationDelivery.idempotency_key == f"giveaway:{giveaway_id}:COMPLETION_BROADCAST"
+                )
+            )
+
+        if delivery_id:
+            db.execute(
+                update(NotificationDelivery)
+                .where(NotificationDelivery.id == delivery_id)
+                .values(
+                    status="SENT" if (sent_count > 0 or total == 0) else "FAILED",
+                    sent_at=datetime.now(UTC),
+                    payload={
+                        "giveaway_id": giveaway_id,
+                        "total": total,
+                        "sent": sent_count,
+                        "blocked": blocked_count,
+                        "failed": failed_count,
+                        "completed_at": datetime.now(UTC).isoformat(),
+                    },
+                )
+            )
+
+        log_entry = AuditLog(
+            actor_type="system",
+            actor_id="giveaway_completion_broadcast",
+            event_type="GIVEAWAY_COMPLETED_BROADCAST",
+            details={
+                "giveaway_id": giveaway_id,
+                "total": total,
+                "sent": sent_count,
+                "blocked": blocked_count,
+                "failed": failed_count,
+            },
+        )
+        db.add(log_entry)
+        db.commit()
+
+        logger.info(
+            "giveaway_completion_broadcast_finished gw_id=%s total=%s sent=%s blocked=%s failed=%s",
+            giveaway_id,
+            total,
+            sent_count,
+            blocked_count,
+            failed_count,
+        )
+    except Exception as exc:
+        logger.error(
+            "run_giveaway_completion_broadcast_failed gw_id=%s exc=%s",
+            giveaway_id,
+            exc,
+            exc_info=True,
+        )
+        try:
+            db.rollback()
+            if not delivery_id:
+                delivery_id = db.scalar(
+                    select(NotificationDelivery.id).where(
+                        NotificationDelivery.idempotency_key == f"giveaway:{giveaway_id}:COMPLETION_BROADCAST"
+                    )
+                )
+            if delivery_id:
+                db.execute(
+                    update(NotificationDelivery)
+                    .where(NotificationDelivery.id == delivery_id)
+                    .values(
+                        status="FAILED",
+                        last_error=str(exc)[:500],
+                        payload={
+                            "giveaway_id": giveaway_id,
+                            "total": total,
+                            "sent": sent_count,
+                            "blocked": blocked_count,
+                            "failed": failed_count,
+                            "error": str(exc)[:500],
+                            "crashed_at": datetime.now(UTC).isoformat(),
+                        },
+                    )
+                )
+                db.commit()
+        except Exception:
+            pass
+    finally:
+        db.close()

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Gift, Trophy, HelpCircle } from "lucide-react";
+import { Gift, Trophy, HelpCircle, LayoutGrid } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useTelegram } from "@/context/TelegramContext";
 import { getCustomerTicketBalance, getLuckyBoxes } from "@/lib/api/market";
@@ -35,6 +35,17 @@ export function EventsSubNav() {
     <>
       <div className="w-full max-w-lg mx-auto mb-4 px-1" dir={isRTL ? "rtl" : "ltr"}>
         <div className="flex items-center gap-1 p-1 bg-slate-900/90 backdrop-blur-md rounded-2xl border border-white/10 shadow-lg shadow-black/20">
+          {/* All Events Hub Link */}
+          <Link
+            href="/market/events"
+            onClick={() => haptic.selection()}
+            className="flex items-center gap-1.5 py-2 px-2.5 rounded-xl text-xs font-bold text-slate-300 hover:text-white hover:bg-white/10 transition-colors shrink-0 border border-slate-700/60 bg-slate-800/40"
+            title={isRTL ? "الفعاليات" : "All Events"}
+            aria-label={isRTL ? "الفعاليات" : "All Events"}
+          >
+            <LayoutGrid className="w-3.5 h-3.5 text-sky-400" />
+            <span className="text-[11px] font-bold">{isRTL ? "الفعاليات" : "All Events"}</span>
+          </Link>
           {/* Giveaways Tab */}
           <Link
             href="/market/giveaways"
