@@ -68,3 +68,74 @@ class NotificationService:
         self.db.commit()
         return True
 
+    def notify_deposit(
+        self,
+        telegram_user_id: int,
+        idempotency_key: str,
+        notification_type: str,
+        text: str,
+    ) -> bool:
+        """Send a deposit lifecycle notification with idempotency via NotificationDelivery.
+
+        Uses the unique idempotency_key constraint on NotificationDelivery so that
+        repeated calls for the same deposit event (webhook retry, polling race, restart)
+        never deliver a duplicate message to the customer.
+
+        Idempotency key format: 'deposit:{internal_deposit_id}:{EVENT_TYPE}'
+        e.g. 'deposit:DEP-AABBCC:COMPLETED' or 'deposit:DEP-AABBCC:FAILED'.
+
+        If self.sender is None, records a PENDING delivery row and returns False.
+        Telegram delivery failure does NOT raise -- records error and returns False.
+        The caller's financial state is never affected.
+        """
+        recipient = str(telegram_user_id)
+
+        # Check for an already-sent notification via the idempotency_key unique column.
+        existing = self.db.scalar(
+            select(NotificationDelivery).where(
+                NotificationDelivery.idempotency_key == idempotency_key,
+            )
+        )
+        if existing is not None and existing.status == "SENT":
+            return False
+
+        if existing is None:
+            delivery = NotificationDelivery(
+                order_id=None,
+                notification_type=notification_type,
+                channel="telegram",
+                recipient=recipient,
+                status="PENDING",
+                idempotency_key=idempotency_key,
+            )
+            self.db.add(delivery)
+            try:
+                self.db.flush()
+            except IntegrityError:
+                # Race: another process already inserted this key -- reload and check.
+                self.db.rollback()
+                existing = self.db.scalar(
+                    select(NotificationDelivery).where(
+                        NotificationDelivery.idempotency_key == idempotency_key,
+                    )
+                )
+                if existing is not None and existing.status == "SENT":
+                    return False
+                delivery = existing
+        else:
+            delivery = existing
+
+        if delivery is None or self.sender is None:
+            return False
+
+        delivery.attempts += 1
+        try:
+            self.sender.send_message(telegram_user_id, text)
+        except Exception as exc:  # Telegram failures must never affect financial state.
+            delivery.status = "FAILED"
+            delivery.last_error = str(exc)[:1000]
+            return False
+        delivery.status = "SENT"
+        delivery.sent_at = datetime.now(UTC)
+        return True
+

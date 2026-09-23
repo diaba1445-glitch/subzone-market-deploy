@@ -62,6 +62,9 @@ CATALOG_PAGE_SIZE = 5
 # Prevents rapid back-to-back code stacking to accumulate bonus tickets.
 # Applies only to GIVEAWAY_CHANCE reward type; discount/product/message codes are unaffected.
 PROMO_GIVEAWAY_COOLDOWN_SECONDS = 60
+# Seconds before an admin conversational state entry (e.g. "awaiting_price_input") expires.
+# After this window, stale entries are discarded and the message is NOT interpreted as input.
+ADMIN_STATE_TTL_SECONDS = 300
 
 
 
@@ -2099,8 +2102,10 @@ class TelegramBot:
         # -----------------------------------------------------------------------
         if self._is_admin(uid) and uid in self._admin_states:
             state = self._admin_states[uid]
-            # State expires after 5 minutes
-            if time.time() - state.get("created_at", 0) > 300:
+            # State expires after ADMIN_STATE_TTL_SECONDS (5 minutes).
+            # created_at may be missing or None (malformed state); treat both as expired (0.0).
+            _created_at = state.get("created_at") or 0.0
+            if time.time() - _created_at > ADMIN_STATE_TTL_SECONDS:
                 self._admin_states.pop(uid, None)
                 self._show_store(chat_id, db)
                 return

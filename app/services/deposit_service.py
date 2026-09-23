@@ -465,6 +465,31 @@ class DepositService:
             deposit.failure_reason = f"Payment was {status_result.status} by gateway"
             deposit.updated_at = utc_now()
             self.db.commit()
+            # Notify customer that the deposit could not be processed.
+            # notify_deposit() is idempotent: polling retries won't duplicate the message.
+            if self.notifications and deposit.customer:
+                telegram_uid = deposit.customer.telegram_user_id
+                if telegram_uid:
+                    msg = (
+                        f"⚠️ <b>لم يتم تأكيد الإيداع | Deposit Not Confirmed</b>\n"
+                        f"━━━━━━━━━━━━━━━━━━━━\n"
+                        f"💸 <b>المبلغ:</b> <code>{deposit.amount:.2f} EGP</code>\n\n"
+                        f"لم يتم خصم أي مبلغ من محفظتك.\n"
+                        f"يرجى المحاولة مرة أخرى."
+                    )
+                    try:
+                        self.notifications.notify_deposit(
+                            telegram_user_id=telegram_uid,
+                            idempotency_key=f"deposit:{deposit.internal_deposit_id}:FAILED",
+                            notification_type="DEPOSIT_FAILED",
+                            text=msg,
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed to record/send deposit failure notification for deposit %s: %s",
+                            deposit.internal_deposit_id,
+                            exc,
+                        )
             return deposit, f"Payment was {status_result.status} by gateway"
 
         deposit.updated_at = utc_now()
@@ -510,8 +535,10 @@ class DepositService:
         deposit.updated_at = utc_now()
         deposit.wallet_tx_id = tx.id
 
-        # Send Telegram push notification if notification sender is available
-        if self.notifications and self.notifications.sender and deposit.customer:
+        # Send Telegram push notification with idempotency via NotificationDelivery.
+        # Using notify_deposit() ensures that webhook retries, polling races, and
+        # application restarts never deliver a duplicate "Deposit Confirmed" message.
+        if self.notifications and deposit.customer:
             telegram_uid = deposit.customer.telegram_user_id
             if telegram_uid:
                 msg = (
@@ -522,9 +549,18 @@ class DepositService:
                     f"⚡ يمكنك الآن استخدام رصيدك للشراء الفوري من المتجر بضغطة زر!"
                 )
                 try:
-                    self.notifications.sender.send_message(telegram_uid, msg)
+                    self.notifications.notify_deposit(
+                        telegram_user_id=telegram_uid,
+                        idempotency_key=f"deposit:{deposit.internal_deposit_id}:COMPLETED",
+                        notification_type="DEPOSIT_COMPLETED",
+                        text=msg,
+                    )
                 except Exception as exc:
-                    logger.warning("Failed to send deposit confirmation to telegram_uid %s: %s", telegram_uid, exc)
+                    logger.warning(
+                        "Failed to record/send deposit confirmation notification for deposit %s: %s",
+                        deposit.internal_deposit_id,
+                        exc,
+                    )
 
         log_event(
             logger,

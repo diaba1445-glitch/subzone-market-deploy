@@ -397,13 +397,20 @@ class PaymentService:
                 event.status = "PROCESSED_FAILED"
                 event.processed_at = datetime.now(UTC)
                 self.db.commit()
-                if self.notifications and self.notifications.sender and deposit.customer and deposit.customer.telegram_user_id:
+                if self.notifications and deposit.customer and deposit.customer.telegram_user_id:
                     try:
-                        self.notifications.sender.send_message(
-                            deposit.customer.telegram_user_id,
-                            f"❌ <b>فشلت عملية الإيداع | Deposit Failed</b>\n\n"
-                            f"المبلغ: {deposit.amount:.2f} EGP\n"
-                            f"سبب الفشل: تم رفض عملية الدفع من قبل بوابة الدفع أو المحفظة."
+                        msg = (
+                            f"\u26a0\ufe0f <b>\u0644\u0645 \u064a\u062a\u0645 \u062a\u0623\u0643\u064a\u062f \u0627\u0644\u0625\u064a\u062f\u0627\u0639 | Deposit Not Confirmed</b>\n"
+                            f"\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n"
+                            f"\ud83d\udcb8 <b>\u0627\u0644\u0645\u0628\u0644\u063a:</b> <code>{deposit.amount:.2f} EGP</code>\n\n"
+                            f"\u0644\u0645 \u064a\u062a\u0645 \u062e\u0635\u0645 \u0623\u064a \u0645\u0628\u0644\u063a \u0645\u0646 \u0645\u062d\u0641\u0638\u062a\u0643.\n"
+                            f"\u064a\u0631\u062c\u0649 \u0627\u0644\u0645\u062d\u0627\u0648\u0644\u0629 \u0645\u0631\u0629 \u0623\u062e\u0631\u0649."
+                        )
+                        self.notifications.notify_deposit(
+                            telegram_user_id=deposit.customer.telegram_user_id,
+                            idempotency_key=f"deposit:{deposit.internal_deposit_id}:FAILED",
+                            notification_type="DEPOSIT_FAILED",
+                            text=msg,
                         )
                     except Exception:
                         pass
