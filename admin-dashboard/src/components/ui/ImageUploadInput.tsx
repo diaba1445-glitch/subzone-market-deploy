@@ -15,6 +15,7 @@ import {
 import { cn } from "@/lib/utils";
 import { uploadImage } from "@/lib/api/upload";
 import { ImageCropModal } from "@/components/ui/ImageCropModal";
+import { normalizeUploadUrl } from "@/lib/marketImages";
 
 export interface ImageUploadInputProps {
   value: string;
@@ -41,6 +42,11 @@ export const ImageUploadInput: React.FC<ImageUploadInputProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Normalize image URL to handle legacy deployment domains safely
+  const previewUrl = value ? normalizeUploadUrl(value) : "";
+  const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
+  const isImgError = Boolean(previewUrl && failedUrls[previewUrl]);
+
   // Crop & Resize Modal state
   const [isCropModalOpen, setIsCropModalOpen] = useState(false);
   const [cropImageSrc, setCropImageSrc] = useState<string>("");
@@ -53,7 +59,7 @@ export const ImageUploadInput: React.FC<ImageUploadInputProps> = ({
       setIsUploading(true);
       setUploadError(null);
       const res = await uploadImage(fileToUpload);
-      const finalUrl = res.url || res.full_url;
+      const finalUrl = normalizeUploadUrl(res.url || res.full_url);
       onChange(finalUrl);
     } catch (err: unknown) {
       console.error("Image upload failed:", err);
@@ -256,15 +262,22 @@ export const ImageUploadInput: React.FC<ImageUploadInputProps> = ({
       {value && (
         <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-slate-950 border border-slate-800/80 shadow-sm animate-fadeIn">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-12 h-12 rounded-lg overflow-hidden bg-slate-900 border border-slate-800 shrink-0 relative">
-              <img
-                src={value}
-                alt="Uploaded preview"
-                className="w-full h-full object-cover"
-                onError={(e) => {
-                  (e.target as HTMLElement).style.display = "none";
-                }}
-              />
+            <div className="w-12 h-12 rounded-lg overflow-hidden bg-slate-900 border border-slate-800 shrink-0 relative flex items-center justify-center">
+              {isImgError ? (
+                <ImageIcon className="w-5 h-5 text-slate-500" />
+              ) : (
+                <img
+                  key={previewUrl}
+                  src={previewUrl}
+                  alt="Uploaded preview"
+                  className="w-full h-full object-cover"
+                  onError={() => {
+                    if (previewUrl) {
+                      setFailedUrls((prev) => ({ ...prev, [previewUrl]: true }));
+                    }
+                  }}
+                />
+              )}
             </div>
             <div className="min-w-0 space-y-0.5">
               <div className="flex items-center gap-1.5">
@@ -284,8 +297,8 @@ export const ImageUploadInput: React.FC<ImageUploadInputProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (value) {
-                  setCropImageSrc(value);
+                if (previewUrl) {
+                  setCropImageSrc(previewUrl);
                   setPendingOriginalFile(null);
                   setIsCropModalOpen(true);
                 }

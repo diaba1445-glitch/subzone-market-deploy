@@ -24,6 +24,7 @@ import { formatMoney } from "@/lib/utils";
 import { getProducts, updateProduct } from "@/lib/api/products";
 import { AdminProductListItem } from "@/types/models";
 import { ApiError } from "@/lib/api/client";
+import { normalizeUploadUrl } from "@/lib/marketImages";
 import clsx from "clsx";
 import Link from "next/link";
 
@@ -213,7 +214,7 @@ export function TodaysPickManagerModal({
                 const isCurrent = index === currentSlide;
                 const price = parseFloat(String(prod.customer_price || 0));
                 const displayName = prod.custom_name || prod.name;
-                const coverImage = prod.broadcast_image_url || "";
+                const coverImage = prod.broadcast_image_url ? normalizeUploadUrl(prod.broadcast_image_url) : "";
 
                 return (
                   <div

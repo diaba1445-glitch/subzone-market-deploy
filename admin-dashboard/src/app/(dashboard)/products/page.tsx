@@ -28,6 +28,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { ConditionedApprovalModal } from "@/components/approvals/ConditionedApprovalModal";
 import { TodaysPickManagerModal } from "@/components/products/TodaysPickManagerModal";
 import { ImageUploadInput } from "@/components/ui/ImageUploadInput";
+import { normalizeUploadUrl } from "@/lib/marketImages";
 import {
   Package,
   Plus,
@@ -293,7 +294,7 @@ export default function ProductsPage() {
       category_id: createCategoryId ? Number(createCategoryId) : undefined,
       provider_id: createProviderId ? Number(createProviderId) : undefined,
       description: createDescription.trim() ? createDescription.trim() : undefined,
-      broadcast_image_url: createBroadcastImageUrl.trim() ? createBroadcastImageUrl.trim() : undefined,
+      broadcast_image_url: createBroadcastImageUrl.trim() ? normalizeUploadUrl(createBroadcastImageUrl.trim()) : undefined,
       store_visible: createStoreVisible,
       is_active: createIsActive,
       currency: "EGP",

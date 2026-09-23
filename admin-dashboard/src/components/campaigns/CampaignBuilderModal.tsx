@@ -5,6 +5,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { createCampaign, updateCampaign, CreateCampaignPayload, CampaignItem } from "@/lib/api/campaigns";
 import { getProducts } from "@/lib/api/products";
 import { ApiError } from "@/lib/api/client";
+import { normalizeUploadUrl } from "@/lib/marketImages";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Dialog } from "@/components/ui/Dialog";
@@ -593,7 +594,7 @@ export function CampaignBuilderModal({
                                 <div className="flex items-center gap-2">
                                   {(prod.broadcast_image_url || (prod as any).image_url) ? (
                                     <img
-                                      src={prod.broadcast_image_url || (prod as any).image_url}
+                                      src={normalizeUploadUrl(prod.broadcast_image_url || (prod as any).image_url)}
                                       alt={prod.name}
                                       className="w-8 h-8 rounded object-cover"
                                     />

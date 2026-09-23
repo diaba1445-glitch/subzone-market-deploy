@@ -19,6 +19,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { PendingApprovalsBanner } from "@/components/products/PendingApprovalsBanner";
 import { ConditionedApprovalModal } from "@/components/approvals/ConditionedApprovalModal";
 import { ImageUploadInput } from "@/components/ui/ImageUploadInput";
+import { normalizeUploadUrl } from "@/lib/marketImages";
 import {
   ArrowLeft,
   DollarSign,
@@ -48,8 +49,9 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
   const [categoryId, setCategoryId] = useState<number | undefined>(product.category_id ?? undefined);
   const [description, setDescription] = useState(product.description || "");
   const [displayOrder, setDisplayOrder] = useState(product.display_order ?? 0);
+  const rawBroadcastUrl = product.broadcast_image_url || ((product.product_metadata as any)?.broadcast_image_url || "");
   const [broadcastImageUrl, setBroadcastImageUrl] = useState(
-    product.broadcast_image_url || ((product.product_metadata as any)?.broadcast_image_url || "")
+    rawBroadcastUrl ? normalizeUploadUrl(rawBroadcastUrl) : ""
   );
   const [storeVisible, setStoreVisible] = useState(product.store_visible);
   const [isActive, setIsActive] = useState(product.is_active);
@@ -87,13 +89,14 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
     e.preventDefault();
     setFormError(null);
     const parsedStock = stockOverride.trim() !== "" ? parseInt(stockOverride.trim(), 10) : -1;
+    const cleanBroadcastUrl = broadcastImageUrl.trim() ? normalizeUploadUrl(broadcastImageUrl.trim()) : null;
     updateMutation.mutate({
       custom_name: resetCustomName ? undefined : customName.trim() ? customName.trim() : undefined,
       reset_custom_name: resetCustomName,
       category_id: categoryId,
       description: description.trim() ? description.trim() : null,
       display_order: displayOrder,
-      broadcast_image_url: broadcastImageUrl.trim() ? broadcastImageUrl.trim() : null,
+      broadcast_image_url: cleanBroadcastUrl,
       store_visible: storeVisible,
       is_active: isActive,
       is_featured: isFeatured,

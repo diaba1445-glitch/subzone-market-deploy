@@ -96,4 +96,10 @@ describe('Image Normalization & Cover URL Invariants', () => {
     assert.strictEqual(normalizeUploadUrl('https://example.com/uploads/foo.jpg'), '/uploads/foo.jpg');
     assert.strictEqual(normalizeUploadUrl('https://cdn.com/assets/logo.svg'), 'https://cdn.com/assets/logo.svg');
   });
+
+  test('normalizes product edit form image URL when populated from database with legacy domain', () => {
+    const legacyDbUrl = 'https://genuine-serenity-production.up.railway.app/uploads/2705d69ff78c4d019a7ab275fc00faab.webp';
+    const normalized = normalizeUploadUrl(legacyDbUrl);
+    assert.strictEqual(normalized, '/uploads/2705d69ff78c4d019a7ab275fc00faab.webp');
+  });
 });

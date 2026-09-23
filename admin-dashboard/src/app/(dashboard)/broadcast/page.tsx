@@ -28,6 +28,7 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/com
 import { Dialog } from "@/components/ui/Dialog";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { ImageUploadInput } from "@/components/ui/ImageUploadInput";
+import { normalizeUploadUrl } from "@/lib/marketImages";
 import { formatDate } from "@/lib/utils";
 import {
   Radio,
@@ -1089,7 +1090,7 @@ export default function BroadcastPage() {
                     {(imagePreviewUrl || (imageMode === "url" && imageUrl)) && (
                       <div className="w-full h-36 rounded-xl overflow-hidden mb-2 bg-slate-900 flex items-center justify-center">
                         <img
-                          src={imagePreviewUrl || imageUrl}
+                          src={normalizeUploadUrl(imagePreviewUrl || imageUrl)}
                           alt="Broadcast Attachment"
                           className="w-full h-full object-cover"
                           onError={(e) => {
