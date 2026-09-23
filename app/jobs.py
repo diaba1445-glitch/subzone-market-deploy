@@ -224,7 +224,7 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
                         select(WalletDeposit.id)
                         .where(
                             WalletDeposit.status == "PENDING",
-                            WalletDeposit.gateway_transaction_id.is_not(None),
+                            WalletDeposit.gateway_reference.is_not(None),
                             WalletDeposit.created_at < _deposit_cutoff,
                         )
                         .limit(50)

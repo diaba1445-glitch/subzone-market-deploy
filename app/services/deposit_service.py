@@ -427,8 +427,8 @@ class DepositService:
             return deposit, "Deposit is already completed"
         if deposit.status in {"CANCELLED", "FAILED"}:
             return deposit, f"Deposit is {deposit.status}"
-        if not deposit.gateway_transaction_id:
-            return deposit, "No gateway transaction associated with this deposit"
+        if not deposit.gateway_reference:
+            return deposit, "No gateway reference associated with this deposit"
 
         try:
             # V2: status endpoint uses reference, not transaction ID.
