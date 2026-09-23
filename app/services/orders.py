@@ -768,7 +768,7 @@ class OrderService:
             result = provider.create_payment(order_id=order.internal_order_id, wallet_number=wallet_number, amount=payment.amount, method=payment.wallet_method, customer_name=str(order.user.telegram_user_id), description=f"Subzone order {order.internal_order_id}", webhook_url=webhook_url)
             if money(result.amount) != money(payment.amount):
                 raise ProviderError("Payment gateway returned an amount different from the order")
-            payment.gateway_transaction_id = result.transaction_id
+            payment.gateway_transaction_id = result.transaction_id or None
             payment.gateway_reference = result.reference
             payment.provider_status = result.status
             payment.raw_response = result.raw

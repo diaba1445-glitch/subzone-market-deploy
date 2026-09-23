@@ -225,6 +225,112 @@ class TestV2ProviderAdapter:
         with pytest.raises(Exception):
             provider.get_payment_status(reference="SH-001")
 
+    def test_v2_create_response_without_transaction_id(self, monkeypatch):
+        """Test A: create response with only reference yields transaction_id == ''."""
+        provider = self._make_provider(monkeypatch)
+        self._mock_request(
+            monkeypatch, provider,
+            {"status": True, "data": {"reference": "SH-849204821", "amount": 100, "status": "pending"}},
+        )
+        result = provider.create_payment(
+            order_id="ORD-10023", wallet_number="01012345678", amount=Decimal("100"),
+            method="vf_cash", customer_name="Test User", description="Deposit", webhook_url="",
+        )
+        assert result.reference == "SH-849204821"
+        assert result.transaction_id == ""
+
+    def test_v2_create_ignores_data_id_completely(self, monkeypatch):
+        """Test B: data.id must NOT be used as transaction_id."""
+        provider = self._make_provider(monkeypatch)
+        self._mock_request(
+            monkeypatch, provider,
+            {"status": True, "data": {"id": "12345", "reference": "SH-849204821", "amount": 100, "status": "pending"}},
+        )
+        result = provider.create_payment(
+            order_id="ORD-10023", wallet_number="01012345678", amount=Decimal("100"),
+            method="vf_cash", customer_name="Test User", description="Deposit", webhook_url="",
+        )
+        assert result.reference == "SH-849204821"
+        assert result.transaction_id == ""
+        assert result.transaction_id != "12345"
+
+    def test_v2_create_with_valid_transaction_id(self, monkeypatch):
+        """When data.transaction_id is returned by gateway, it should be captured."""
+        provider = self._make_provider(monkeypatch)
+        self._mock_request(
+            monkeypatch, provider,
+            {"status": True, "data": {"transaction_id": "tx-8888", "reference": "SH-849204821", "amount": 100, "status": "pending"}},
+        )
+        result = provider.create_payment(
+            order_id="ORD-10023", wallet_number="01012345678", amount=Decimal("100"),
+            method="vf_cash", customer_name="Test User", description="Deposit", webhook_url="",
+        )
+        assert result.reference == "SH-849204821"
+        assert result.transaction_id == "tx-8888"
+
+    def test_v2_gateway_4xx_preserves_error_details(self, monkeypatch):
+        """Test D: Gateway 4xx preserves status_code, code, supplier_message, and sanitized raw."""
+        import httpx
+        from app.providers.base import ProviderError
+        provider = self._make_provider(monkeypatch)
+        resp = httpx.Response(
+            status_code=400,
+            json={"status": False, "code": "SH-4010", "message": "Missing order_id"},
+            request=httpx.Request("POST", "https://gate.sha7nawy.com/api/v2/payment/create"),
+        )
+        monkeypatch.setattr(provider.client, "request", lambda *args, **kwargs: resp)
+
+        with pytest.raises(ProviderError) as exc_info:
+            provider.create_payment(
+                order_id="ORD-1", wallet_number="01012345678", amount=Decimal("100"),
+                method="vf_cash", customer_name="Test", description="Test", webhook_url="",
+            )
+
+        err = exc_info.value
+        assert err.status_code == 400
+        assert err.code == "SH-4010"
+        assert err.supplier_message == "Missing order_id"
+        assert "400" in str(err)
+        assert "Missing order_id" in str(err)
+        assert err.raw.get("code") == "SH-4010"
+
+    def test_v2_gateway_5xx_preserves_error_details(self, monkeypatch):
+        """Test E: Gateway 5xx preserves status_code, code, and message."""
+        import httpx
+        from app.providers.base import ProviderError
+        provider = self._make_provider(monkeypatch)
+        resp = httpx.Response(
+            status_code=500,
+            json={"status": False, "code": "SH-5000", "message": "Internal gateway failure"},
+            request=httpx.Request("POST", "https://gate.sha7nawy.com/api/v2/payment/create"),
+        )
+        monkeypatch.setattr(provider.client, "request", lambda *args, **kwargs: resp)
+
+        with pytest.raises(ProviderError) as exc_info:
+            provider.create_payment(
+                order_id="ORD-1", wallet_number="01012345678", amount=Decimal("100"),
+                method="vf_cash", customer_name="Test", description="Test", webhook_url="",
+            )
+
+        err = exc_info.value
+        assert err.status_code == 500
+        assert err.code == "SH-5000"
+        assert err.supplier_message == "Internal gateway failure"
+
+    def test_v2_create_missing_reference_raises_contract_error(self, monkeypatch):
+        """Test F: Missing reference in create response raises ProviderContractError."""
+        from app.providers.base import ProviderContractError
+        provider = self._make_provider(monkeypatch)
+        self._mock_request(
+            monkeypatch, provider,
+            {"status": True, "data": {"amount": 100, "status": "pending"}},
+        )
+        with pytest.raises(ProviderContractError, match="missing reference"):
+            provider.create_payment(
+                order_id="ORD-1", wallet_number="01012345678", amount=Decimal("100"),
+                method="vf_cash", customer_name="Test", description="Test", webhook_url="",
+            )
+
 
 # ==========================================================================
 # Webhook business logic tests

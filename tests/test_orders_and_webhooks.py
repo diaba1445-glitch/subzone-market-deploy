@@ -199,3 +199,53 @@ def test_fulfill_order_idempotent_after_two_step_lock(db, settings):
     db.refresh(order)
     assert order.status == "FULFILLED"
     assert supplier.create_calls == 1
+
+
+def test_order_payment_request_without_transaction_id_stores_null(db, settings):
+    """Verify that order payment creation when provider returns transaction_id='' stores NULL instead of empty string."""
+    from app.models import Category, Product, User
+    from app.services.orders import OrderService
+    import datetime as dt
+
+    user = User(
+        telegram_user_id=888999,
+        first_name="OrderTester",
+        registered_at=dt.datetime.now(dt.UTC),
+        last_activity_at=dt.datetime.now(dt.UTC),
+    )
+    category = Category(slug="order-apps", name="Order Apps")
+    product = Product(
+        supplier_product_id="p-order-1",
+        name="Test Order Product",
+        category=category,
+        supplier_cost=Decimal("5"),
+        customer_price=Decimal("20"),
+        currency="EGP",
+        availability=True,
+        is_active=True,
+    )
+    db.add_all([user, category, product])
+    db.commit()
+
+    orders = OrderService(db, settings)
+    session = orders.start_checkout(user.telegram_user_id, product.id)
+    orders.set_checkout_payment_details(session.id, "vf_cash")
+    order = orders.create_order_from_checkout(session.id, "01012345678")
+
+    class EmptyTxProvider(FakePaymentProvider):
+        def create_payment(self, **kwargs):
+            return PaymentCreateResult(
+                transaction_id="",
+                reference="SH-ORDER-REF-1",
+                status="pending",
+                amount=kwargs["amount"],
+                message="approve",
+                raw={"data": {"reference": "SH-ORDER-REF-1"}},
+            )
+
+    order, payment, _ = orders.create_payment_request(order.id, "01012345678", EmptyTxProvider())
+    assert payment.gateway_transaction_id is None
+    db.refresh(payment)
+    assert payment.gateway_transaction_id is None
+    assert payment.gateway_reference == "SH-ORDER-REF-1"
+

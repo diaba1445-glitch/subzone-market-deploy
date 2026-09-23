@@ -289,7 +289,7 @@ class DepositService:
             status="PENDING" if result.status != "completed" else "COMPLETED",
             wallet_method=norm_method,
             wallet_number_last4=clean_phone[-4:],
-            gateway_transaction_id=result.transaction_id,
+            gateway_transaction_id=result.transaction_id or None,
             gateway_reference=result.reference,
             provider_status=result.status,
             raw_response=result.raw,

@@ -2223,11 +2223,18 @@ def create_customer_deposit(
     except ProviderNotConfigured as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
     except ProviderError as exc:
+        logger.warning(
+            "create_customer_deposit_gateway_rejected: "
+            "status_code=%s code=%s message=%s",
+            getattr(exc, "status_code", None),
+            getattr(exc, "code", None),
+            getattr(exc, "supplier_message", None) or str(exc),
+        )
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
     except DepositError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
     except Exception as exc:
-        logger.exception("create_customer_deposit_failed")
+        logger.exception("create_customer_deposit_failed: %s", exc)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to initiate deposit")
 
 

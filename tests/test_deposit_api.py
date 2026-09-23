@@ -455,3 +455,107 @@ def test_create_deposit_cooldown_and_429(test_client_and_auth, monkeypatch):
     assert res_b.headers.get("retry-after") == "90"
 
 
+def test_multiple_deposits_without_transaction_id_store_null_and_no_unique_violation(test_client_and_auth, api_db, monkeypatch):
+    """Test C (API level): Multiple deposits where transaction_id == '' store SQL NULL and do not violate unique constraint."""
+    client, token_a, token_b = test_client_and_auth
+    headers_a = {"Authorization": f"Bearer {token_a}"}
+    headers_b = {"Authorization": f"Bearer {token_b}"}
+
+    call_count = 0
+
+    def fake_create_empty_tx(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        return PaymentCreateResult(
+            transaction_id="",
+            reference=f"SH-NO-TX-{call_count}",
+            status="pending",
+            amount=kwargs["amount"],
+            message="approve",
+            raw={"data": {"reference": f"SH-NO-TX-{call_count}"}},
+        )
+
+    monkeypatch.setattr(Sha7nawyPaymentProvider, "create_payment", fake_create_empty_tx)
+
+    # First deposit from user A
+    res1 = client.post(
+        "/api/v1/market/me/wallet/deposits",
+        json={"amount": 50.00, "wallet_method": "vf_cash", "wallet_number": "01012345678", "idempotency_key": "api-notx-1"},
+        headers=headers_a,
+    )
+    assert res1.status_code == 201, res1.text
+
+    # Second deposit from user B (would fail with 500 Unique constraint violation if empty string was stored!)
+    res2 = client.post(
+        "/api/v1/market/me/wallet/deposits",
+        json={"amount": 75.00, "wallet_method": "or_cash", "wallet_number": "01212345678", "idempotency_key": "api-notx-2"},
+        headers=headers_b,
+    )
+    assert res2.status_code == 201, res2.text
+
+    # Verify both records in database have gateway_transaction_id == None (SQL NULL)
+    deposits = api_db.scalars(select(WalletDeposit).order_by(WalletDeposit.id)).all()
+    assert len(deposits) == 2
+    for dep in deposits:
+        assert dep.gateway_transaction_id is None
+
+
+def test_create_deposit_gateway_4xx_returns_502(test_client_and_auth, monkeypatch):
+    """Test D (API level): Gateway 4xx returns 502 Bad Gateway with preserved details, not 500."""
+    from app.providers.base import ProviderError
+
+    client, token_a, _ = test_client_and_auth
+    headers = {"Authorization": f"Bearer {token_a}"}
+
+    def failing_gw(*args, **kwargs):
+        raise ProviderError(
+            "Payment gateway rejected request (400): Missing order_id",
+            status_code=400,
+            code="SH-4010",
+            supplier_message="Missing order_id",
+            raw={"code": "SH-4010", "message": "Missing order_id"},
+        )
+
+    monkeypatch.setattr(Sha7nawyPaymentProvider, "create_payment", failing_gw)
+
+    res = client.post(
+        "/api/v1/market/me/wallet/deposits",
+        json={"amount": 50.00, "wallet_method": "vf_cash", "wallet_number": "01012345678", "idempotency_key": "api-fail-4xx"},
+        headers=headers,
+    )
+    assert res.status_code == 502, res.text
+    detail = res.json()["detail"]
+    assert "Payment gateway rejected request (400): Missing order_id" in detail
+    assert "token" not in detail.lower()
+    assert "key" not in detail.lower()
+
+
+def test_create_deposit_gateway_5xx_returns_502(test_client_and_auth, monkeypatch):
+    """Test E (API level): Gateway 5xx returns 502 Bad Gateway with preserved details, not 500."""
+    from app.providers.base import ProviderError
+
+    client, token_a, _ = test_client_and_auth
+    headers = {"Authorization": f"Bearer {token_a}"}
+
+    def failing_gw(*args, **kwargs):
+        raise ProviderError(
+            "Payment gateway rejected request (500): Internal gateway failure",
+            status_code=500,
+            code="SH-5000",
+            supplier_message="Internal gateway failure",
+            raw={"code": "SH-5000", "message": "Internal gateway failure"},
+        )
+
+    monkeypatch.setattr(Sha7nawyPaymentProvider, "create_payment", failing_gw)
+
+    res = client.post(
+        "/api/v1/market/me/wallet/deposits",
+        json={"amount": 50.00, "wallet_method": "vf_cash", "wallet_number": "01012345678", "idempotency_key": "api-fail-5xx"},
+        headers=headers,
+    )
+    assert res.status_code == 502, res.text
+    detail = res.json()["detail"]
+    assert "Payment gateway rejected request (500): Internal gateway failure" in detail
+
+
+

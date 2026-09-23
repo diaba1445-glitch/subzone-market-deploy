@@ -89,9 +89,16 @@ class Sha7nawyPaymentProvider:
                 safe_payload,
             )
 
-            # Detect rate-limit response (HTTP 429, SH-4030, or 2-minute message)
-            code_str = str(payload.get("code") or "")
-            msg_str = str(payload.get("message") or "")
+            code_str = str(
+                payload.get("code")
+                or payload.get("error_code")
+                or ""
+            )
+            msg_str = str(
+                payload.get("message")
+                or payload.get("error")
+                or ""
+            )
             is_rate_limited = (
                 response.status_code == 429
                 or "SH-4030" in code_str
@@ -117,7 +124,13 @@ class Sha7nawyPaymentProvider:
                     raw=safe_payload,
                 )
 
-            raise ProviderError(f"Payment gateway rejected request ({response.status_code})")
+            raise ProviderError(
+                f"Payment gateway rejected request ({response.status_code}): {msg_str or code_str or 'Unknown error'}",
+                status_code=response.status_code,
+                code=code_str or None,
+                supplier_message=msg_str or None,
+                raw=safe_payload,
+            )
         return payload
 
 
@@ -149,7 +162,16 @@ class Sha7nawyPaymentProvider:
             body["webhook_url"] = webhook_url
         payload = self._request("POST", "/api/v2/payment/create", json=body)
         data = self._data(payload)
-        transaction_id = str(data.get("id") or "")
+        # Sha7nawy V2:
+        # - reference is the primary identifier
+        # - transaction_id is optional on creation
+        # - data.id must NOT be used as transaction_id
+        tx_raw = data.get("transaction_id")
+        transaction_id = (
+            str(tx_raw)
+            if tx_raw is not None and str(tx_raw).strip()
+            else ""
+        )
         reference = str(data.get("reference") or "")
         if not reference:
             raise ProviderContractError("Payment create response is missing reference")

@@ -486,5 +486,61 @@ def test_deposit_cooldown_enforcement(db, settings, customer):
     assert exc_info2.value.retry_after_seconds == 95
 
 
+def test_create_multiple_deposits_without_transaction_id_stores_null(db, settings, customer):
+    """Test C (service level): Multiple deposits where transaction_id == '' store SQL NULL in gateway_transaction_id and succeed without IntegrityError."""
+    from datetime import datetime, UTC, timedelta
+
+    svc = DepositService(db, settings)
+
+    class EmptyTxProvider:
+        def __init__(self):
+            self.calls = 0
+
+        def create_payment(self, **kwargs):
+            self.calls += 1
+            return PaymentCreateResult(
+                transaction_id="",
+                reference=f"SH-REF-EMPTY-{self.calls}",
+                status="pending",
+                amount=kwargs["amount"],
+                message="approve",
+                raw={"data": {"reference": f"SH-REF-EMPTY-{self.calls}"}},
+            )
+
+    provider = EmptyTxProvider()
+
+    dep1, _ = svc.create_deposit_request(
+        customer_id=customer.id,
+        amount=Decimal("50.00"),
+        wallet_method="vf_cash",
+        wallet_number="01012345678",
+        client_idempotency_key="svc-notx-1",
+        provider=provider,
+    )
+    assert dep1.gateway_transaction_id is None
+
+    # Fast forward deposit 1 to completed and older than cooldown
+    dep1.status = "COMPLETED"
+    dep1.created_at = datetime.now(UTC) - timedelta(seconds=130)
+    db.commit()
+
+    dep2, _ = svc.create_deposit_request(
+        customer_id=customer.id,
+        amount=Decimal("60.00"),
+        wallet_method="vf_cash",
+        wallet_number="01012345678",
+        client_idempotency_key="svc-notx-2",
+        provider=provider,
+    )
+    assert dep2.gateway_transaction_id is None
+
+    # Verify both in DB have NULL
+    db.refresh(dep1)
+    db.refresh(dep2)
+    assert dep1.gateway_transaction_id is None
+    assert dep2.gateway_transaction_id is None
+
+
+
 
 
