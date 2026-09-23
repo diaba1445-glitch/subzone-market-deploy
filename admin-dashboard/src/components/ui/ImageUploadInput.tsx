@@ -53,11 +53,12 @@ export const ImageUploadInput: React.FC<ImageUploadInputProps> = ({
       setIsUploading(true);
       setUploadError(null);
       const res = await uploadImage(fileToUpload);
-      const finalUrl = res.full_url || res.url;
+      const finalUrl = res.url || res.full_url;
       onChange(finalUrl);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Image upload failed:", err);
-      const msg = err.message || err.detail || "Failed to upload image. Please check file format and size.";
+      const e = err as { message?: string; detail?: string };
+      const msg = e?.message || e?.detail || "Failed to upload image. Please check file format and size.";
       setUploadError(typeof msg === "string" ? msg : JSON.stringify(msg));
     } finally {
       setIsUploading(false);

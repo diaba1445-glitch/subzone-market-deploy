@@ -143,10 +143,23 @@ export function getProductVisual(product: MarketProduct): PlatformVisual {
   return DEFAULT_VISUAL;
 }
 
+export function normalizeUploadUrl(url: string): string {
+  const trimmed = url.trim();
+  const uploadsIdx = trimmed.indexOf("/uploads/");
+  if (uploadsIdx !== -1) {
+    return trimmed.slice(uploadsIdx);
+  }
+  if (trimmed.startsWith("uploads/")) {
+    return `/${trimmed}`;
+  }
+  return trimmed;
+}
+
 export function getProductCoverUrl(product: MarketProduct): string {
   if (product.image_url && product.image_url.trim()) {
-    return product.image_url.trim();
+    return normalizeUploadUrl(product.image_url);
   }
   const visual = getProductVisual(product);
   return visual.fallbackImage;
 }
+
