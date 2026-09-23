@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Wallet,
   ArrowDownToLine,
@@ -17,6 +17,7 @@ import {
   ArrowUpRight,
   ArrowDownLeft,
   Clock,
+  RefreshCw,
 } from "lucide-react";
 import { useTelegram } from "@/context/TelegramContext";
 import {
@@ -34,16 +35,30 @@ import {
 } from "@/types/market";
 import { WithdrawalModal } from "@/components/market/WithdrawalModal";
 import { DepositModal } from "@/components/market/DepositModal";
+import { DepositDetailModal } from "@/components/market/DepositDetailModal";
 import { ActiveWithdrawalCard } from "@/components/market/ActiveWithdrawalCard";
 import { CustomerWithdrawalHistory } from "@/components/market/CustomerWithdrawalHistory";
 
 export default function MarketWalletPage() {
   const { t, isRTL, haptic, isReady } = useTelegram();
+  const queryClient = useQueryClient();
   const [isWithdrawalModalOpen, setIsWithdrawalModalOpen] = useState(false);
   const [isDepositModalOpen, setIsDepositModalOpen] = useState(false);
+  const [selectedDeposit, setSelectedDeposit] = useState<import("@/types/market").CustomerDepositItem | null>(null);
   const [ledgerPage, setLedgerPage] = useState(1);
   const [activeTab, setActiveTab] = useState<"withdrawals" | "deposits">("withdrawals");
   const [depositCooldown, setDepositCooldown] = useState<number>(0);
+  const [walletRefreshing, setWalletRefreshing] = useState(false);
+
+  const handleWalletRefresh = async () => {
+    if (walletRefreshing) return;
+    setWalletRefreshing(true);
+    haptic.impact("light");
+    await queryClient.invalidateQueries({ queryKey: ["market", "wallet"] });
+    await queryClient.invalidateQueries({ queryKey: ["market", "deposits"] });
+    await queryClient.invalidateQueries({ queryKey: ["market", "withdrawals"] });
+    setWalletRefreshing(false);
+  };
 
   // React Query: Wallet Info
   const { data: wallet, isLoading: walletLoading } = useQuery<CustomerWalletInfo>({
@@ -238,35 +253,47 @@ export default function MarketWalletPage() {
         isLoading={withdrawalsLoading}
       />
 
-      {/* Segmented Tab Buttons: Withdrawals vs Deposits */}
-      <div className="grid grid-cols-2 gap-1 p-1 bg-slate-900/60 rounded-2xl border border-white/5">
+      {/* Segmented Tab Buttons + Refresh */}
+      <div className="flex items-center gap-2">
+        <div className="flex-1 grid grid-cols-2 gap-1 p-1 bg-slate-900/60 rounded-2xl border border-white/5">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("withdrawals");
+              haptic.selection();
+            }}
+            className={`py-2 px-3 rounded-xl text-xs font-bold transition min-h-[40px] ${
+              activeTab === "withdrawals"
+                ? "bg-slate-800 text-white shadow"
+                : "text-slate-400 hover:text-white"
+            }`}
+          >
+            {isRTL ? "عمليات السحب" : "Withdrawals"}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("deposits");
+              haptic.selection();
+            }}
+            className={`py-2 px-3 rounded-xl text-xs font-bold transition min-h-[40px] ${
+              activeTab === "deposits"
+                ? "bg-slate-800 text-white shadow"
+                : "text-slate-400 hover:text-white"
+            }`}
+          >
+            {isRTL ? "الإيداعات" : "Deposits"}
+          </button>
+        </div>
+        {/* Refresh button */}
         <button
           type="button"
-          onClick={() => {
-            setActiveTab("withdrawals");
-            haptic.selection();
-          }}
-          className={`py-2 px-3 rounded-xl text-xs font-bold transition min-h-[40px] ${
-            activeTab === "withdrawals"
-              ? "bg-slate-800 text-white shadow"
-              : "text-slate-400 hover:text-white"
-          }`}
+          onClick={handleWalletRefresh}
+          disabled={walletRefreshing}
+          title={isRTL ? "تحديث" : "Refresh"}
+          className="w-10 h-10 shrink-0 rounded-2xl bg-slate-900/60 border border-white/5 flex items-center justify-center text-slate-400 hover:text-white transition disabled:opacity-40"
         >
-          {isRTL ? "عمليات السحب" : "Withdrawals"}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setActiveTab("deposits");
-            haptic.selection();
-          }}
-          className={`py-2 px-3 rounded-xl text-xs font-bold transition min-h-[40px] ${
-            activeTab === "deposits"
-              ? "bg-slate-800 text-white shadow"
-              : "text-slate-400 hover:text-white"
-          }`}
-        >
-          {isRTL ? "الإيداعات" : "Deposits"}
+          <RefreshCw className={`w-4 h-4 ${walletRefreshing ? "animate-spin" : ""}`} />
         </button>
       </div>
 
@@ -291,9 +318,14 @@ export default function MarketWalletPage() {
                 const isCompleted = item.status === "COMPLETED";
                 const isPending = item.status === "PENDING";
                 return (
-                  <div
+                  <button
                     key={item.id}
-                    className="p-3.5 rounded-2xl bg-slate-900/70 border border-white/5 flex items-center justify-between"
+                    type="button"
+                    onClick={() => {
+                      setSelectedDeposit(item);
+                      haptic.impact("light");
+                    }}
+                    className="w-full p-3.5 rounded-2xl bg-slate-900/70 border border-white/5 flex items-center justify-between active:scale-[0.98] transition-transform text-left rtl:text-right"
                   >
                     <div className="flex items-center gap-2.5">
                       <div
@@ -343,17 +375,15 @@ export default function MarketWalletPage() {
                         }`}
                       >
                         {isCompleted
-                          ? isRTL
-                            ? "مكتمل"
-                            : "Completed"
+                          ? isRTL ? "مكتمل" : "Completed"
                           : isPending
-                          ? isRTL
-                            ? "قيد المراجعة"
-                            : "Pending"
-                          : item.status}
+                          ? isRTL ? "قيد المراجعة" : "Pending"
+                          : item.status === "CANCELLED"
+                          ? isRTL ? "ملغى" : "Cancelled"
+                          : isRTL ? "فشل" : "Failed"}
                       </span>
                     </div>
-                  </div>
+                  </button>
                 );
               })}
 
@@ -406,7 +436,7 @@ export default function MarketWalletPage() {
           <button
             type="button"
             onClick={() => {
-              setIsDepositModalOpen(true);
+              setSelectedDeposit(activePendingDeposit);
               haptic.impact("light");
             }}
             className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] transition shadow"
@@ -430,6 +460,12 @@ export default function MarketWalletPage() {
         currentBalance={availableBalance}
         initialCooldownRemainingSeconds={depositCooldown}
         onCooldownSync={(secs) => setDepositCooldown(secs)}
+      />
+
+      {/* Deposit Detail Modal */}
+      <DepositDetailModal
+        deposit={selectedDeposit}
+        onClose={() => setSelectedDeposit(null)}
       />
     </div>
   );
