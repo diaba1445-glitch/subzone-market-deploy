@@ -62,6 +62,36 @@ _REVIEW_STATUSES   = {"REVIEW"}
 # Anything else (PENDING, PROCESSING, UNKNOWN) is treated as in-progress.
 
 
+def sanitize_delivery_code(code: str) -> str:
+    """Sanitize a delivery code or URL by trimming and stripping accidental wrapping quotes/backticks."""
+    cleaned = str(code).strip()
+
+    # Remove accidental wrapping quotes/backticks.
+    if (
+        len(cleaned) >= 2
+        and cleaned[0] == cleaned[-1]
+        and cleaned[0] in {"`", "'", '"'}
+    ):
+        cleaned = cleaned[1:-1].strip()
+
+    # URLs should have any trailing accidental quotes/backticks stripped
+    if cleaned.startswith(("http://", "https://")):
+        cleaned = cleaned.rstrip("'`\"")
+
+    return cleaned
+
+
+def _format_delivery_code(code: str) -> str:
+    cleaned = sanitize_delivery_code(code)
+
+    # URLs should remain plain so Telegram can make them clickable.
+    if cleaned.startswith(("http://", "https://")):
+        return f"  🔑 {cleaned}"
+
+    # Traditional activation/license codes remain monospace.
+    return f"  🔑 `{cleaned}`"
+
+
 def _build_delivery_message(delivery_result: dict[str, Any]) -> str:
     """Build the Telegram delivery message from stored delivery data.
 
@@ -76,7 +106,7 @@ def _build_delivery_message(delivery_result: dict[str, Any]) -> str:
         delivery_instructions = None
 
     if codes and delivery_instructions:
-        formatted = "\n".join(f"  🔑 `{code}`" for code in codes)
+        formatted = "\n".join(_format_delivery_code(code) for code in codes)
         return (
             "✅ Your digital product is ready!\n\n"
             f"{formatted}\n\n"
@@ -85,7 +115,7 @@ def _build_delivery_message(delivery_result: dict[str, Any]) -> str:
             "Contact Support if you have any issues."
         )
     elif codes:
-        formatted = "\n".join(f"  🔑 `{code}`" for code in codes)
+        formatted = "\n".join(_format_delivery_code(code) for code in codes)
         return (
             "✅ Your digital product is ready!\n\n"
             f"{formatted}\n\n"

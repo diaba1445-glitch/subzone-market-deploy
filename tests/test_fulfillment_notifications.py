@@ -137,6 +137,53 @@ class TestDeliveryMessageFormatting:
         assert "📋 Delivery Instructions:\nVisit https://app.example.com/redeem and enter your code." in msg
         assert "Please keep your activation code(s) safe." in msg
 
+    def test_build_delivery_message_url_code(self):
+        url = "https://serviceactivation.google.com/subscription/new/AQCPiiHw...0MgY1Q=="
+        result = _build_delivery_message(
+            {
+                "codes": [url],
+            }
+        )
+        assert f"  🔑 {url}" in result
+        assert f"`{url}`" not in result
+        assert not result.endswith("`")
+        assert not result.endswith("'")
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "'https://serviceactivation.google.com/subscription/new/test'",
+            "`https://serviceactivation.google.com/subscription/new/test`",
+            '"https://serviceactivation.google.com/subscription/new/test"',
+        ],
+    )
+    def test_build_delivery_message_sanitizes_wrapped_url(self, value):
+        url = "https://serviceactivation.google.com/subscription/new/test"
+        result = _build_delivery_message({"codes": [value]})
+        assert f"  🔑 {url}" in result
+        assert "`" not in result
+        assert "'" not in result
+        assert '"' not in result
+
+    def test_build_delivery_message_standard_code(self):
+        result = _build_delivery_message(
+            {"codes": ["KEY-AAAA-1111"]}
+        )
+        assert "  🔑 `KEY-AAAA-1111`" in result
+
+    def test_build_delivery_message_mixed_codes_and_urls(self):
+        url = "https://serviceactivation.google.com/subscription/new/test"
+        result = _build_delivery_message(
+            {
+                "codes": [
+                    "KEY-AAAA-1111",
+                    url,
+                ]
+            }
+        )
+        assert "  🔑 `KEY-AAAA-1111`" in result
+        assert f"  🔑 {url}" in result
+
     def test_build_delivery_message_empty_and_none(self):
         assert _build_delivery_message({}) == "✅ Your order is ready!\n\nUse My Orders to view your delivery."
         assert _build_delivery_message({"codes": []}) == "✅ Your order is ready!\n\nUse My Orders to view your delivery."
@@ -203,6 +250,53 @@ class TestShowOrderRendering:
         assert "🎁 Your Activation Code(s):" in text
         assert "🔑 KEY-456" in text
         assert "📋 Delivery Instructions:\nGo to activate.example.com" in text
+
+    def test_show_order_with_url_code(self, db, settings):
+        prov = _make_provider(db)
+        user = _make_user(db, telegram_user_id=555666)
+        prod = _make_product(db, prov)
+        order = _make_order(db, user, prod, status="FULFILLED")
+        url = "https://serviceactivation.google.com/subscription/new/AQCPiiHw...0MgY1Q=="
+        order.delivery_result = {"codes": [url], "code_count": 1}
+        db.commit()
+
+        client = MockTelegramClient()
+        bot = TelegramBot(settings, client, db_factory=lambda: db)
+        bot._show_order(chat_id=555666, db=db, telegram_user_id=555666, order_id=order.id)
+
+        assert len(client.sent_messages) == 1
+        text = client.sent_messages[0]["text"]
+        assert "🎁 Your Activation Code(s):" in text
+        assert f"🔑 {url}" in text
+        assert f"`{url}`" not in text
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "'https://serviceactivation.google.com/subscription/new/test'",
+            "`https://serviceactivation.google.com/subscription/new/test`",
+            '"https://serviceactivation.google.com/subscription/new/test"',
+        ],
+    )
+    def test_show_order_with_wrapped_url(self, db, settings, value):
+        prov = _make_provider(db)
+        user = _make_user(db, telegram_user_id=666777)
+        prod = _make_product(db, prov)
+        order = _make_order(db, user, prod, status="FULFILLED")
+        url = "https://serviceactivation.google.com/subscription/new/test"
+        order.delivery_result = {"codes": [value], "code_count": 1}
+        db.commit()
+
+        client = MockTelegramClient()
+        bot = TelegramBot(settings, client, db_factory=lambda: db)
+        bot._show_order(chat_id=666777, db=db, telegram_user_id=666777, order_id=order.id)
+
+        assert len(client.sent_messages) == 1
+        text = client.sent_messages[0]["text"]
+        assert f"🔑 {url}" in text
+        assert "`" not in text
+        assert "'" not in text
+        assert '"' not in text
 
 
 # ===========================================================================

@@ -42,7 +42,7 @@ from .services.effective_capacity import EffectiveCapacityService
 from .services.catalog import CatalogService, CatalogSyncLockedError, reorder_by_availability, resolve_final_price
 from .providers.base import ProviderError
 from .services.export_service import ExcelExportService, ExportFilterError
-from .services.fulfillment import FulfillmentService
+from .services.fulfillment import FulfillmentService, sanitize_delivery_code
 from .services.input_collector import InputCollectorService, InputSchemaError
 from .services.notifications import NotificationService
 from .services.orders import CheckoutError, OrderService
@@ -4632,14 +4632,14 @@ class TelegramBot:
                 delivery_instructions = None
 
             if codes and delivery_instructions:
-                formatted = "\n".join(f"  🔑 {code}" for code in codes)
+                formatted = "\n".join(f"  🔑 {sanitize_delivery_code(code)}" for code in codes)
                 text += (
                     f"\n\n🎁 Your Activation Code(s):\n{formatted}\n\n"
                     f"📋 Delivery Instructions:\n{delivery_instructions}\n\n"
                     "⚠️ Keep these safe — they cannot be re-issued."
                 )
             elif codes:
-                formatted = "\n".join(f"  🔑 {code}" for code in codes)
+                formatted = "\n".join(f"  🔑 {sanitize_delivery_code(code)}" for code in codes)
                 text += f"\n\n🎁 Your Activation Code(s):\n{formatted}\n\n⚠️ Keep these safe — they cannot be re-issued."
             elif delivery_instructions:
                 text += f"\n\n📋 Delivery Instructions:\n{delivery_instructions}\n\n✅ Your product is ready. Contact support if you need help."

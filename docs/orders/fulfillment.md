@@ -64,7 +64,7 @@ def _build_delivery_message(delivery_result: dict[str, Any]) -> str:
     instructions = delivery_result.get("delivery_instructions")
 
     if codes and instructions:
-        formatted = "\n".join(f"  🔑 `{code}`" for code in codes)
+        formatted = "\n".join(_format_delivery_code(code) for code in codes)
         return (
             "✅ Your digital product is ready!\n\n"
             f"{formatted}\n\n"
