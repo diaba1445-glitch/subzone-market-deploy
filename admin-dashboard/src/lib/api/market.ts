@@ -63,18 +63,29 @@ export class MarketApiError extends Error {
   status: number;
   code?: string;
   raw?: unknown;
+  retryAfterSeconds?: number;
 
-  constructor(status: number, message: string, code?: string, raw?: unknown) {
+  constructor(
+    status: number,
+    message: string,
+    code?: string,
+    raw?: unknown,
+    retryAfterSeconds?: number
+  ) {
     super(message);
     this.name = "MarketApiError";
     this.status = status;
     this.code = code;
     this.raw = raw;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
 /** Extract the best user-facing message from a FastAPI error JSON body. */
-function extractErrorMessage(body: unknown, status: number): { message: string; code?: string } {
+function extractErrorMessage(
+  body: unknown,
+  status: number
+): { message: string; code?: string; retryAfterSeconds?: number } {
   if (body && typeof body === "object") {
     const b = body as Record<string, unknown>;
     const detail = b["detail"];
@@ -93,12 +104,17 @@ function extractErrorMessage(body: unknown, status: number): { message: string; 
       return { message: msgs };
     }
 
-    // Structured detail object: {message, code}
+    // Structured detail object: {message, code, retry_after_seconds}
     if (detail && typeof detail === "object") {
       const d = detail as Record<string, unknown>;
+      const retryAfter =
+        typeof d["retry_after_seconds"] === "number"
+          ? d["retry_after_seconds"]
+          : undefined;
       return {
         message: String(d["message"] || d["msg"] || "An error occurred"),
         code: d["code"] ? String(d["code"]) : undefined,
+        retryAfterSeconds: retryAfter,
       };
     }
 
@@ -172,8 +188,11 @@ async function request<T>(
   }
 
   if (!res.ok) {
-    const { message, code } = extractErrorMessage(body, res.status);
-    throw new MarketApiError(res.status, message, code, body);
+    const { message, code, retryAfterSeconds: extractedRetryAfter } = extractErrorMessage(body, res.status);
+    const retryHeader = res.headers?.get("retry-after") || res.headers?.get("Retry-After");
+    const headerSeconds = retryHeader && !isNaN(Number(retryHeader)) ? Number(retryHeader) : undefined;
+    const retryAfterSeconds = extractedRetryAfter ?? headerSeconds;
+    throw new MarketApiError(res.status, message, code, body, retryAfterSeconds);
   }
 
   return body as T;
@@ -284,13 +303,14 @@ export async function openLuckyBox(
 }
 
 export async function getCustomerWallet(): Promise<CustomerWalletInfo> {
-  const data = await request<any>("/me/wallet");
+  const data = await request<Record<string, unknown>>("/me/wallet");
   return {
-    ...data,
+    ...(data as unknown as CustomerWalletInfo),
     balance: Number(data?.balance ?? 0),
     locked_balance: Number(data?.locked_balance ?? 0),
     total_earned: Number(data?.total_earned ?? 0),
     total_spent: Number(data?.total_spent ?? 0),
+    deposit_cooldown_remaining_seconds: Number(data?.deposit_cooldown_remaining_seconds ?? 0),
   };
 }
 
@@ -298,11 +318,11 @@ export async function getCustomerWalletHistory(
   page: number = 1,
   pageSize: number = 20
 ): Promise<CustomerWalletHistoryResponse> {
-  const data = await request<any>("/me/wallet/history", {}, { page, page_size: pageSize });
+  const data = await request<Record<string, unknown>>("/me/wallet/history", {}, { page, page_size: pageSize });
   return {
-    ...data,
-    items: (data?.items || []).map((it: any) => ({
-      ...it,
+    ...(data as unknown as CustomerWalletHistoryResponse),
+    items: ((data?.items as Record<string, unknown>[]) || []).map((it) => ({
+      ...(it as unknown as CustomerWalletHistoryResponse["items"][number]),
       amount: Number(it?.amount ?? 0),
       balance_after: Number(it?.balance_after ?? 0),
     })),

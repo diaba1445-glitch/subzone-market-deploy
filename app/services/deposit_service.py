@@ -14,6 +14,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 import logging
+import math
 import re
 import secrets
 from typing import Any
@@ -26,7 +27,7 @@ from ..config import Settings, get_settings
 from ..logging_config import log_event
 from ..models import PaymentEvent, User, UserWallet, WalletDeposit, WalletTransaction, utc_now
 from ..pricing import money
-from ..providers.base import PaymentProvider, ProviderError
+from ..providers.base import PaymentProvider, ProviderError, ProviderRateLimitError
 from .notifications import NotificationService
 from .wallet_service import WalletService, quantize_money
 
@@ -35,11 +36,21 @@ logger = logging.getLogger(__name__)
 MIN_DEPOSIT_EGP = Decimal("5.00")
 MAX_DEPOSIT_EGP = Decimal("10000.00")
 ALLOWED_WALLET_METHODS = frozenset({"vf_cash", "or_cash", "et_cash"})
+DEPOSIT_COOLDOWN_SECONDS = 120
 
 
 class DepositError(Exception):
     """Base exception for deposit operations."""
     pass
+
+
+class DepositCooldownError(DepositError):
+    """Raised when customer attempts to create a new deposit while 2-minute cooldown is active."""
+
+    def __init__(self, message: str, retry_after_seconds: int) -> None:
+        super().__init__(message)
+        self.message = message
+        self.retry_after_seconds = max(1, retry_after_seconds)
 
 
 class DepositNotFoundError(DepositError):
@@ -166,7 +177,32 @@ class DepositService:
                 f"Idempotency key '{clean_key}' already used with conflicting deposit parameters."
             )
 
-        # 5b. Concurrent PENDING deposit guard (GAP-05)
+        # 5b. Authoritative 2-minute deposit cooldown
+        # After any deposit creation, the customer must wait DEPOSIT_COOLDOWN_SECONDS before creating another.
+        # This is strictly enforced under the wallet row lock to prevent race conditions.
+        # Note: Idempotency retries with the SAME key are handled above in step 5, so safe retries are NOT blocked.
+        latest_deposit = self.db.scalar(
+            select(WalletDeposit)
+            .where(
+                WalletDeposit.customer_id == customer_id,
+                WalletDeposit.client_idempotency_key != clean_key,
+            )
+            .order_by(WalletDeposit.created_at.desc())
+            .limit(1)
+        )
+        if latest_deposit and latest_deposit.created_at:
+            dep_created = latest_deposit.created_at
+            if dep_created.tzinfo is None:
+                dep_created = dep_created.replace(tzinfo=UTC)
+            elapsed = (datetime.now(UTC) - dep_created).total_seconds()
+            if elapsed < DEPOSIT_COOLDOWN_SECONDS:
+                remaining_seconds = max(1, int(math.ceil(DEPOSIT_COOLDOWN_SECONDS - elapsed)))
+                raise DepositCooldownError(
+                    f"Please wait {remaining_seconds} seconds before creating another deposit request. | لا يمكن تكرار العملية إلا بعد مرور {remaining_seconds} ثانية.",
+                    retry_after_seconds=remaining_seconds,
+                )
+
+        # 5c. Concurrent PENDING deposit guard (GAP-05)
         # A customer may not open a second PENDING deposit while one is already in flight
         # (different idempotency key). This prevents duplicate gateway debits when the
         # webhook races or the customer retaps rapidly.
@@ -183,7 +219,7 @@ class DepositService:
                 "Please wait for it to complete or cancel it before creating a new one."
             )
 
-        # 5c. Rolling 24h deposit cap (GAP-15)
+        # 5d. Rolling 24h deposit cap (GAP-15)
         # Sum of PENDING + COMPLETED deposits in the last 24 hours must not exceed the cap.
         from datetime import timedelta
         _24h_ago = datetime.now(UTC) - timedelta(hours=24)
@@ -222,6 +258,17 @@ class DepositService:
             )
             if money(result.amount) != money(q_amount):
                 raise ProviderError("Payment gateway returned an amount different from the deposit request")
+        except ProviderRateLimitError as exc:
+            logger.warning(
+                "Payment gateway rate limit for deposit %s (customer %d): %s",
+                internal_deposit_id,
+                customer_id,
+                exc,
+            )
+            raise DepositCooldownError(
+                message=str(exc) or "You cannot repeat the operation except after two minutes. | لا يمكن تكرار العملية إلا بعد مرور دقيقتين.",
+                retry_after_seconds=exc.retry_after_seconds,
+            ) from exc
         except Exception as exc:
             logger.warning(
                 "Failed to create payment gateway request for deposit %s (customer %d): %s",
@@ -489,3 +536,25 @@ class DepositService:
             new_balance=str(tx.balance_after),
         )
         return tx
+
+    def get_deposit_cooldown_remaining_seconds(self, customer_id: int) -> int:
+        """Calculate authoritative remaining cooldown seconds for a customer's deposits.
+
+        Returns 0 if no cooldown is active, otherwise the integer seconds remaining (1..120).
+        """
+        latest = self.db.scalar(
+            select(WalletDeposit)
+            .where(WalletDeposit.customer_id == customer_id)
+            .order_by(WalletDeposit.created_at.desc())
+            .limit(1)
+        )
+        if not latest or not latest.created_at:
+            return 0
+        dep_created = latest.created_at
+        if dep_created.tzinfo is None:
+            dep_created = dep_created.replace(tzinfo=UTC)
+        elapsed = (datetime.now(UTC) - dep_created).total_seconds()
+        if elapsed < DEPOSIT_COOLDOWN_SECONDS:
+            return max(1, int(math.ceil(DEPOSIT_COOLDOWN_SECONDS - elapsed)))
+        return 0
+

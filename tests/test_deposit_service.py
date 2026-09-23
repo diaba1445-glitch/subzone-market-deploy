@@ -29,13 +29,14 @@ class FakePaymentProvider:
         self.create_calls += 1
         if self.fail_create:
             raise RuntimeError("Gateway connection failed")
+        ref_id = 100 if self.create_calls == 1 else (100 + self.create_calls)
         return PaymentCreateResult(
-            transaction_id="gw-tx-100",
-            reference="SH-REF-100",
+            transaction_id=f"gw-tx-{ref_id}",
+            reference=f"SH-REF-{ref_id}",
             status="pending",
             amount=kwargs["amount"],
             message="approve",
-            raw={"data": {"id": 100}},
+            raw={"data": {"id": ref_id}},
         )
 
     def get_payment_status(self, *, reference):
@@ -397,6 +398,93 @@ def test_create_deposit_request_auto_creates_wallet(db, settings):
     assert created_wallet.customer_id == new_user.id
     assert created_wallet.currency == "EGP"
     assert created_wallet.status == "ACTIVE"
+
+
+def test_deposit_cooldown_enforcement(db, settings, customer):
+    from datetime import datetime, timedelta, UTC
+    from app.services.deposit_service import DepositCooldownError
+    from app.providers.base import ProviderRateLimitError
+
+    svc = DepositService(db, settings)
+    provider = FakePaymentProvider()
+
+    # 1. First deposit succeeds
+    dep1, _ = svc.create_deposit_request(
+        customer_id=customer.id,
+        amount=Decimal("50.00"),
+        wallet_method="vf_cash",
+        wallet_number="01012345678",
+        client_idempotency_key="cd-key-1",
+        provider=provider,
+    )
+    assert dep1.id is not None
+
+    # Check cooldown remaining
+    rem = svc.get_deposit_cooldown_remaining_seconds(customer.id)
+    assert 115 <= rem <= 120
+
+    # 2. Replay with SAME idempotency key must NOT be blocked by cooldown
+    dep1_replay, _ = svc.create_deposit_request(
+        customer_id=customer.id,
+        amount=Decimal("50.00"),
+        wallet_method="vf_cash",
+        wallet_number="01012345678",
+        client_idempotency_key="cd-key-1",
+        provider=provider,
+    )
+    assert dep1_replay.id == dep1.id
+
+    # 3. New deposit with DIFFERENT key within cooldown must raise DepositCooldownError
+    with pytest.raises(DepositCooldownError) as exc_info:
+        svc.create_deposit_request(
+            customer_id=customer.id,
+            amount=Decimal("50.00"),
+            wallet_method="vf_cash",
+            wallet_number="01012345678",
+            client_idempotency_key="cd-key-2",
+            provider=provider,
+        )
+    assert 1 <= exc_info.value.retry_after_seconds <= 120
+
+    # 4. Once cooldown has passed (> 120s ago), new deposit succeeds
+    dep1.status = "COMPLETED"
+    dep1.created_at = datetime.now(UTC) - timedelta(seconds=125)
+    db.commit()
+
+    assert svc.get_deposit_cooldown_remaining_seconds(customer.id) == 0
+
+    dep2, _ = svc.create_deposit_request(
+        customer_id=customer.id,
+        amount=Decimal("50.00"),
+        wallet_method="vf_cash",
+        wallet_number="01012345678",
+        client_idempotency_key="cd-key-2",
+        provider=provider,
+    )
+    assert dep2.id is not None
+    assert dep2.id != dep1.id
+
+    # 5. Upstream ProviderRateLimitError translates to DepositCooldownError
+    class RateLimitedProvider(FakePaymentProvider):
+        def create_payment(self, **kwargs):
+            raise ProviderRateLimitError("Gateway rate limit", retry_after_seconds=95)
+
+    # Fast forward dep2
+    dep2.status = "COMPLETED"
+    dep2.created_at = datetime.now(UTC) - timedelta(seconds=130)
+    db.commit()
+
+    with pytest.raises(DepositCooldownError) as exc_info2:
+        svc.create_deposit_request(
+            customer_id=customer.id,
+            amount=Decimal("50.00"),
+            wallet_method="vf_cash",
+            wallet_number="01012345678",
+            client_idempotency_key="cd-key-3",
+            provider=RateLimitedProvider(),
+        )
+    assert exc_info2.value.retry_after_seconds == 95
+
 
 
 

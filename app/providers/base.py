@@ -22,6 +22,33 @@ class ProviderContractError(ProviderError):
     pass
 
 
+class ProviderRateLimitError(ProviderError):
+    """Provider rejected the request due to upstream rate limiting or cooldown.
+
+    Carries `retry_after_seconds` (default: 120) and optional upstream error `code` (e.g. SH-4030).
+    """
+
+    def __init__(
+        self,
+        message: str = "Rate limit cooldown active",
+        *,
+        retry_after_seconds: int = 120,
+        status_code: int | None = 429,
+        code: str | None = "RATE_LIMIT_COOLDOWN",
+        supplier_message: str | None = None,
+        raw: Any = None,
+    ) -> None:
+        super().__init__(
+            message,
+            status_code=status_code,
+            code=code,
+            supplier_message=supplier_message,
+            raw=raw,
+        )
+        self.retry_after_seconds = max(1, retry_after_seconds)
+
+
+
 class InsufficientBalanceError(ProviderError):
     """Provider rejected the order because the reseller wallet has insufficient funds.
 

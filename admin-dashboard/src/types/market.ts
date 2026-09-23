@@ -61,6 +61,7 @@ export interface CustomerWalletInfo {
   locked_balance: number;
   total_earned: number;
   total_spent: number;
+  deposit_cooldown_remaining_seconds?: number;
 }
 
 export interface CustomerWalletHistoryItem {
@@ -392,6 +393,7 @@ export interface CustomerDepositItem {
   instruction?: string | null;
   /** GAP-13: Backend-recorded failure reason for FAILED deposits */
   failure_reason?: string | null;
+  cooldown_remaining_seconds?: number;
 }
 
 export interface CustomerDepositsResponse {

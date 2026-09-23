@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Wallet,
@@ -16,6 +16,7 @@ import {
   ChevronRight,
   ArrowUpRight,
   ArrowDownLeft,
+  Clock,
 } from "lucide-react";
 import { useTelegram } from "@/context/TelegramContext";
 import {
@@ -42,6 +43,7 @@ export default function MarketWalletPage() {
   const [isDepositModalOpen, setIsDepositModalOpen] = useState(false);
   const [ledgerPage, setLedgerPage] = useState(1);
   const [activeTab, setActiveTab] = useState<"withdrawals" | "deposits">("withdrawals");
+  const [depositCooldown, setDepositCooldown] = useState<number>(0);
 
   // React Query: Wallet Info
   const { data: wallet, isLoading: walletLoading } = useQuery<CustomerWalletInfo>({
@@ -49,6 +51,28 @@ export default function MarketWalletPage() {
     queryFn: getCustomerWallet,
     enabled: isReady,
   });
+
+  // Authoritative server cooldown synchronization
+  useEffect(() => {
+    if (wallet?.deposit_cooldown_remaining_seconds !== undefined) {
+      setDepositCooldown(wallet.deposit_cooldown_remaining_seconds);
+    }
+  }, [wallet?.deposit_cooldown_remaining_seconds]);
+
+  // Live 1-second countdown timer (survives reload and updates until 00:00)
+  useEffect(() => {
+    if (depositCooldown <= 0) return;
+    const interval = setInterval(() => {
+      setDepositCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [depositCooldown]);
+
+  const formatCountdown = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
+  };
 
   // React Query: Active Withdrawals check
   const { data: withdrawalsData, isLoading: withdrawalsLoading } = useQuery<CustomerWithdrawalsResponse>({
@@ -126,13 +150,32 @@ export default function MarketWalletPage() {
           <button
             type="button"
             onClick={() => {
+              if (depositCooldown > 0) return;
               setIsDepositModalOpen(true);
               haptic.impact("medium");
             }}
-            className="py-3 px-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 font-bold text-white text-xs sm:text-sm transition shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-1.5 min-h-[44px]"
+            disabled={depositCooldown > 0}
+            className={`py-3 px-3 rounded-2xl font-bold text-xs sm:text-sm transition flex items-center justify-center gap-1.5 min-h-[44px] ${
+              depositCooldown > 0
+                ? "bg-slate-800 text-slate-400 border border-white/10 opacity-70 cursor-not-allowed"
+                : "bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white shadow-lg shadow-emerald-600/30"
+            }`}
           >
-            <ArrowUpToLine className="w-4 h-4 shrink-0" />
-            <span>{isRTL ? "إيداع رصيد" : "Deposit Funds"}</span>
+            {depositCooldown > 0 ? (
+              <>
+                <Clock className="w-4 h-4 shrink-0 text-amber-400 animate-pulse" />
+                <span className="font-mono">
+                  {isRTL
+                    ? `حاول مجدداً خلال ${formatCountdown(depositCooldown)}`
+                    : `Try again in ${formatCountdown(depositCooldown)}`}
+                </span>
+              </>
+            ) : (
+              <>
+                <ArrowUpToLine className="w-4 h-4 shrink-0" />
+                <span>{isRTL ? "إيداع رصيد" : "Deposit Funds"}</span>
+              </>
+            )}
           </button>
 
           <button
@@ -385,6 +428,8 @@ export default function MarketWalletPage() {
         isOpen={isDepositModalOpen}
         onClose={() => setIsDepositModalOpen(false)}
         currentBalance={availableBalance}
+        initialCooldownRemainingSeconds={depositCooldown}
+        onCooldownSync={(secs) => setDepositCooldown(secs)}
       />
     </div>
   );

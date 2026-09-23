@@ -480,3 +480,53 @@ class TestV2HmacSecurity:
     def test_none_secret_returns_false(self):
         from app.security import verify_hmac_signature
         assert verify_hmac_signature(b"body", "anysig", None) is False
+
+
+class TestSha7nawyRateLimitNormalization:
+
+    def test_rate_limit_detection_429(self, settings, monkeypatch):
+        import httpx
+        from app.providers.base import ProviderRateLimitError
+
+        settings.payment_gateway_public_key = "test-key"
+        settings.payment_gateway_secret_key = "test-secret"
+        settings.payment_gateway_base_url = "https://api.sha7nawy.com"
+        prov = Sha7nawyPaymentProvider(settings)
+
+        resp = httpx.Response(
+            status_code=429,
+            json={"status": False, "code": "SH-4030", "message": "You cannot repeat the operation except after two minutes."},
+            request=httpx.Request("POST", "https://api.sha7nawy.com/v2/test"),
+        )
+        monkeypatch.setattr(prov.client, "request", lambda *args, **kwargs: resp)
+
+        with pytest.raises(ProviderRateLimitError) as exc_info:
+            prov._request("POST", "/test")
+
+        err = exc_info.value
+        assert err.retry_after_seconds == 120
+        assert err.status_code == 429
+        assert err.code == "SH-4030"
+
+    def test_rate_limit_detection_arabic_message(self, settings, monkeypatch):
+        import httpx
+        from app.providers.base import ProviderRateLimitError
+
+        settings.payment_gateway_public_key = "test-key"
+        settings.payment_gateway_secret_key = "test-secret"
+        settings.payment_gateway_base_url = "https://api.sha7nawy.com"
+        prov = Sha7nawyPaymentProvider(settings)
+
+        resp = httpx.Response(
+            status_code=400,
+            json={"status": False, "code": "ERR_LIMIT", "message": "لا يمكن تكرار العملية إلا بعد مرور دقيقتين", "retry_after": 105},
+            request=httpx.Request("POST", "https://api.sha7nawy.com/v2/test"),
+        )
+        monkeypatch.setattr(prov.client, "request", lambda *args, **kwargs: resp)
+
+        with pytest.raises(ProviderRateLimitError) as exc_info:
+            prov._request("POST", "/test")
+
+        err = exc_info.value
+        assert err.retry_after_seconds == 105
+

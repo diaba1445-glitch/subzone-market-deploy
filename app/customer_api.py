@@ -9,8 +9,9 @@ fulfillment delivery results, and customer referral statistics.
 from __future__ import annotations
 
 import logging
+import math
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -60,6 +61,7 @@ from .services.orders import CheckoutError, OrderService
 from .services.promocode_service import PromoCodeService
 from .services.referral_service import ReferralService
 from .services.deposit_service import (
+    DepositCooldownError,
     DepositConcurrentError,
     DepositError,
     DepositIdempotencyConflictError,
@@ -1383,6 +1385,7 @@ class CustomerWalletResponse(BaseModel):
     total_earned: Decimal
     total_spent: Decimal = Decimal("0.00")
     locked_balance: Decimal = Decimal("0.00")
+    deposit_cooldown_remaining_seconds: int = 0
 
 
 class CustomerWalletHistoryItem(BaseModel):
@@ -1801,12 +1804,15 @@ def get_customer_wallet(
     """Retrieve EGP wallet balance for authenticated customer."""
     svc = WalletService(db)
     wallet = svc.get_or_create_wallet(customer.id, "EGP")
+    dep_svc = DepositService(db)
+    cooldown_remaining = dep_svc.get_deposit_cooldown_remaining_seconds(customer.id)
     return CustomerWalletResponse(
         currency=wallet.currency,
         balance=wallet.balance,
         total_earned=wallet.total_earned,
         total_spent=wallet.total_spent,
         locked_balance=wallet.locked_balance,
+        deposit_cooldown_remaining_seconds=cooldown_remaining,
     )
 
 
@@ -2112,6 +2118,7 @@ class CustomerDepositItem(BaseModel):
     updated_at: datetime
     completed_at: datetime | None = None
     instruction: str | None = None
+    cooldown_remaining_seconds: int = 0
 
 
 class CustomerDepositsResponse(BaseModel):
@@ -2122,7 +2129,11 @@ class CustomerDepositsResponse(BaseModel):
     total_pages: int
 
 
-def _deposit_to_item(deposit: WalletDeposit, message: str | None = None) -> CustomerDepositItem:
+def _deposit_to_item(
+    deposit: WalletDeposit,
+    message: str | None = None,
+    cooldown_remaining_seconds: int | None = None,
+) -> CustomerDepositItem:
     wallet_names = {
         "vf_cash": "فودافون كاش | Vodafone Cash",
         "or_cash": "أورنج كاش | Orange Cash",
@@ -2134,6 +2145,17 @@ def _deposit_to_item(deposit: WalletDeposit, message: str | None = None) -> Cust
         if deposit.status == "PENDING"
         else (message or None)
     )
+    rem_cd = 0
+    if cooldown_remaining_seconds is not None:
+        rem_cd = cooldown_remaining_seconds
+    elif deposit.created_at:
+        dep_created = deposit.created_at
+        if dep_created.tzinfo is None:
+            dep_created = dep_created.replace(tzinfo=UTC)
+        elapsed = (datetime.now(UTC) - dep_created).total_seconds()
+        if elapsed < 120:
+            rem_cd = max(1, int(math.ceil(120 - elapsed)))
+
     return CustomerDepositItem(
         id=deposit.id,
         internal_deposit_id=deposit.internal_deposit_id,
@@ -2146,6 +2168,7 @@ def _deposit_to_item(deposit: WalletDeposit, message: str | None = None) -> Cust
         updated_at=deposit.updated_at,
         completed_at=deposit.completed_at,
         instruction=instruction,
+        cooldown_remaining_seconds=rem_cd,
     )
 
 
@@ -2176,7 +2199,17 @@ def create_customer_deposit(
             client_idempotency_key=payload.idempotency_key,
             provider=provider,
         )
-        return _deposit_to_item(deposit, message)
+        return _deposit_to_item(deposit, message, cooldown_remaining_seconds=120)
+    except DepositCooldownError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "message": exc.message,
+                "code": "DEPOSIT_COOLDOWN_ACTIVE",
+                "retry_after_seconds": exc.retry_after_seconds,
+            },
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        )
     except (InvalidDepositAmountError, InvalidDepositMethodError, InvalidDepositPhoneError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
     except DepositConcurrentError as exc:

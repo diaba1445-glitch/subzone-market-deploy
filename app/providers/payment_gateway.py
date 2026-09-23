@@ -7,7 +7,14 @@ from typing import Any
 import httpx
 
 from ..config import Settings
-from .base import PaymentCreateResult, PaymentStatusResult, ProviderContractError, ProviderError, ProviderNotConfigured
+from .base import (
+    PaymentCreateResult,
+    PaymentStatusResult,
+    ProviderContractError,
+    ProviderError,
+    ProviderNotConfigured,
+    ProviderRateLimitError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +88,35 @@ class Sha7nawyPaymentProvider:
                 response.status_code,
                 safe_payload,
             )
+
+            # Detect rate-limit response (HTTP 429, SH-4030, or 2-minute message)
+            code_str = str(payload.get("code") or "")
+            msg_str = str(payload.get("message") or "")
+            is_rate_limited = (
+                response.status_code == 429
+                or "SH-4030" in code_str
+                or "SH-4030" in msg_str
+                or "two minutes" in msg_str.lower()
+                or "دقيقتين" in msg_str
+            )
+            if is_rate_limited:
+                retry_after = 120
+                if "retry_after" in payload and str(payload["retry_after"]).isdigit():
+                    retry_after = int(payload["retry_after"])
+                elif "retry_after_seconds" in payload and str(payload["retry_after_seconds"]).isdigit():
+                    retry_after = int(payload["retry_after_seconds"])
+                elif response.headers.get("retry-after", "").isdigit():
+                    retry_after = int(response.headers["retry-after"])
+
+                raise ProviderRateLimitError(
+                    message="You cannot repeat the operation except after two minutes. | لا يمكن تكرار العملية إلا بعد مرور دقيقتين.",
+                    retry_after_seconds=retry_after,
+                    status_code=429,
+                    code="SH-4030",
+                    supplier_message=msg_str or None,
+                    raw=safe_payload,
+                )
+
             raise ProviderError(f"Payment gateway rejected request ({response.status_code})")
         return payload
 

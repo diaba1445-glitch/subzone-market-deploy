@@ -38,6 +38,7 @@ import {
 } from "@/types/market";
 import { PromoRedeemModal } from "@/components/market/PromoRedeemModal";
 import { EventsSubNav } from "@/components/market/EventsSubNav";
+import { GiveawayCelebration } from "@/components/market/GiveawayCelebration";
 
 export default function GiveawaysPage() {
   const queryClient = useQueryClient();
@@ -50,6 +51,7 @@ export default function GiveawaysPage() {
   const [freeCooldownSeconds, setFreeCooldownSeconds] = useState<number>(0);
   const [bonusCooldownSeconds, setBonusCooldownSeconds] = useState<number>(0);
   const [isRedeemOpen, setIsRedeemOpen] = useState(false);
+  const [showCelebration, setShowCelebration] = useState(false);
   const [imgError, setImgError] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -188,6 +190,7 @@ export default function GiveawaysPage() {
 
       if (res.type === "WIN") {
         haptic.notification("success");
+        setShowCelebration(true);
       } else if (res.type === "LOSS") {
         haptic.notification("warning");
         if (res.remaining_free_cooldown_seconds !== undefined) {
@@ -221,6 +224,12 @@ export default function GiveawaysPage() {
     const s = secs % 60;
     return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
   };
+
+  const activeCooldownSeconds = !canPick
+    ? giveawayTickets > 0 && bonusCooldownSeconds > 0
+      ? bonusCooldownSeconds
+      : freeCooldownSeconds
+    : 0;
 
   const totalTickets = selectedGiveaway?.ticket_count || 50;
   const claimedSet = new Set(selectedGiveaway?.claimed_ticket_numbers || []);
@@ -539,13 +548,25 @@ export default function GiveawaysPage() {
 
             {/* Interactive Number Matrix (5 Columns) */}
             <div className="rounded-3xl bg-slate-900/60 border border-white/5 p-4 shadow-xl">
-              <div className="flex items-center justify-between mb-3.5">
-                <h3 className="text-xs font-bold text-slate-300 flex items-center gap-2">
+              <div className="flex items-center justify-between mb-3.5 flex-wrap gap-2">
+                <h3 className="text-xs font-bold text-slate-300 flex items-center gap-2 flex-wrap">
                   <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                  <span>{t("pick_number")} (01 - {totalTickets.toString().padStart(2, "0")})</span>
+                  <span>{t("pick_number")} (🎟️ 01 - {totalTickets.toString().padStart(2, "0")})</span>
+                  {activeCooldownSeconds > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 font-mono text-xs font-bold animate-pulse">
+                      <Clock className="w-3 h-3 text-amber-400" />
+                      <span>{formatTime(activeCooldownSeconds)}</span>
+                    </span>
+                  )}
                 </h3>
                 <span className="text-[11px] text-slate-500">
-                  {isRTL ? "اضغط على أي رقم متاح" : "Tap an open number"}
+                  {activeCooldownSeconds > 0
+                    ? isRTL
+                      ? "فترة انتظار نشطة"
+                      : "Cooldown active"
+                    : isRTL
+                    ? "اضغط على أي رقم متاح"
+                    : "Tap an open number"}
                 </span>
               </div>
 
@@ -688,6 +709,11 @@ export default function GiveawaysPage() {
           loadGiveaways();
         }}
       />
+
+      {/* Giveaway Winner Celebration */}
+      {showCelebration && (
+        <GiveawayCelebration onComplete={() => setShowCelebration(false)} />
+      )}
     </div>
   );
 }

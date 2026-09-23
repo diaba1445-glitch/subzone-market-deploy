@@ -13,6 +13,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Check,
+  Clock,
 } from "lucide-react";
 import { useTelegram } from "@/context/TelegramContext";
 import {
@@ -31,6 +32,8 @@ interface DepositModalProps {
   onClose: () => void;
   currentBalance?: number;
   onSuccess?: (item: CustomerDepositItem) => void;
+  initialCooldownRemainingSeconds?: number;
+  onCooldownSync?: (seconds: number) => void;
 }
 
 const PRESET_AMOUNTS = [50, 100, 200, 500, 1000];
@@ -89,6 +92,8 @@ export function DepositModal({
   onClose,
   currentBalance = 0,
   onSuccess,
+  initialCooldownRemainingSeconds = 0,
+  onCooldownSync,
 }: DepositModalProps) {
   const { isRTL, haptic } = useTelegram();
   const queryClient = useQueryClient();
@@ -102,6 +107,34 @@ export function DepositModal({
   const [refreshing, setRefreshing] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [cooldownRemaining, setCooldownRemaining] = useState<number>(initialCooldownRemainingSeconds ?? 0);
+  const isSubmittingRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (initialCooldownRemainingSeconds !== undefined && initialCooldownRemainingSeconds > 0) {
+      setCooldownRemaining(initialCooldownRemainingSeconds);
+    }
+  }, [initialCooldownRemainingSeconds]);
+
+  // Live 1-second countdown timer for cooldown
+  useEffect(() => {
+    if (cooldownRemaining <= 0) return;
+    const interval = setInterval(() => {
+      setCooldownRemaining((prev) => {
+        const next = prev <= 1 ? 0 : prev - 1;
+        if (onCooldownSync) onCooldownSync(next);
+        return next;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [cooldownRemaining, onCooldownSync]);
+
+  const formatCountdown = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
+  };
 
   // In-flight active deposit
   const [activeDeposit, setActiveDeposit] = useState<CustomerDepositItem | null>(null);
@@ -216,8 +249,10 @@ export function DepositModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (cooldownRemaining > 0 || isSubmittingRef.current) return;
     if (validationError || numericAmount < 5 || !phoneNumber.trim()) return;
 
+    isSubmittingRef.current = true;
     setLoading(true);
     setError(null);
     haptic.impact("medium");
@@ -231,12 +266,17 @@ export function DepositModal({
         idempotency_key: idempotencyKey,
       });
 
+      const nextCooldown = res.cooldown_remaining_seconds ?? 120;
+      setCooldownRemaining(nextCooldown);
+      if (onCooldownSync) onCooldownSync(nextCooldown);
+
       setActiveDeposit(res);
+      queryClient.invalidateQueries({ queryKey: ["market", "wallet"] });
+      queryClient.invalidateQueries({ queryKey: ["market", "wallet", "history"] });
+
       if (res.status === "COMPLETED") {
         setIsCompleted(true);
         haptic.notification("success");
-        queryClient.invalidateQueries({ queryKey: ["market", "wallet"] });
-        queryClient.invalidateQueries({ queryKey: ["market", "wallet", "history"] });
         if (onSuccess) onSuccess(res);
       } else {
         haptic.impact("light");
@@ -244,7 +284,17 @@ export function DepositModal({
     } catch (err: unknown) {
       haptic.notification("error");
       if (err instanceof MarketApiError) {
-        if (err.status === 409) {
+        if (err.status === 429) {
+          const retrySecs = err.retryAfterSeconds || 120;
+          setCooldownRemaining(retrySecs);
+          if (onCooldownSync) onCooldownSync(retrySecs);
+          queryClient.invalidateQueries({ queryKey: ["market", "wallet"] });
+          setError(
+            isRTL
+              ? `لا يمكن تكرار العملية إلا بعد مرور ${formatCountdown(retrySecs)}`
+              : `Please wait ${formatCountdown(retrySecs)} before creating another deposit request.`
+          );
+        } else if (err.status === 409) {
           // GAP-05: Existing PENDING deposit
           setError(
             isRTL
@@ -272,6 +322,7 @@ export function DepositModal({
       }
     } finally {
       setLoading(false);
+      isSubmittingRef.current = false;
     }
   };
 
@@ -454,6 +505,23 @@ export function DepositModal({
                 </div>
               )}
 
+              {/* Active Cooldown Banner */}
+              {cooldownRemaining > 0 && (
+                <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center gap-2.5 text-amber-300 text-xs">
+                  <Clock className="w-4 h-4 shrink-0 text-amber-400 animate-pulse" />
+                  <div className="flex-1">
+                    <span className="font-bold block">
+                      {isRTL ? "فترة انتظار نشطة" : "Cooldown Active"}
+                    </span>
+                    <span className="text-[11px] text-amber-300/80">
+                      {isRTL
+                        ? `حاول مجدداً خلال ${formatCountdown(cooldownRemaining)} قبل إنشاء طلب إيداع جديد.`
+                        : `Please wait ${formatCountdown(cooldownRemaining)} before creating another deposit request.`}
+                    </span>
+                  </div>
+                </div>
+              )}
+
               {/* Amount Selection */}
               <div className="space-y-2">
                 <label className="text-xs font-semibold text-slate-300 block">
@@ -567,13 +635,22 @@ export function DepositModal({
               {/* Submit Button */}
               <button
                 type="submit"
-                disabled={loading || !!validationError || !phoneNumber.trim()}
+                disabled={loading || cooldownRemaining > 0 || !!validationError || !phoneNumber.trim()}
                 className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 font-bold text-white text-sm transition shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-40 disabled:cursor-not-allowed mt-4"
               >
                 {loading ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
                     <span>{isRTL ? "جاري الإرسال..." : "Processing..."}</span>
+                  </>
+                ) : cooldownRemaining > 0 ? (
+                  <>
+                    <Clock className="w-4 h-4 animate-pulse text-amber-300" />
+                    <span className="font-mono">
+                      {isRTL
+                        ? `حاول مجدداً خلال ${formatCountdown(cooldownRemaining)}`
+                        : `Try again in ${formatCountdown(cooldownRemaining)}`}
+                    </span>
                   </>
                 ) : (
                   <>

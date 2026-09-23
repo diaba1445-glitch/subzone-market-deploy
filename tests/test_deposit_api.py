@@ -372,3 +372,86 @@ def test_create_deposit_provider_error_handling(test_client_and_auth, monkeypatc
     assert res2.status_code == 503
     assert "not configured" in res2.json()["detail"]
 
+
+def test_create_deposit_cooldown_and_429(test_client_and_auth, monkeypatch):
+    """Test 2-minute deposit cooldown, 429 response body, Retry-After header, and idempotency."""
+    client, token_a, token_b = test_client_and_auth
+    headers = {"Authorization": f"Bearer {token_a}"}
+
+    def fake_create(*args, **kwargs):
+        return PaymentCreateResult(
+            transaction_id="gw-tx-999",
+            reference="SH-REF-999",
+            status="pending",
+            amount=kwargs["amount"],
+            message="confirm",
+            raw={},
+        )
+
+    monkeypatch.setattr(Sha7nawyPaymentProvider, "create_payment", fake_create)
+
+    # 1. Initial wallet query shows 0 cooldown
+    w_res1 = client.get("/api/v1/market/me/wallet", headers=headers)
+    assert w_res1.status_code == 200
+    assert w_res1.json()["deposit_cooldown_remaining_seconds"] == 0
+
+    # 2. First deposit succeeds
+    res1 = client.post(
+        "/api/v1/market/me/wallet/deposits",
+        json={"amount": 50.00, "wallet_method": "vf_cash", "wallet_number": "01012345678", "idempotency_key": "api-cd-key-1"},
+        headers=headers,
+    )
+    assert res1.status_code == 201
+    d1 = res1.json()
+    assert d1["cooldown_remaining_seconds"] == 120
+
+    # 3. Wallet now reports cooldown remaining
+    w_res2 = client.get("/api/v1/market/me/wallet", headers=headers)
+    assert w_res2.status_code == 200
+    rem = w_res2.json()["deposit_cooldown_remaining_seconds"]
+    assert 115 <= rem <= 120
+
+    # 4. Immediate second deposit with same idempotency key succeeds (replays deposit 1, NOT 429)
+    res_replay = client.post(
+        "/api/v1/market/me/wallet/deposits",
+        json={"amount": 50.00, "wallet_method": "vf_cash", "wallet_number": "01012345678", "idempotency_key": "api-cd-key-1"},
+        headers=headers,
+    )
+    assert res_replay.status_code == 201
+    assert res_replay.json()["id"] == d1["id"]
+
+    # 5. Immediate second deposit with DIFFERENT idempotency key returns 429
+    res2 = client.post(
+        "/api/v1/market/me/wallet/deposits",
+        json={"amount": 50.00, "wallet_method": "vf_cash", "wallet_number": "01012345678", "idempotency_key": "api-cd-key-2"},
+        headers=headers,
+    )
+    assert res2.status_code == 429
+    body2 = res2.json()
+    assert "detail" in body2
+    detail = body2["detail"]
+    assert detail["code"] == "DEPOSIT_COOLDOWN_ACTIVE"
+    assert 1 <= detail["retry_after_seconds"] <= 120
+    assert res2.headers.get("retry-after") == str(detail["retry_after_seconds"])
+
+    # 6. Upstream Sha7nawy rate limit (ProviderRateLimitError) returns 429 instead of 502
+    from app.providers.base import ProviderRateLimitError
+
+    def rate_limited_gw(*args, **kwargs):
+        raise ProviderRateLimitError("Gateway cooldown", retry_after_seconds=90)
+
+    headers_b = {"Authorization": f"Bearer {token_b}"}
+    monkeypatch.setattr(Sha7nawyPaymentProvider, "create_payment", rate_limited_gw)
+
+    res_b = client.post(
+        "/api/v1/market/me/wallet/deposits",
+        json={"amount": 50.00, "wallet_method": "vf_cash", "wallet_number": "01012345678", "idempotency_key": "api-cd-key-b"},
+        headers=headers_b,
+    )
+    assert res_b.status_code == 429
+    body_b = res_b.json()["detail"]
+    assert body_b["code"] == "DEPOSIT_COOLDOWN_ACTIVE"
+    assert body_b["retry_after_seconds"] == 90
+    assert res_b.headers.get("retry-after") == "90"
+
+
