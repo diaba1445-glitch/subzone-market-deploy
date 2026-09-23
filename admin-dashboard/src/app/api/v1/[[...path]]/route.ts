@@ -7,7 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 const BACKEND_URL =
   process.env.BACKEND_INTERNAL_URL ||
   process.env.NEXT_PUBLIC_API_BASE_URL ||
-  "https://subzone-market-deploy-production.up.railway.app";
+  "https://subzone-market-deploy-production-8c36.up.railway.app";
 
 export const dynamic = "force-dynamic";
 

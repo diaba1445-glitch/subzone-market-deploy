@@ -174,7 +174,7 @@ class Settings(BaseSettings):
 
     cors_allowed_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
-    admin_dashboard_url: str = "https://genuine-serenity-production.up.railway.app"
+    admin_dashboard_url: str = "https://admin-dashboard-production-62ce.up.railway.app"
     telegram_miniapp_url: str = ""
     telegram_miniapp_jwt_secret: str = ""
     telegram_login_ticket_ttl_seconds: int = Field(default=90, ge=30, le=300)

@@ -120,7 +120,7 @@ This document provides a comprehensive, authoritative reference for all environm
 | `ADMIN_COOKIE_SAMESITE` | `str` | `lax` | No | `SameSite` attribute for session cookies (`lax`, `strict`, `none`). |
 | `ADMIN_COOKIE_DOMAIN` | `str` | `""` | No | Custom cookie domain scope for cross-subdomain sharing. |
 | `CORS_ALLOWED_ORIGINS` | `str` | `http://localhost:3000,http://127.0.0.1:3000` | No | Comma-separated list of allowed CORS origins for the Admin API. |
-| `ADMIN_DASHBOARD_URL` | `str` | `https://genuine-serenity-production.up.railway.app` | No | Public URL of the deployed Next.js Admin Dashboard. |
+| `ADMIN_DASHBOARD_URL` | `str` | `https://admin-dashboard-production-62ce.up.railway.app` | No | Public URL of the deployed Next.js Admin Dashboard. |
 | `ADMIN_TELEGRAM_IDS` | `list[int]` | `[]` | No | Telegram user IDs granted in-chat administrative commands (`/admin`, `/sync`, etc.). |
 | `ADMIN_API_KEY` | `str` (Secret) | `""` | No | Machine-to-machine API key for backend automation scripts. |
 
