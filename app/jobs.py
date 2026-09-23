@@ -165,8 +165,27 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
 
                     if result.status in {"completed", "rejected", "failed"}:
                         payment = db.get(Payment, payment_id)
-                        if payment and payment.gateway_transaction_id:
-                            payload = {"event": "transaction.updated", "transaction": {"id": payment.gateway_transaction_id, "reference": payment.gateway_reference, "status": result.status, "amount": str(result.amount)}}
+                        # Use gateway_reference for V2 payments; fall back to tx_id for V1 legacy.
+                        ref = payment.gateway_reference if payment else None
+                        _tx_id = payment.gateway_transaction_id if payment else None
+                        order_internal_id = payment.order.internal_order_id if payment and payment.order else str(order_id)
+                        if ref:
+                            # V2 shape: matches real V2 webhook contract.
+                            payload = {
+                                "event": f"transaction.{result.status}",
+                                "data": {
+                                    "reference": ref,
+                                    "order_id": order_internal_id,
+                                    "transaction_id": _tx_id or "",
+                                    "status": result.status,
+                                    "amount": str(result.amount),
+                                },
+                            }
+                        else:
+                            # V1_LEGACY_FALLBACK: payment predates V2 migration (no reference).
+                            # TODO: remove after migration window once all V1 payments have drained.
+                            payload = {"event": f"transaction.{result.status}", "transaction": {"id": _tx_id, "reference": ref or "", "status": result.status, "amount": str(result.amount)}}
+                        if ref or _tx_id:
                             # Phase 3: FulfillmentService resolves provider from the order's
                             # SupplierOrder.provider_id -- never hardcoded.
                             notifications = NotificationService(db, sender)

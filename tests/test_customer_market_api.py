@@ -342,7 +342,7 @@ def test_market_checkout_and_orders(client, market_db: Session, monkeypatch):
     # Mock payment provider create_payment
     from app.providers.base import PaymentCreateResult
 
-    def mock_create_payment(self, wallet_number, amount, method, client, details, webhook_url):
+    def mock_create_payment(self, order_id, wallet_number, amount, method, customer_name, description, webhook_url):
         return PaymentCreateResult(
             transaction_id="mock_tx_123",
             reference="REF-MOCK-999",

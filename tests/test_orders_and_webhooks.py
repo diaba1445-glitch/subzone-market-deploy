@@ -17,11 +17,11 @@ class FakePaymentProvider:
         self.status_calls = 0
 
     def create_payment(self, **kwargs):
-        return PaymentCreateResult("tx-1", "SH-1", "pending", kwargs["amount"], "approve", {"data": {"id": 1}})
+        return PaymentCreateResult("tx-1", "SH-1", "pending", kwargs["amount"], "approve", {"data": {"reference": "SH-1"}})
 
-    def get_payment_status(self, *, transaction_id):
+    def get_payment_status(self, *, reference):
         self.status_calls += 1
-        return PaymentStatusResult(transaction_id, "SH-1", "completed", Decimal("20.00"), {"status": True})
+        return PaymentStatusResult("tx-1", reference, "completed", Decimal("20.00"), {"status": True})
 
     def confirm_payment(self, **kwargs):
         raise AssertionError("not used")
@@ -59,7 +59,8 @@ def test_successful_webhook_fulfills_once(db, settings):
     supplier = FakeSupplier()
     fulfillment = FulfillmentService(db, supplier, settings)
     service = PaymentService(db, payment_provider, settings, fulfillment)
-    payload = {"event": "transaction.updated", "transaction": {"id": "tx-1", "reference": "SH-1", "status": "completed", "amount": "20.00"}}
+    # V2 webhook body shape
+    payload = {"event": "transaction.completed", "data": {"reference": "SH-1", "order_id": order.internal_order_id, "transaction_id": "tx-1", "status": "completed", "amount": "20.00"}}
     result = service.process_webhook(payload, b"payload", {})
     assert result["ok"] is True
     db.refresh(order)
@@ -68,13 +69,15 @@ def test_successful_webhook_fulfills_once(db, settings):
     duplicate = service.process_webhook(payload, b"payload", {})
     assert duplicate["duplicate"] is True
     assert payment_provider.status_calls == 1
-    assert db.scalar(select(PaymentEvent).where(PaymentEvent.event_id == "tx-1:completed")).processed_at is not None
+    # V2 event_id is "SH-1:transaction.completed" (no X-Sha7nawy-Delivery header)
+    assert db.scalar(select(PaymentEvent).where(PaymentEvent.event_id == "SH-1:transaction.completed")).processed_at is not None
 
 
 def test_wrong_amount_is_rejected(db, settings):
     order, payment = seed_checkout(db, settings)
     service = PaymentService(db, FakePaymentProvider(), settings, FulfillmentService(db, FakeSupplier(), settings))
-    payload = {"event": "transaction.updated", "transaction": {"id": "tx-1", "reference": "SH-1", "status": "completed", "amount": "21.00"}}
+    # V2 webhook — wrong amount
+    payload = {"event": "transaction.completed", "data": {"reference": "SH-1", "order_id": order.internal_order_id, "transaction_id": "tx-1", "status": "completed", "amount": "21.00"}}
     with pytest.raises(PaymentWebhookError, match="amount"):
         service.process_webhook(payload, b"different", {})
 

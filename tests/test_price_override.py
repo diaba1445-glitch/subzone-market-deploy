@@ -80,8 +80,8 @@ class FakePaymentProvider:
     def create_payment(self, **kwargs):
         return PaymentCreateResult("tx-1", "SH-1", "pending", kwargs["amount"], "ok", {})
 
-    def get_payment_status(self, *, transaction_id):
-        return PaymentStatusResult(transaction_id, "SH-1", "completed", Decimal("20.00"), {})
+    def get_payment_status(self, *, reference):
+        return PaymentStatusResult("tx-1", reference, "completed", Decimal("20.00"), {})
 
 
 class FakeSupplier:

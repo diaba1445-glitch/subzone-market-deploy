@@ -765,7 +765,7 @@ class OrderService:
             self._transition(order, OrderStatus.PAYMENT_CREATED, "system", "PAYMENT_CREATED")
         try:
             webhook_url = f"{self.settings.public_webhook_base_url.rstrip('/')}/webhooks/payment" if self.settings.public_webhook_base_url else ""
-            result = provider.create_payment(wallet_number=wallet_number, amount=payment.amount, method=payment.wallet_method, client=str(order.user.telegram_user_id), details=f"Subzone order {order.internal_order_id}", webhook_url=webhook_url)
+            result = provider.create_payment(order_id=order.internal_order_id, wallet_number=wallet_number, amount=payment.amount, method=payment.wallet_method, customer_name=str(order.user.telegram_user_id), description=f"Subzone order {order.internal_order_id}", webhook_url=webhook_url)
             if money(result.amount) != money(payment.amount):
                 raise ProviderError("Payment gateway returned an amount different from the order")
             payment.gateway_transaction_id = result.transaction_id

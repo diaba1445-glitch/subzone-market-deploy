@@ -212,11 +212,12 @@ class DepositService:
 
         try:
             result = provider.create_payment(
+                order_id=internal_deposit_id,
                 wallet_number=clean_phone,
                 amount=q_amount,
                 method=norm_method,
-                client=str(customer.telegram_user_id),
-                details=f"Subzone wallet deposit {internal_deposit_id}",
+                customer_name=str(customer.telegram_user_id),
+                description=f"Subzone wallet deposit {internal_deposit_id}",
                 webhook_url=webhook_url,
             )
             if money(result.amount) != money(q_amount):
@@ -383,7 +384,18 @@ class DepositService:
             return deposit, "No gateway transaction associated with this deposit"
 
         try:
-            status_result = provider.get_payment_status(transaction_id=deposit.gateway_transaction_id)
+            # V2: status endpoint uses reference, not transaction ID.
+            if deposit.gateway_reference:
+                status_result = provider.get_payment_status(reference=deposit.gateway_reference)
+            else:
+                # V1_LEGACY_FALLBACK: deposits created before V2 migration may lack gateway_reference.
+                # Log safely and skip polling; these will be resolved via webhook.
+                # TODO: remove after migration window.
+                logger.info(
+                    "deposit_poll_legacy_v1_no_reference: deposit_id=%s — skipping V2 status poll",
+                    deposit.internal_deposit_id,
+                )
+                return deposit, "Legacy deposit without reference — cannot poll V2 status"
         except Exception as exc:
             logger.warning(
                 "Gateway status check failed for deposit %s: %s",

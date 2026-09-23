@@ -90,9 +90,19 @@ def _payment_webhook(request: Request, db: Session) -> dict:
     raw = request.state.raw_body if hasattr(request.state, "raw_body") else None
     if raw is None:
         raise HTTPException(status_code=400, detail="Webhook body was not loaded")
-    signature = request.headers.get("x-webhook-signature")
-    if signature and settings.payment_gateway_webhook_secret and not verify_hmac_signature(raw, signature, settings.payment_gateway_webhook_secret):
-        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+    signature = request.headers.get("x-sha7nawy-signature-256")
+    # V2: HMAC is always signed with the Secret Key.
+    # Do NOT silently fall back to payment_gateway_webhook_secret for V2.
+    if signature is not None:
+        if not settings.payment_gateway_secret_key:
+            logger.error("webhook_hmac_misconfiguration: x-sha7nawy-signature-256 present but payment_gateway_secret_key is not set")
+            raise HTTPException(status_code=401, detail="Webhook HMAC configuration error")
+        if not verify_hmac_signature(raw, signature, settings.payment_gateway_secret_key):
+            raise HTTPException(status_code=401, detail="Invalid webhook signature")
+    elif settings.payment_gateway_secret_key:
+        # Signature header is absent but secret key is configured — reject.
+        logger.warning("webhook_missing_signature: x-sha7nawy-signature-256 header absent but secret key is configured")
+        raise HTTPException(status_code=401, detail="Missing webhook signature")
     try:
         payload = request.state.webhook_payload
         sender = None

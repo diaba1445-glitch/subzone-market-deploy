@@ -99,23 +99,24 @@ class Sha7nawyPaymentProvider:
         except Exception as exc:
             raise ProviderContractError("Payment gateway returned an invalid amount") from exc
 
-    def create_payment(self, *, wallet_number: str, amount: Decimal, method: str, client: str, details: str, webhook_url: str) -> PaymentCreateResult:
+    def create_payment(self, *, order_id: str, wallet_number: str, amount: Decimal, method: str, customer_name: str, description: str, webhook_url: str) -> PaymentCreateResult:
         numeric_amount: int | float = int(amount) if amount == int(amount) else float(amount)
         body: dict[str, Any] = {
+            "order_id": order_id,
             "number": wallet_number,
             "amount": numeric_amount,
             "method": method,
-            "client": client,
-            "details": details,
+            "customer_name": customer_name,
+            "description": description,
         }
         if webhook_url:
             body["webhook_url"] = webhook_url
-        payload = self._request("POST", "/api/payment/create", json=body)
+        payload = self._request("POST", "/api/v2/payment/create", json=body)
         data = self._data(payload)
         transaction_id = str(data.get("id") or "")
         reference = str(data.get("reference") or "")
-        if not transaction_id or not reference:
-            raise ProviderContractError("Payment create response is missing id/reference")
+        if not reference:
+            raise ProviderContractError("Payment create response is missing reference")
         return PaymentCreateResult(
             transaction_id=transaction_id,
             reference=reference,
@@ -126,25 +127,25 @@ class Sha7nawyPaymentProvider:
         )
 
     def confirm_payment(self, *, reference: str) -> PaymentStatusResult:
-        payload = self._request("POST", "/api/payment/confirm", json={"ref_code": reference})
+        payload = self._request("POST", "/api/v2/payment/confirm", json={"reference": reference})
         return self._status_from_payload(payload)
 
-    def get_payment_status(self, *, transaction_id: str) -> PaymentStatusResult:
-        # Production endpoint confirmed from https://gate.sha7nawy.com/api-documentation
-        # Canonical "مسار الطلب" (Request Path) field shows GET /api/payment/{transaction_id}.
-        # The Postman collection (base_url=localhost:8000) documented /api/payment/info/{id}
-        # which does not exist on the production host gate.sha7nawy.com.
-        payload = self._request("GET", f"/api/payment/{transaction_id}", secret=True)
-        return self._status_from_payload(payload, transaction_id=transaction_id)
+    def get_payment_status(self, *, reference: str) -> PaymentStatusResult:
+        # V2: status/info endpoint uses the payment reference, not transaction ID.
+        # Authenticated with Secret Key per V2 contract.
+        payload = self._request("GET", f"/api/v2/payment/info/{reference}", secret=True)
+        return self._status_from_payload(payload, reference=reference)
 
-    def _status_from_payload(self, payload: dict[str, Any], transaction_id: str | None = None) -> PaymentStatusResult:
+    def _status_from_payload(self, payload: dict[str, Any], reference: str | None = None) -> PaymentStatusResult:
         data = self._data(payload)
-        tx_id = str(data.get("id") or transaction_id or "")
-        if not tx_id:
-            raise ProviderContractError("Payment status response is missing transaction id")
+        # V2 contract: use data["transaction_id"] only. data["id"] is NOT a valid V2 tx ID.
+        tx_id = str(data.get("transaction_id") or "")
+        ref = str(data.get("reference")) if data.get("reference") is not None else reference or ""
+        if not ref:
+            raise ProviderContractError("Payment status response is missing reference")
         return PaymentStatusResult(
             transaction_id=tx_id,
-            reference=str(data.get("reference")) if data.get("reference") is not None else None,
+            reference=ref,
             status=str(data.get("status") or "unknown").lower(),
             amount=self._amount(data.get("amount")),
             raw=payload,

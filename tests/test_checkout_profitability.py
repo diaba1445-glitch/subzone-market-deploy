@@ -45,9 +45,9 @@ class FakePaymentProvider:
     def create_payment(self, **kwargs):
         return PaymentCreateResult("tx-1", "SH-1", "pending", kwargs["amount"], "approve", {"data": {"id": 1}})
 
-    def get_payment_status(self, *, transaction_id):
+    def get_payment_status(self, *, reference):
         self.status_calls += 1
-        return PaymentStatusResult(transaction_id, "SH-1", "completed", self._amount, {"status": True})
+        return PaymentStatusResult("tx-1", reference, "completed", self._amount, {"status": True})
 
     def confirm_payment(self, **kwargs):
         raise AssertionError("not used")

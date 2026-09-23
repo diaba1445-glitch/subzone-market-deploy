@@ -120,10 +120,10 @@ def mock_payment_gateway(monkeypatch):
             raw={"id": 1},
         )
 
-    def fake_get_payment_status(self, *, transaction_id):
+    def fake_get_payment_status(self, *, reference):
         return PaymentStatusResult(
-            transaction_id=transaction_id,
-            reference="SH-MOCK-REF-1",
+            transaction_id="mock-gw-tx-1",
+            reference=reference,
             status="completed",
             amount=Decimal("50.00"),
             raw={"status": True},

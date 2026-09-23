@@ -37,9 +37,19 @@ class PaymentService:
 
     def get_payment_status(self, payment_id: int) -> PaymentStatusResult:
         payment = self.db.get(Payment, payment_id)
-        if payment is None or not payment.gateway_transaction_id:
+        if payment is None:
             raise PaymentWebhookError("Payment transaction is not available")
-        return self.provider.get_payment_status(transaction_id=payment.gateway_transaction_id)
+        if payment.gateway_reference:
+            return self.provider.get_payment_status(reference=payment.gateway_reference)
+        # V1_LEGACY_FALLBACK: payments created before V2 migration may lack gateway_reference.
+        # TODO: remove after migration window once all in-flight V1 payments have drained.
+        logger.info(
+            "payment_poll_legacy_v1_no_reference: payment_id=%s - skipping V2 status poll",
+            payment_id,
+        )
+        raise PaymentWebhookError(
+            "Payment has no gateway reference; V2 status polling is unavailable for legacy in-flight payments"
+        )
 
     def create_payment(self, order_id: int, wallet_number: str) -> tuple[Order, Payment, str]:
         from .orders import OrderService
@@ -54,9 +64,9 @@ class PaymentService:
 
     def verify_payment(self, payment_id: int) -> bool:
         payment = self.db.get(Payment, payment_id)
-        if payment is None or not payment.gateway_transaction_id:
+        if payment is None or not payment.gateway_reference:
             return False
-        status = self.get_payment_status(payment_id)
+        status = self.provider.get_payment_status(reference=payment.gateway_reference)
         if money(status.amount) != money(payment.amount):
             raise PaymentWebhookError("Provider amount does not match order amount")
         if payment.gateway_reference and status.reference and payment.gateway_reference != status.reference:
@@ -66,62 +76,196 @@ class PaymentService:
     def refund_payment(self, payment_id: int, amount: Decimal | None = None) -> None:
         raise ProviderContractError("The supplied payment gateway contract does not document refunds")
 
-    def process_webhook(self, payload: dict[str, Any], raw_body: bytes, headers: dict[str, str] | None = None) -> dict[str, Any]:
-        headers = {key.lower(): value for key, value in (headers or {}).items()}
+    # ---------------------------------------------------------------------------
+    # V2/V1 webhook body parsers
+    # ---------------------------------------------------------------------------
+
+    # Known event → canonical status (REQ-12-D)
+    _EVENT_STATUS_MAP: dict[str, str | None] = {
+        "transaction.completed": "completed",
+        "transaction.rejected": "rejected",
+        "transaction.failed": "failed",
+        "transaction.updated": None,  # use data.status
+    }
+    _TERMINAL_FAILURE_STATUSES = {"rejected", "failed", "cancelled"}
+
+    @staticmethod
+    def _parse_v2_body(payload: dict[str, Any]) -> tuple | None:
+        """Return (reference, event_type, claimed_status, tx_id, claimed_amount, gateway_order_id) or None."""
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            return None
+        reference = str(data.get("reference") or "")
+        if not reference:
+            return None
+        event_type = str(payload.get("event") or "")
+        expected_for_event = PaymentService._EVENT_STATUS_MAP.get(event_type)
+        data_status = str(data.get("status") or "").lower()
+        if expected_for_event is not None:
+            # Event maps to a known status; validate data.status is consistent.
+            claimed_status = expected_for_event
+            if data_status and data_status != claimed_status:
+                raise PaymentWebhookError(
+                    f"Webhook event/status inconsistency: event={event_type!r} data.status={data_status!r}"
+                )
+        else:
+            # transaction.updated or unknown — fall back to data.status
+            claimed_status = data_status
+        # REQ-1: use data["transaction_id"], NOT data["id"]
+        tx_id = str(data.get("transaction_id") or "")
+        claimed_amount = data.get("amount")
+        gateway_order_id = data.get("order_id") or None
+        return reference, event_type, claimed_status, tx_id, claimed_amount, gateway_order_id
+
+    @staticmethod
+    def _parse_v1_body(payload: dict[str, Any]) -> tuple | None:
+        """Return (tx_id, reference, claimed_status, claimed_amount) or None."""
         transaction = payload.get("transaction")
         if not isinstance(transaction, dict):
-            raise PaymentWebhookError("Webhook transaction object is required")
-        tx_id = str(transaction.get("id") or headers.get("x-transaction-id") or "")
-        reference = str(transaction.get("reference") or headers.get("x-transaction-reference") or "")
-        claimed_status = str(transaction.get("status") or headers.get("x-transaction-status") or "").lower()
+            return None
+        tx_id = str(transaction.get("id") or "")
+        reference = str(transaction.get("reference") or "")
+        claimed_status = str(transaction.get("status") or "").lower()
         if not tx_id or not claimed_status:
-            raise PaymentWebhookError("Webhook transaction id/status is required")
-        event_id = f"{tx_id}:{claimed_status}"
+            return None
+        return tx_id, reference, claimed_status, transaction.get("amount")
+
+    @staticmethod
+    def _build_event_id(headers: dict[str, str], reference: str, event_label: str, is_v2: bool) -> str:
+        """Delivery-level idempotency key (REQ-16)."""
+        delivery_id = headers.get("x-sha7nawy-delivery", "").strip()
+        if is_v2 and delivery_id:
+            return f"delivery:{delivery_id}"
+        key = reference or headers.get("x-transaction-id", "")
+        return f"{key}:{event_label}"
+
+    def process_webhook(self, payload: dict[str, Any], raw_body: bytes, headers: dict[str, str] | None = None) -> dict[str, Any]:
+        headers = {key.lower(): value for key, value in (headers or {}).items()}
+
+        # ---- Detect body shape -----------------------------------------
+        v2_fields = self._parse_v2_body(payload)
+        is_v2 = v2_fields is not None
+
+        if is_v2:
+            reference, event_type, claimed_status, tx_id, claimed_amount, gateway_order_id = v2_fields
+            if not claimed_status:
+                raise PaymentWebhookError("V2 webhook data.status is required")
+        else:
+            # V1_LEGACY_FALLBACK: support in-flight V1 transactions during migration window.
+            # TODO: remove after migration window once all V1 payments have drained.
+            v1_fields = self._parse_v1_body(payload)
+            if v1_fields is None:
+                raise PaymentWebhookError("Webhook payload is missing required transaction fields")
+            tx_id, reference, claimed_status, claimed_amount = v1_fields
+            event_type = str(payload.get("event") or f"transaction.{claimed_status}")
+            gateway_order_id = None
+
+        if not claimed_status:
+            raise PaymentWebhookError("Webhook transaction status is required")
+
+        # ---- Idempotency event_id (REQ-16) -----------------------------
+        event_id = self._build_event_id(headers, reference or tx_id, event_type or claimed_status, is_v2)
+
         event = self.db.scalar(select(PaymentEvent).where(PaymentEvent.event_id == event_id))
         if event and event.processed_at:
             return {"ok": True, "duplicate": True, "event_id": event_id}
         if event is None:
-            event = PaymentEvent(event_id=event_id, event_type=str(payload.get("event") or "transaction.updated"), status="RECEIVED", payload=payload, gateway_transaction_id=tx_id, gateway_reference=reference or None)
+            event = PaymentEvent(
+                event_id=event_id,
+                event_type=event_type or f"transaction.{claimed_status}",
+                status="RECEIVED",
+                payload=payload,
+                gateway_transaction_id=tx_id or None,
+                gateway_reference=reference or None,
+            )
             self.db.add(event)
             self.db.commit()
-        payment = self.db.scalar(select(Payment).where((Payment.gateway_transaction_id == tx_id) | (Payment.gateway_reference == reference)))
-        if payment is None:
-            deposit = self.db.scalar(
-                select(WalletDeposit)
-                .where((WalletDeposit.gateway_transaction_id == tx_id) | (WalletDeposit.gateway_reference == reference))
-                .with_for_update()
+
+        # ---- Payment lookup (REQ-13) -----------------------------------
+        if is_v2:
+            # V2: reference-only lookup; never fall back to tx_id for V2 webhooks.
+            payment = self.db.scalar(select(Payment).where(Payment.gateway_reference == reference))
+        else:
+            # V1_LEGACY_FALLBACK: try reference first, then tx_id.
+            payment = self.db.scalar(
+                select(Payment).where(
+                    (Payment.gateway_reference == reference) | (Payment.gateway_transaction_id == tx_id)
+                )
             )
+
+        if payment is None:
+            if is_v2:
+                deposit = self.db.scalar(
+                    select(WalletDeposit).where(WalletDeposit.gateway_reference == reference).with_for_update()
+                )
+            else:
+                deposit = self.db.scalar(
+                    select(WalletDeposit).where(
+                        (WalletDeposit.gateway_reference == reference) | (WalletDeposit.gateway_transaction_id == tx_id)
+                    ).with_for_update()
+                )
             if deposit is not None:
-                return self._process_deposit_webhook(deposit, event, tx_id, reference, claimed_status, transaction, payload)
+                return self._process_deposit_webhook(
+                    deposit, event, tx_id, reference, claimed_status, claimed_amount, gateway_order_id, payload, is_v2
+                )
             event.status = "IGNORED_UNKNOWN_PAYMENT"
             event.processed_at = datetime.now(UTC)
             self.db.commit()
             return {"ok": True, "ignored": True, "event_id": event_id}
+
         event.payment_id = payment.id
         order = self.db.get(Order, payment.order_id)
         if order is None:
             raise PaymentWebhookError("Payment order is missing")
+
         if order.status == OrderStatus.CANCELLED.value:
             event.status = "IGNORED_ORDER_CANCELLED"
             event.processed_at = datetime.now(UTC)
             self.db.commit()
             log_event(logger, "WEBHOOK_IGNORED_CANCELLED_ORDER", order_id=order.internal_order_id, event_id=event_id)
             return {"ok": True, "ignored": True, "reason": "order_cancelled", "event_id": event_id}
+
         try:
-            verified = self.provider.get_payment_status(transaction_id=tx_id) if self.settings.payment_gateway_webhook_verify_status else None
+            # F. order_id cross-check (REQ-12-F)
+            if gateway_order_id and gateway_order_id != order.internal_order_id:
+                logger.warning(
+                    "webhook_order_id_mismatch: event_id=%s expected=%s received=%s payment_id=%s",
+                    event_id, order.internal_order_id, gateway_order_id, payment.id,
+                )
+                event.status = "FAILED_ORDER_ID_MISMATCH"
+                event.processed_at = datetime.now(UTC)
+                event.error = f"order_id mismatch: expected={order.internal_order_id!r} got={gateway_order_id!r}"
+                self.db.commit()
+                raise PaymentWebhookError("Webhook order_id does not match the stored order")
+
+            # Status verification via provider (REQ-12-E)
+            verified = None
+            if self.settings.payment_gateway_webhook_verify_status:
+                verify_ref = reference or payment.gateway_reference
+                if verify_ref:
+                    # V2: always use reference for status check.
+                    verified = self.provider.get_payment_status(reference=verify_ref)
+                # V1_LEGACY_FALLBACK: no reference available — skip live verification.
+
             if verified is not None:
                 if verified.status != claimed_status:
                     raise PaymentWebhookError("Webhook status does not match provider status")
+                if claimed_amount is not None and money(Decimal(str(claimed_amount))) != money(payment.amount):
+                    raise PaymentWebhookError("Webhook amount does not match order amount")
                 if money(verified.amount) != money(payment.amount):
                     raise PaymentWebhookError("Provider amount does not match order amount")
                 if verified.reference and payment.gateway_reference and verified.reference != payment.gateway_reference:
                     raise PaymentWebhookError("Provider reference does not match order payment")
-            body_amount = transaction.get("amount")
-            if body_amount is not None and money(Decimal(str(body_amount))) != money(payment.amount):
-                raise PaymentWebhookError("Webhook amount does not match order amount")
+            else:
+                # E. Amount check without live verification (REQ-12-E)
+                if claimed_amount is not None and money(Decimal(str(claimed_amount))) != money(payment.amount):
+                    raise PaymentWebhookError("Webhook amount does not match order amount")
+
             if claimed_status == "completed":
                 payment.status = "COMPLETED"
                 payment.provider_status = claimed_status
+                if tx_id:
+                    payment.gateway_transaction_id = payment.gateway_transaction_id or tx_id
                 if order.status in {OrderStatus.PAYMENT_CREATED.value, OrderStatus.PAYMENT_PENDING.value}:
                     self._transition(order, OrderStatus.PAYMENT_CONFIRMED, "payment-webhook", "PAYMENT_CONFIRMED")
                     order.payment_confirmed_at = datetime.now(UTC)
@@ -134,9 +278,7 @@ class PaymentService:
                 event.status = "PROCESSED_COMPLETED"
                 log_event(logger, "PAYMENT_CONFIRMED", order_id=order.internal_order_id, payment_id=payment.gateway_transaction_id, telegram_user_id=order.user.telegram_user_id)
                 if self.notifications:
-                    self.notifications.notify(order, "PAYMENT_CONFIRMED", f"✅ Payment confirmed\n\nOrder: {order.internal_order_id}\n⏳ Preparing your product...")
-                # Enqueue purchase notification into the same financial transaction.
-                # Uses a SAVEPOINT internally; never calls Telegram; does not commit.
+                    self.notifications.notify(order, "PAYMENT_CONFIRMED", f"Payment confirmed\n\nOrder: {order.internal_order_id}\nPreparing your product...")
                 enqueue_purchase_notification(self.db, order.id, self.settings)
                 try:
                     from .referral_service import ReferralService
@@ -147,14 +289,12 @@ class PaymentService:
                     try:
                         from .promocode_service import PromoCodeService
                         PromoCodeService(self.db, self.settings).record_usage(
-                            promocode_id=order.promocode_id,
-                            user_id=order.user_id,
-                            order_id=order.id,
-                            discount_amount=order.discount_amount,
+                            promocode_id=order.promocode_id, user_id=order.user_id,
+                            order_id=order.id, discount_amount=order.discount_amount,
                         )
                     except Exception:
                         logger.warning("Failed to record promocode usage for order %s", order.id, exc_info=True)
-            elif claimed_status in {"rejected", "failed", "cancelled"}:
+            elif claimed_status in self._TERMINAL_FAILURE_STATUSES:
                 payment.status = "FAILED"
                 payment.provider_status = claimed_status
                 if order.status in {OrderStatus.PAYMENT_CREATED.value, OrderStatus.PAYMENT_PENDING.value}:
@@ -162,7 +302,7 @@ class PaymentService:
                     order.failure_reason = "Payment was rejected by the gateway"
                 event.status = "PROCESSED_FAILED"
                 if self.notifications:
-                    self.notifications.notify(order, "PAYMENT_FAILED", f"❌ Payment failed\n\nOrder: {order.internal_order_id}\nPlease try again from the Store.")
+                    self.notifications.notify(order, "PAYMENT_FAILED", f"Payment failed\n\nOrder: {order.internal_order_id}\nPlease try again from the Store.")
             else:
                 event.status = "RECEIVED_UNSUPPORTED_STATUS"
             event.processed_at = datetime.now(UTC)
@@ -183,8 +323,10 @@ class PaymentService:
         tx_id: str,
         reference: str,
         claimed_status: str,
-        transaction: dict[str, Any],
+        claimed_amount: Any,
+        gateway_order_id: str | None,
         payload: dict[str, Any],
+        is_v2: bool,
     ) -> dict[str, Any]:
         from .deposit_service import DepositService
 
@@ -202,11 +344,26 @@ class PaymentService:
             return {"ok": True, "ignored": True, "reason": "deposit_cancelled", "event_id": event_id}
 
         try:
-            verified = (
-                self.provider.get_payment_status(transaction_id=tx_id)
-                if self.settings.payment_gateway_webhook_verify_status
-                else None
-            )
+            # F. order_id cross-check for deposits (REQ-12-F)
+            if gateway_order_id and gateway_order_id != deposit.internal_deposit_id:
+                logger.warning(
+                    "webhook_deposit_order_id_mismatch: event_id=%s expected=%s received=%s",
+                    event_id, deposit.internal_deposit_id, gateway_order_id,
+                )
+                event.status = "FAILED_ORDER_ID_MISMATCH"
+                event.processed_at = datetime.now(UTC)
+                event.error = f"order_id mismatch: expected={deposit.internal_deposit_id!r} got={gateway_order_id!r}"
+                self.db.commit()
+                raise PaymentWebhookError("Webhook order_id does not match the stored deposit")
+
+            # Status verification via provider (REQ-12-E)
+            verified = None
+            if self.settings.payment_gateway_webhook_verify_status:
+                verify_ref = reference or deposit.gateway_reference
+                if verify_ref:
+                    # V2: always use reference for status check.
+                    verified = self.provider.get_payment_status(reference=verify_ref)
+                # V1_LEGACY_FALLBACK: no reference — skip live verification.
             if verified is not None:
                 # BUG-07: Normalize both sides of the status comparison so that
                 # gateway aliases like "success" don't cause a false mismatch.
@@ -220,8 +377,7 @@ class PaymentService:
                 if verified.reference and deposit.gateway_reference and verified.reference != deposit.gateway_reference:
                     raise PaymentWebhookError("Provider reference does not match deposit payment")
 
-            body_amount = transaction.get("amount")
-            if body_amount is not None and money(Decimal(str(body_amount))) != money(deposit.amount):
+            if claimed_amount is not None and money(Decimal(str(claimed_amount))) != money(deposit.amount):
                 raise PaymentWebhookError("Webhook amount does not match deposit amount")
 
             if claimed_status == "completed":
@@ -233,7 +389,7 @@ class PaymentService:
                 event.processed_at = datetime.now(UTC)
                 self.db.commit()
                 return {"ok": True, "duplicate": False, "event_id": event_id, "deposit_id": deposit.internal_deposit_id}
-            elif claimed_status in {"rejected", "failed", "cancelled"}:
+            elif claimed_status in self._TERMINAL_FAILURE_STATUSES:
                 deposit.status = "FAILED"
                 deposit.provider_status = claimed_status
                 deposit.failure_reason = "Payment rejected by gateway"

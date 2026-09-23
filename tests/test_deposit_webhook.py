@@ -27,11 +27,11 @@ class FakePaymentProvider:
             raw={"id": 123},
         )
 
-    def get_payment_status(self, *, transaction_id):
+    def get_payment_status(self, *, reference):
         self.status_calls += 1
         return PaymentStatusResult(
-            transaction_id=transaction_id,
-            reference="SH-DEP-123",
+            transaction_id="dep-tx-123",
+            reference=reference,
             status=self.status,
             amount=self.amount,
             raw={"status": True, "provider_status": self.status},
