@@ -107,6 +107,8 @@ class NotificationService:
                 recipient=recipient,
                 status="PENDING",
                 idempotency_key=idempotency_key,
+                # Store the text in payload so the retry worker can re-send it.
+                payload={"text": text},
             )
             self.db.add(delivery)
             try:

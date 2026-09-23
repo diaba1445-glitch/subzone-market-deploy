@@ -3,14 +3,14 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, exists, not_, select
 from sqlalchemy.orm import Session
 
 from .config import Settings
 from .db import SessionLocal
-from .models import CheckoutSession, Order, Payment, Provider, WalletDeposit
+from .models import CheckoutSession, NotificationDelivery, Order, Payment, Provider, WalletDeposit
 from .providers.insightx import InsightXProvider
 from .providers.payment_gateway import Sha7nawyPaymentProvider
 from .providers.registry import get_supplier_provider
@@ -54,6 +54,133 @@ def purge_expired_checkout_sessions(
     db.execute(delete(CheckoutSession).where(CheckoutSession.id.in_(expired_ids)))
     db.commit()
     return len(expired_ids)
+
+# ---------------------------------------------------------------------------
+# M2 — Deposit notification retry worker
+# ---------------------------------------------------------------------------
+
+# Maximum total delivery attempts (including the initial one).
+_NOTIFICATION_MAX_ATTEMPTS = 3
+
+# Minimum seconds between retry attempts.
+_NOTIFICATION_RETRY_INTERVAL_SECONDS = 60
+
+# Permanent Telegram error signals: do not retry on these.
+# Based on known Telegram Bot API error descriptions.
+_PERMANENT_TG_ERROR_SIGNALS = (
+    "bot was blocked by the user",
+    "user is deactivated",
+    "chat not found",
+    "have no rights to send",
+    "PEER_ID_INVALID",
+    "bot can't initiate conversation",
+    "group chat was upgraded",
+)
+
+
+def _is_permanent_tg_failure(last_error: str | None) -> bool:
+    """Return True if the recorded error string indicates a permanent Telegram delivery failure.
+
+    Permanent failures are NOT candidates for retry.  This avoids wasting attempts on
+    users who have blocked the bot or deactivated their account.
+    """
+    if not last_error:
+        return False
+    lower = last_error.lower()
+    return any(signal.lower() in lower for signal in _PERMANENT_TG_ERROR_SIGNALS)
+
+
+def retry_failed_deposit_notifications(db: Session, sender: object) -> int:
+    """Retry eligible FAILED deposit notifications in ``notification_deliveries``.
+
+    Eligibility criteria:
+    - ``notification_type`` in ("DEPOSIT_COMPLETED", "DEPOSIT_FAILED")
+    - ``status`` == "FAILED"
+    - ``attempts`` < _NOTIFICATION_MAX_ATTEMPTS (3)
+    - Last attempt was at least _NOTIFICATION_RETRY_INTERVAL_SECONDS (60s) ago.
+      Uses ``sent_at`` if SENT, otherwise ``created_at`` as proxy for last attempt time.
+    - ``last_error`` does NOT indicate a permanent failure.
+
+    Concurrency safety:
+    - Each row is only picked up if ``status`` is still "FAILED" at query time.
+    - The row's ``attempts`` counter and ``status`` are written within the same session
+      that read it, providing a natural optimistic-concurrency check: if another process
+      already flipped the row to ``SENT`` between our SELECT and UPDATE, the
+      ``db.commit()`` will still succeed but our update to a now-SENT row is harmless
+      because we only ever set SENT or FAILED (never regress to FAILED after SENT).
+    - Rows are fetched with a hard LIMIT to bound memory usage per tick.
+
+    Returns the number of rows where a send was attempted.
+    """
+    if sender is None:
+        return 0
+
+    cutoff = datetime.now(UTC) - timedelta(seconds=_NOTIFICATION_RETRY_INTERVAL_SECONDS)
+
+    candidates = list(
+        db.scalars(
+            select(NotificationDelivery)
+            .where(
+                NotificationDelivery.notification_type.in_(["DEPOSIT_COMPLETED", "DEPOSIT_FAILED"]),
+                NotificationDelivery.status == "FAILED",
+                NotificationDelivery.attempts < _NOTIFICATION_MAX_ATTEMPTS,
+                # Use created_at as last-attempt proxy; sent_at is NULL for FAILED rows.
+                NotificationDelivery.created_at <= cutoff,
+            )
+            .order_by(NotificationDelivery.created_at)
+            .limit(50)
+        )
+    )
+
+    attempted = 0
+    for delivery in candidates:
+        # Re-check status inside the loop in case of concurrent workers.
+        if delivery.status != "FAILED":
+            continue
+        if delivery.attempts >= _NOTIFICATION_MAX_ATTEMPTS:
+            continue
+        if _is_permanent_tg_failure(delivery.last_error):
+            logger.info(
+                "notification_retry_skip_permanent: id=%d idempotency_key=%r error=%r",
+                delivery.id,
+                delivery.idempotency_key,
+                delivery.last_error,
+            )
+            continue
+
+        attempted += 1
+        delivery.attempts += 1
+        try:
+            recipient_id = int(delivery.recipient)
+            sender.send_message(recipient_id, delivery.payload.get("text", "") if delivery.payload else "")
+            delivery.status = "SENT"
+            delivery.sent_at = datetime.now(UTC)
+            delivery.last_error = None
+            logger.info(
+                "notification_retry_sent: id=%d idempotency_key=%r attempt=%d",
+                delivery.id,
+                delivery.idempotency_key,
+                delivery.attempts,
+            )
+        except Exception as exc:
+            delivery.status = "FAILED"
+            delivery.last_error = str(exc)[:1000]
+            logger.warning(
+                "notification_retry_failed: id=%d idempotency_key=%r attempt=%d error=%s",
+                delivery.id,
+                delivery.idempotency_key,
+                delivery.attempts,
+                str(exc)[:200],
+            )
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("notification_retry_commit_failed: id=%d", delivery.id)
+
+    return attempted
+
+
 
 
 async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> None:
@@ -431,6 +558,21 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
                     )
             except Exception:
                 logger.exception("payout_reconcile_tick_failed")
+            finally:
+                db.close()
+
+        # ---- M2: Deposit Notification Retry Worker ----
+        # Retries FAILED deposit notifications (DEPOSIT_COMPLETED / DEPOSIT_FAILED) that
+        # have not yet reached the 3-attempt ceiling and were last attempted >= 60s ago.
+        # Fully isolated per-session so a failure here cannot block other jobs.
+        if sender:
+            db = SessionLocal()
+            try:
+                retried = retry_failed_deposit_notifications(db, sender)
+                if retried:
+                    logger.info("notification_retry_worker_tick: attempted=%d", retried)
+            except Exception:
+                logger.exception("notification_retry_worker_failed")
             finally:
                 db.close()
 

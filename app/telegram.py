@@ -1764,12 +1764,22 @@ class TelegramBot:
     def _execute_broadcast(
         self, db, chat_id: int, admin_uid: int, text: str, message_id: int | None = None
     ) -> None:
-        """Execute a message broadcast to all registered bot users with rate-limiting.
+        """Enqueue a message broadcast to all registered bot users.
 
-        Adheres to Telegram's broadcast limits with ~25 msgs/sec pacing.
-        Catches TelegramApiError per user to ensure blocked bots don't abort delivery.
-        Logs the event to AuditLog for security traceability.
+        H3: The send loop runs in a background daemon thread (same pattern as
+        _dispatch_giveaway_winner_broadcast) so the polling thread returns immediately.
+        The admin receives an instant "Broadcast queued" confirmation with recipient count.
+        A completion summary is delivered via a new Telegram message when the worker finishes.
         """
+        if not text or not text.strip():
+            self._send_or_edit(
+                chat_id,
+                message_id,
+                "⚠️ Broadcast message cannot be empty.",
+                keyboard([[("◀️ Admin Menu", "admin_menu")]])
+            )
+            return
+
         user_ids = list(
             db.scalars(
                 select(User.telegram_user_id)
@@ -1787,13 +1797,38 @@ class TelegramBot:
             )
             return
 
+        # Immediately acknowledge the request -- the polling thread must not block.
         self._send_or_edit(
             chat_id,
             message_id,
-            f"⏳ <b>Broadcasting in progress...</b>\n\nSending announcement to {total} users.",
-            keyboard([])
+            (
+                "📢 <b>Broadcast Queued</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                f"👥 <b>Recipients:</b> {total}\n\n"
+                "The broadcast will be delivered in the background.\n"
+                "<i>You will receive a completion summary when done.</i>"
+            ),
+            keyboard([]),
         )
 
+        thread = threading.Thread(
+            target=self._run_broadcast,
+            args=(chat_id, admin_uid, text, user_ids),
+            daemon=True,
+            name=f"admin-broadcast-{admin_uid}",
+        )
+        thread.start()
+
+    def _run_broadcast(
+        self, chat_id: int, admin_uid: int, text: str, user_ids: list
+    ) -> None:
+        """Background worker: sends text to every user_id with rate-limiting and audit log.
+
+        Adheres to Telegram's broadcast limits with ~25 msgs/sec pacing (0.04s sleep).
+        Catches TelegramApiError per user so a single blocked user never aborts delivery.
+        Opens its own DB session for the audit log (polling thread's session is not used).
+        """
+        total = len(user_ids)
         sent_count = 0
         fail_count = 0
 
@@ -1811,8 +1846,9 @@ class TelegramBot:
                     "broadcast_unexpected_error target_id=%s exc=%s", target_id, exc, exc_info=True
                 )
                 fail_count += 1
-            time.sleep(0.04)
+            time.sleep(0.04)  # ~25 msgs/sec pacing
 
+        db = self.db_factory()
         try:
             log_entry = AuditLog(
                 actor_type="admin",
@@ -1830,6 +1866,8 @@ class TelegramBot:
         except Exception as exc:
             logger.error("broadcast_audit_log_failed exc=%s", exc, exc_info=True)
             db.rollback()
+        finally:
+            db.close()
 
         report_text = (
             "📢 <b>Broadcast Completed</b>\n"
@@ -1840,12 +1878,14 @@ class TelegramBot:
             "━━━━━━━━━━━━━━━━━━━━\n"
             "Delivery process finished."
         )
-        self.client.send_message(
-            chat_id,
-            report_text,
-            reply_markup=keyboard([[("◀️ Admin Menu", "admin_menu")]])
-        )
-
+        try:
+            self.client.send_message(
+                chat_id,
+                report_text,
+                reply_markup=keyboard([[("◀️ Admin Menu", "admin_menu")]])
+            )
+        except Exception as exc:
+            logger.warning("broadcast_completion_report_failed chat_id=%s exc=%s", chat_id, exc)
     def _dispatch_giveaway_winner_broadcast(
         self, giveaway_id: int, winner_user_id: int, ticket_number: int
     ) -> None:
@@ -4960,13 +5000,83 @@ class TelegramBot:
             ]
             self.client.send_message(chat_id, resp_text, keyboard(buttons))
         except Exception as exc:
-            logger.warning("Telegram wallet deposit creation failed: %s", exc, exc_info=True)
+            from .providers.base import ProviderError
+            from .services.deposit_service import (
+                DepositCooldownError,
+                InvalidDepositAmountError,
+                InvalidDepositMethodError,
+                InvalidDepositPhoneError,
+                DepositConcurrentError,
+                DepositStateError,
+            )
+            # M5: Classify the failure for clear user messaging.
+            # Temporary = network/timeout/HTTP-5xx (status_code is None or >= 500).
+            # Business  = provider-level 4xx validation rejection.
+            # Other     = unexpected; show safe generic message.
+            _is_temporary_gateway = False
+            _is_business_rejection = False
+            if isinstance(exc, ProviderError):
+                sc = getattr(exc, "status_code", None)
+                if sc is None or sc >= 500:
+                    _is_temporary_gateway = True
+                elif 400 <= sc < 500:
+                    _is_business_rejection = True
+
+            if _is_temporary_gateway:
+                logger.warning(
+                    "deposit_gateway_temporary_outage: customer=%s provider=%s exc_type=%s exc=%s",
+                    account.id if account else "?",
+                    "Sha7nawy",
+                    type(exc).__name__,
+                    str(exc)[:200],
+                    exc_info=True,
+                )
+                error_text = (
+                    "⚠️ <b>بوابة الدفع غير متاحة مؤقتاً</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    "نظام الدفع يواجه عطلاً مؤقتاً. يرجى المحاولة مرة أخرى خلال دقيقتين.\n\n"
+                    "✅ رصيدك آمن ولم يتأثر.\n\n"
+                    "<i>Payment Gateway Temporarily Unavailable. Please try again in a few minutes. "
+                    "Your wallet balance is safe and unaffected.</i>"
+                )
+            elif isinstance(exc, DepositCooldownError):
+                logger.warning(
+                    "deposit_cooldown: customer=%s exc=%s",
+                    account.id if account else "?",
+                    str(exc)[:200],
+                )
+                error_text = f"⏳ {str(exc)}"
+            elif isinstance(exc, (InvalidDepositAmountError, InvalidDepositMethodError,
+                                  InvalidDepositPhoneError, DepositConcurrentError, DepositStateError)):
+                logger.info(
+                    "deposit_validation_rejected: customer=%s exc_type=%s exc=%s",
+                    account.id if account else "?",
+                    type(exc).__name__,
+                    str(exc)[:200],
+                )
+                error_text = f"❌ {str(exc)}"
+            else:
+                logger.warning(
+                    "deposit_creation_unexpected_error: customer=%s exc_type=%s exc=%s",
+                    account.id if account else "?",
+                    type(exc).__name__,
+                    str(exc)[:200],
+                    exc_info=True,
+                )
+                error_text = (
+                    "❌ تعذر إنشاء طلب "
+                    "الإيداع حالياً. "
+                    "يرجى المحاولة لاحقاً "
+                    "أو التواصل مع الدعم."
+                )
             self.client.send_message(
                 chat_id,
-                f"❌ تعذر إنشاء طلب الإيداع حالياً: {str(exc)}\n\nيرجى المحاولة لاحقاً أو التواصل مع الدعم.",
-                keyboard([[("💼 المحفظة | Wallet", "wallet"), self._support_button("📞 الدعم | Support")]]),
+                error_text,
+                keyboard([[
+                    ("💼 المحفظة | Wallet", "wallet"),
+                    self._support_button("📞 الدعم | Support"),
+                ]]),
             )
-
     def _handle_wallet_deposit_refresh(self, chat_id: int, db: Any, user: Any, deposit_id: int, message_id: int | None = None) -> None:
         """Check status of deposit with payment gateway."""
         from .services.deposit_service import DepositService

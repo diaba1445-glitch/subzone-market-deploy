@@ -13,6 +13,7 @@ Validates:
 """
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -25,6 +26,19 @@ from app.config import Settings
 from app.db import Base
 from app.models import AuditLog, User
 from app.telegram import TelegramApiError, TelegramBot
+
+
+def _wait_for_broadcast_thread(timeout: float = 3.0) -> None:
+    """Wait for any running admin-broadcast-* daemon thread to finish."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        active = [t for t in threading.enumerate() if t.name.startswith("admin-broadcast-")]
+        if not active:
+            return
+        for t in active:
+            t.join(timeout=0.1)
+    # Timeout reached -- test will fail on assertions if thread didn't finish
+
 
 
 class MockTelegramClient:
@@ -61,7 +75,9 @@ class MockTelegramClient:
 
 @pytest.fixture
 def db_session():
-    engine = create_engine("sqlite:///:memory:")
+    # check_same_thread=False is required because _run_broadcast executes in a
+    # background daemon thread and calls db_factory() which returns this same session.
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     session_factory = sessionmaker(bind=engine)
     session = session_factory()
@@ -222,6 +238,9 @@ def test_broadcast_execution_delivers_and_records_audit(bot_and_client, db_sessi
     with patch("time.sleep", return_value=None):
         bot.handle_update(callback_update)
 
+    # Wait for background broadcast thread to finish before assertions
+    _wait_for_broadcast_thread()
+
     # Check recipient deliveries (3 users + admin 99999)
     delivered_chats = [msg["chat"]["id"] for msg in client.sent_messages if msg["text"] == "📢 Maintenance scheduled tonight at 12:00 AM UTC."]
     assert set(delivered_chats) == {301, 302, 303, admin_id}
@@ -274,6 +293,9 @@ def test_broadcast_graceful_handling_of_blocked_users(bot_and_client, db_session
 
     with patch("time.sleep", return_value=None):
         bot.handle_update(callback_update)
+
+    # Wait for background broadcast thread to finish before assertions
+    _wait_for_broadcast_thread()
 
     # 401, 403, and admin_id must still have received the message
     delivered_chats = [msg["chat"]["id"] for msg in client.sent_messages if msg["text"] == "Hello all users!"]
