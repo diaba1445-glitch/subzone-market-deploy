@@ -35,11 +35,18 @@ def _validate_csrf(request: Request, settings: Settings) -> None:
     # Check Origin header if present
     origin = request.headers.get("origin")
     allowed_origins = settings.get_cors_allowed_origins()
-    if origin and allowed_origins and origin not in allowed_origins:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Cross-origin request rejected",
-        )
+    if origin and allowed_origins:
+        clean_origin = origin.strip().rstrip("/")
+        normalized_allowed = [o.strip().rstrip("/") for o in allowed_origins]
+        if settings.admin_dashboard_url:
+            dash_url = settings.admin_dashboard_url.strip().rstrip("/")
+            if dash_url not in normalized_allowed:
+                normalized_allowed.append(dash_url)
+        if clean_origin not in normalized_allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-origin request rejected",
+            )
 
     # Double-submit cookie verification
     csrf_cookie = request.cookies.get("subzone_csrf_token")

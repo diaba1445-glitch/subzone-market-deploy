@@ -373,6 +373,43 @@ def test_csrf_protection_on_mutation(client, test_admin, db):
     assert resp_valid_csrf.status_code == 200
 
 
+def test_csrf_origin_header_validation(client, test_admin, db):
+    """Verify Origin header matching against allowed origins and admin_dashboard_url."""
+    login_resp = client.post(
+        "/api/v1/admin/auth/login",
+        json={"username": "testadmin", "password": "SuperSecret123!"},
+    )
+    csrf_token = login_resp.cookies["subzone_csrf_token"]
+
+    # 1. Origin matching admin_dashboard_url -> 200
+    resp_valid_origin = client.post(
+        "/api/v1/admin/auth/logout",
+        headers={
+            "X-CSRF-Token": csrf_token,
+            "Origin": "https://admin-dashboard-production-62ce.up.railway.app",
+        },
+    )
+    assert resp_valid_origin.status_code == 200
+
+    # Log in again for next check
+    login_resp2 = client.post(
+        "/api/v1/admin/auth/login",
+        json={"username": "testadmin", "password": "SuperSecret123!"},
+    )
+    csrf_token2 = login_resp2.cookies["subzone_csrf_token"]
+
+    # 2. Origin from unauthorized domain -> 403 Cross-origin request rejected
+    resp_invalid_origin = client.post(
+        "/api/v1/admin/auth/logout",
+        headers={
+            "X-CSRF-Token": csrf_token2,
+            "Origin": "https://attacker-domain.com",
+        },
+    )
+    assert resp_invalid_origin.status_code == 403
+    assert "Cross-origin request rejected" in resp_invalid_origin.json()["detail"]
+
+
 def test_csrf_token_endpoint(client):
     """Verify /csrf endpoint supplies a valid CSRF token."""
     resp = client.get("/api/v1/admin/auth/csrf")

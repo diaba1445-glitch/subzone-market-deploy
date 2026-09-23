@@ -53,6 +53,22 @@ async function proxyRequest(
   try {
     const parsedTarget = new URL(targetUrl);
     forwardHeaders.set("host", parsedTarget.host);
+
+    // If the browser request originated from the dashboard itself (same-origin to this BFF proxy),
+    // omit the Origin header from the internal backend call so backend CSRF/CORS filters do not
+    // misidentify internal server-to-server proxy traffic as an unauthorized cross-origin request.
+    const incomingOrigin = req.headers.get("origin");
+    const host = req.headers.get("host");
+    if (incomingOrigin && host) {
+      try {
+        const originHost = new URL(incomingOrigin).host;
+        if (originHost === host) {
+          forwardHeaders.delete("origin");
+        }
+      } catch {
+        // Ignore URL parse edge case
+      }
+    }
   } catch {
     // Ignore URL parse edge case
   }

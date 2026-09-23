@@ -172,7 +172,9 @@ class Settings(BaseSettings):
     admin_cookie_samesite: str = "lax"
     admin_cookie_domain: str = ""
 
-    cors_allowed_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    cors_allowed_origins: str = (
+        "http://localhost:3000,http://127.0.0.1:3000,https://admin-dashboard-production-62ce.up.railway.app"
+    )
 
     admin_dashboard_url: str = "https://admin-dashboard-production-62ce.up.railway.app"
     telegram_miniapp_url: str = ""
@@ -570,9 +572,14 @@ class Settings(BaseSettings):
 
 
     def get_cors_allowed_origins(self) -> list[str]:
-        if not self.cors_allowed_origins:
-            return []
-        return [o.strip() for o in self.cors_allowed_origins.split(",") if o.strip()]
+        origins: list[str] = []
+        if self.cors_allowed_origins:
+            origins.extend([o.strip().rstrip("/") for o in self.cors_allowed_origins.split(",") if o.strip()])
+        if self.admin_dashboard_url and self.admin_dashboard_url.strip():
+            dash_url = self.admin_dashboard_url.strip().rstrip("/")
+            if dash_url not in origins:
+                origins.append(dash_url)
+        return origins
 
     def is_production(self) -> bool:
         return self.app_env.lower() in {"production", "prod"}
