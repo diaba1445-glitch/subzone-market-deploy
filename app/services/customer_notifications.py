@@ -23,7 +23,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -189,6 +189,12 @@ def enqueue_new_customer_notification(
         )
         return None
 
+    # Count total customers in the database (safely falling back to 0 if query fails)
+    try:
+        total_customers = db.scalar(select(func.count(User.id))) or 0
+    except Exception:
+        total_customers = 0
+
     idem_key = f"new_customer:{user.telegram_user_id}"
     payload: dict[str, Any] = {
         "user_id": user.id,
@@ -198,6 +204,7 @@ def enqueue_new_customer_notification(
         "last_name": user.last_name,
         "language_code": user.language_code,
         "registered_at": user.registered_at.isoformat() if user.registered_at else None,
+        "total_customers": total_customers,
     }
 
     try:
@@ -279,6 +286,16 @@ def format_new_customer_notification(payload: dict[str, Any]) -> str:
     else:
         registered_str = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
+    total_customers = payload.get("total_customers")
+    if total_customers is not None:
+        try:
+            total_customers_val = int(total_customers)
+            total_customers_str = f"{total_customers_val:,}"
+        except (ValueError, TypeError):
+            total_customers_str = e(str(total_customers)[:20])
+    else:
+        total_customers_str = "N/A"
+
     return (
         "👤 <b>New Customer Registered</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
@@ -287,6 +304,7 @@ def format_new_customer_notification(payload: dict[str, Any]) -> str:
         f"<b>Telegram ID:</b> <code>{tg_id}</code>\n"
         f"<b>Language:</b>    {lang}\n"
         f"<b>Joined:</b>      {registered_str}\n"
+        f"<b>Total Customers:</b> {total_customers_str}\n"
         "━━━━━━━━━━━━━━━━━━━━"
     )
 
@@ -404,6 +422,12 @@ async def deliver_pending_customer_notifications(
                 continue
 
             payload = delivery.payload or {}
+            if payload.get("total_customers") is None:
+                try:
+                    payload = dict(payload)
+                    payload["total_customers"] = db.scalar(select(func.count(User.id))) or 0
+                except Exception:
+                    pass
             text = format_new_customer_notification(payload)
 
             # Target thread for supergroups

@@ -182,6 +182,7 @@ def test_enqueue_new_customer_notification(db: Session, settings: Settings):
     assert delivery.status == "PENDING"
     assert delivery.idempotency_key == "new_customer:12345678"
     assert delivery.payload["username"] == "newuser"
+    assert delivery.payload["total_customers"] == 1
 
     # Duplicate enqueue for same customer must be skipped
     dup = enqueue_new_customer_notification(db, user, settings)
@@ -282,6 +283,7 @@ async def test_deliver_pending_customer_notifications(db: Session, settings: Set
     assert "Fresh Customer" in sent_msg["text"]
     assert "@fresh_user" in sent_msg["text"]
     assert "55554444" in sent_msg["text"]
+    assert "Total Customers:</b> 1" in sent_msg["text"]
 
     # Delivery row updated to SENT
     deliv = db.scalar(
@@ -514,4 +516,77 @@ def test_stale_pending_cleanup_when_disabled(db: Session, settings: Settings):
     db.refresh(deliv)
     assert deliv.status == "SKIPPED"
     assert "disabled for >24h" in deliv.last_error
+
+
+def test_format_new_customer_notification_total_customers():
+    # Regular integer count
+    p1 = {"first_name": "Alice", "total_customers": 14}
+    res1 = format_new_customer_notification(p1)
+    assert "<b>Total Customers:</b> 14" in res1
+
+    # Large integer with thousands separator
+    p2 = {"first_name": "Bob", "total_customers": 12500}
+    res2 = format_new_customer_notification(p2)
+    assert "<b>Total Customers:</b> 12,500" in res2
+
+    # Missing total_customers -> N/A
+    p3 = {"first_name": "Charlie"}
+    res3 = format_new_customer_notification(p3)
+    assert "<b>Total Customers:</b> N/A" in res3
+
+
+@pytest.mark.asyncio
+async def test_deliver_pending_legacy_payload_fallback(db: Session, settings: Settings):
+    # Simulate an existing pending delivery row without total_customers in payload
+    mock_client = MockSupportClient(topic_id=1234)
+    now = datetime.now(UTC)
+
+    u1 = User(telegram_user_id=111000, username="user_one", registered_at=now, last_activity_at=now)
+    u2 = User(telegram_user_id=222000, username="user_two", registered_at=now, last_activity_at=now)
+    db.add_all([u1, u2])
+    db.commit()
+
+    legacy_delivery = NotificationDelivery(
+        notification_type=NOTIFICATION_TYPE_NEW_CUSTOMER,
+        channel=CUSTOMER_NOTIFICATION_CHANNEL,
+        recipient="-1001234567890",
+        idempotency_key="new_customer:legacy_1",
+        payload={
+            "telegram_user_id": 222000,
+            "username": "user_two",
+            "first_name": "Two",
+            # Note: total_customers is omitted here
+        },
+        status="PENDING",
+    )
+    db.add(legacy_delivery)
+    db.commit()
+
+    delivered = await deliver_pending_customer_notifications(db, mock_client, settings)
+    assert delivered == 1
+    assert len(mock_client.sent_messages) == 1
+
+    msg = mock_client.sent_messages[0]
+    # Fallback should count 2 users in DB
+    assert "<b>Total Customers:</b> 2" in msg["text"]
+
+
+def test_multiple_customers_sequential_total_customers_count(db: Session, settings: Settings):
+    order_svc = OrderService(db, settings)
+
+    u1 = order_svc.upsert_user(1001, "first", "First", "Customer", "en")
+    d1 = db.scalar(select(NotificationDelivery).where(NotificationDelivery.idempotency_key == "new_customer:1001"))
+    assert d1 is not None
+    assert d1.payload["total_customers"] == 1
+
+    u2 = order_svc.upsert_user(1002, "second", "Second", "Customer", "en")
+    d2 = db.scalar(select(NotificationDelivery).where(NotificationDelivery.idempotency_key == "new_customer:1002"))
+    assert d2 is not None
+    assert d2.payload["total_customers"] == 2
+
+    u3 = order_svc.upsert_user(1003, "third", "Third", "Customer", "en")
+    d3 = db.scalar(select(NotificationDelivery).where(NotificationDelivery.idempotency_key == "new_customer:1003"))
+    assert d3 is not None
+    assert d3.payload["total_customers"] == 3
+
 
