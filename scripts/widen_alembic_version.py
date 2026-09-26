@@ -59,6 +59,22 @@ ALEMBIC_VERSION_TABLE = "alembic_version"
 TARGET_LENGTH = 255
 
 
+def _normalize_database_url(url: str) -> str:
+    """Normalize database URL schemes to the project's supported driver (psycopg2).
+
+    If DATABASE_URL specifies 'postgresql+psycopg://', normalize it to
+    'postgresql+psycopg2://' so that the existing psycopg2-binary driver is used
+    instead of failing on the uninstalled psycopg (psycopg 3) driver.
+    Also normalizes legacy 'postgres://' to 'postgresql://'.
+    """
+    clean = url.strip()
+    if clean.lower().startswith("postgresql+psycopg://"):
+        return "postgresql+psycopg2://" + clean[len("postgresql+psycopg://"):]
+    if clean.lower().startswith("postgres://"):
+        return "postgresql://" + clean[len("postgres://"):]
+    return clean
+
+
 def _get_database_url() -> str:
     """Resolve DATABASE_URL using the same priority as Alembic env.py."""
     url = os.environ.get("DATABASE_URL", "").strip()
@@ -77,7 +93,8 @@ def _get_database_url() -> str:
             file=sys.stderr,
         )
         sys.exit(1)
-    return url
+    return _normalize_database_url(url)
+
 
 
 def _current_column_length(conn: sa.Connection, dialect_name: str) -> int | None:

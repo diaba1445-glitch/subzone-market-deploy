@@ -316,8 +316,48 @@ class TestBootstrapSQLiteSmoke:
         )
         assert "DATABASE_URL" in result.stderr or "DATABASE_URL" in result.stdout
 
+    def test_9_normalize_database_url_postgresql_psycopg(self):
+        """postgresql+psycopg:// must be normalized to postgresql+psycopg2://."""
+        raw = "postgresql+psycopg://user:secret@db.railway.internal:5432/railway"
+        normalized = bootstrap._normalize_database_url(raw)
+        assert normalized == "postgresql+psycopg2://user:secret@db.railway.internal:5432/railway"
+
+    def test_10_normalize_database_url_postgres(self):
+        """Legacy postgres:// must be normalized to postgresql://."""
+        raw = "postgres://user:secret@db.railway.internal:5432/railway"
+        normalized = bootstrap._normalize_database_url(raw)
+        assert normalized == "postgresql://user:secret@db.railway.internal:5432/railway"
+
+    def test_11_normalize_database_url_preserves_other_schemes(self):
+        """SQLite and standard PostgreSQL URLs must remain untouched."""
+        assert bootstrap._normalize_database_url("sqlite:///./subzone.db") == "sqlite:///./subzone.db"
+        assert bootstrap._normalize_database_url("postgresql://u:p@h/d") == "postgresql://u:p@h/d"
+        assert bootstrap._normalize_database_url("postgresql+psycopg2://u:p@h/d") == "postgresql+psycopg2://u:p@h/d"
+
+    def test_12_create_engine_with_postgresql_psycopg_url_resolves_to_psycopg2(self, monkeypatch):
+        """When DATABASE_URL is postgresql+psycopg://, create_engine must resolve to psycopg2
+
+        without raising ModuleNotFoundError: No module named 'psycopg'.
+        """
+        monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://user:secret@localhost:5432/subzone")
+        resolved_url = bootstrap._get_database_url()
+        assert resolved_url.startswith("postgresql+psycopg2://")
+        engine = sa.create_engine(resolved_url)
+        try:
+            assert engine.dialect.name == "postgresql"
+            assert engine.dialect.driver == "psycopg2"
+        finally:
+            engine.dispose()
+
+    def test_13_settings_normalizes_postgresql_psycopg_to_psycopg2(self):
+        """app.config.Settings must normalize postgresql+psycopg:// to postgresql+psycopg2://."""
+        from app.config import Settings
+        s = Settings(database_url="postgresql+psycopg://user:secret@localhost:5432/subzone")
+        assert s.database_url == "postgresql+psycopg2://user:secret@localhost:5432/subzone"
+
 
 # ---------------------------------------------------------------------------
+
 # PostgreSQL-specific tests (skipped when no local PG)
 # ---------------------------------------------------------------------------
 

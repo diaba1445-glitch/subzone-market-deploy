@@ -337,6 +337,25 @@ class Settings(BaseSettings):
             return clean
         return "https://api.insightxpro.store"
 
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def normalize_database_url(cls, value: Any) -> Any:
+        """Normalize database URL schemes to the project's supported driver (psycopg2).
+
+        If DATABASE_URL specifies 'postgresql+psycopg://', normalize it to
+        'postgresql+psycopg2://' so that the existing psycopg2-binary driver is used
+        instead of requiring the uninstalled psycopg (psycopg 3) driver.
+        Also normalizes legacy 'postgres://' to 'postgresql://'.
+        """
+        if isinstance(value, str):
+            clean = value.strip()
+            if clean.lower().startswith("postgresql+psycopg://"):
+                return "postgresql+psycopg2://" + clean[len("postgresql+psycopg://"):]
+            if clean.lower().startswith("postgres://"):
+                return "postgresql://" + clean[len("postgres://"):]
+            return clean
+        return value
+
     def effective_support_group_chat_id(self) -> int:
         """Resolves the purchase notification destination chat ID.
 
