@@ -88,12 +88,18 @@ def _normalize_database_url(url: str) -> str:
     try:
         url_obj = sa.make_url(clean)
         driver = url_obj.drivername.lower()
-        if "psycopg" in driver and "psycopg2" not in driver:
-            # Any psycopg3 driver: postgresql+psycopg, postgresql+psycopg_async, etc.
+        # Any PostgreSQL driver variant (postgresql, postgres, postgresql+psycopg, etc.)
+        # that is not already explicitly postgresql+psycopg2 must be normalized to
+        # postgresql+psycopg2 so SQLAlchemy never attempts to use the uninstalled psycopg (v3).
+        if driver in (
+            "postgresql",
+            "postgres",
+            "postgresql+psycopg",
+            "postgresql+psycopg_async",
+            "postgres+psycopg",
+            "postgres+psycopg_async",
+        ) or ("psycopg" in driver and "psycopg2" not in driver):
             url_obj = url_obj.set(drivername="postgresql+psycopg2")
-            return url_obj.render_as_string(hide_password=False)
-        if driver == "postgres":
-            url_obj = url_obj.set(drivername="postgresql")
             return url_obj.render_as_string(hide_password=False)
         return url_obj.render_as_string(hide_password=False)
     except Exception:
@@ -106,12 +112,11 @@ def _normalize_database_url(url: str) -> str:
         "postgresql+psycopg://",
         "postgres+psycopg_async://",
         "postgres+psycopg://",
+        "postgresql://",
+        "postgres://",
     ):
         if lower.startswith(prefix):
             return "postgresql+psycopg2://" + clean[len(prefix):]
-
-    if lower.startswith("postgres://"):
-        return "postgresql://" + clean[len("postgres://"):]
 
     return clean
 

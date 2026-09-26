@@ -355,11 +355,15 @@ class Settings(BaseSettings):
                 import sqlalchemy as _sa
                 url_obj = _sa.make_url(clean)
                 driver = url_obj.drivername.lower()
-                if "psycopg" in driver and "psycopg2" not in driver:
+                if driver in (
+                    "postgresql",
+                    "postgres",
+                    "postgresql+psycopg",
+                    "postgresql+psycopg_async",
+                    "postgres+psycopg",
+                    "postgres+psycopg_async",
+                ) or ("psycopg" in driver and "psycopg2" not in driver):
                     url_obj = url_obj.set(drivername="postgresql+psycopg2")
-                    return url_obj.render_as_string(hide_password=False)
-                if driver == "postgres":
-                    url_obj = url_obj.set(drivername="postgresql")
                     return url_obj.render_as_string(hide_password=False)
                 return url_obj.render_as_string(hide_password=False)
             except Exception:
@@ -370,11 +374,11 @@ class Settings(BaseSettings):
                 "postgresql+psycopg://",
                 "postgres+psycopg_async://",
                 "postgres+psycopg://",
+                "postgresql://",
+                "postgres://",
             ):
                 if lower.startswith(prefix):
                     return "postgresql+psycopg2://" + clean[len(prefix):]
-            if lower.startswith("postgres://"):
-                return "postgresql://" + clean[len("postgres://"):]
             return clean
         return value
 

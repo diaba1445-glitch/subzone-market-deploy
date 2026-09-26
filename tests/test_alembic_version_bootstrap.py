@@ -323,15 +323,16 @@ class TestBootstrapSQLiteSmoke:
         assert normalized == "postgresql+psycopg2://user:secret@db.railway.internal:5432/railway"
 
     def test_10_normalize_database_url_postgres(self):
-        """Legacy postgres:// must be normalized to postgresql://."""
+        """Legacy postgres:// must be normalized to postgresql+psycopg2://."""
         raw = "postgres://user:secret@db.railway.internal:5432/railway"
         normalized = bootstrap._normalize_database_url(raw)
-        assert normalized == "postgresql://user:secret@db.railway.internal:5432/railway"
+        assert normalized == "postgresql+psycopg2://user:secret@db.railway.internal:5432/railway"
 
-    def test_11_normalize_database_url_preserves_other_schemes(self):
-        """SQLite and standard PostgreSQL URLs must remain untouched."""
+    def test_11_normalize_database_url_preserves_sqlite_and_normalizes_postgresql(self):
+        """SQLite URLs must remain untouched and postgresql:// must be normalized to postgresql+psycopg2://."""
         assert bootstrap._normalize_database_url("sqlite:///./subzone.db") == "sqlite:///./subzone.db"
-        assert bootstrap._normalize_database_url("postgresql://u:p@h/d") == "postgresql://u:p@h/d"
+        assert bootstrap._normalize_database_url("sqlite://") == "sqlite://"
+        assert bootstrap._normalize_database_url("postgresql://u:p@h/d") == "postgresql+psycopg2://u:p@h/d"
         assert bootstrap._normalize_database_url("postgresql+psycopg2://u:p@h/d") == "postgresql+psycopg2://u:p@h/d"
 
     def test_12_create_engine_with_postgresql_psycopg_url_resolves_to_psycopg2(self, monkeypatch):
@@ -374,6 +375,8 @@ class TestBootstrapSQLiteSmoke:
         assert s1.database_url == "postgresql+psycopg2://user:secret@localhost:5432/subzone"
         s2 = Settings(database_url="postgresql+psycopg_async://user:secret@localhost:5432/subzone")
         assert s2.database_url == "postgresql+psycopg2://user:secret@localhost:5432/subzone"
+        s3 = Settings(database_url="postgresql://user:secret@localhost:5432/subzone")
+        assert s3.database_url == "postgresql+psycopg2://user:secret@localhost:5432/subzone"
 
     def test_17_get_database_url_main_path_with_quoted_psycopg(self, monkeypatch, capsys):
         """The exact URL path used by main() must handle quoted postgresql+psycopg:// and log driver names."""
@@ -389,6 +392,25 @@ class TestBootstrapSQLiteSmoke:
             assert engine.dialect.driver == "psycopg2"
         finally:
             engine.dispose()
+
+    def test_18_get_database_url_production_postgresql_scheme(self, monkeypatch, capsys):
+        """When DATABASE_URL is standard postgresql:// (exact production log scenario),
+
+        bootstrap must normalize it to postgresql+psycopg2:// and create engine with psycopg2.
+        """
+        monkeypatch.setenv("DATABASE_URL", "postgresql://user:secret@localhost:5432/subzone")
+        resolved_url = bootstrap._get_database_url()
+        captured = capsys.readouterr()
+        assert "[bootstrap] Database URL driver before normalization: postgresql" in captured.out
+        assert "[bootstrap] Database URL driver after normalization: postgresql+psycopg2" in captured.out
+        assert resolved_url.startswith("postgresql+psycopg2://")
+        engine = sa.create_engine(resolved_url)
+        try:
+            assert engine.dialect.name == "postgresql"
+            assert engine.dialect.driver == "psycopg2"
+        finally:
+            engine.dispose()
+
 
 
 
