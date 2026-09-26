@@ -342,16 +342,38 @@ class Settings(BaseSettings):
     def normalize_database_url(cls, value: Any) -> Any:
         """Normalize database URL schemes to the project's supported driver (psycopg2).
 
-        If DATABASE_URL specifies 'postgresql+psycopg://', normalize it to
-        'postgresql+psycopg2://' so that the existing psycopg2-binary driver is used
-        instead of requiring the uninstalled psycopg (psycopg 3) driver.
-        Also normalizes legacy 'postgres://' to 'postgresql://'.
+        If DATABASE_URL specifies 'postgresql+psycopg://' or any psycopg (v3) variant,
+        normalize it to 'postgresql+psycopg2://' so that the existing psycopg2-binary
+        driver is used instead of requiring the uninstalled psycopg (psycopg 3) driver.
+        Also normalizes legacy 'postgres://' to 'postgresql://' and strips outer quotes.
         """
         if isinstance(value, str):
-            clean = value.strip()
-            if clean.lower().startswith("postgresql+psycopg://"):
-                return "postgresql+psycopg2://" + clean[len("postgresql+psycopg://"):]
-            if clean.lower().startswith("postgres://"):
+            clean = value.strip().strip("\"'").strip()
+            if not clean:
+                return clean
+            try:
+                import sqlalchemy as _sa
+                url_obj = _sa.make_url(clean)
+                driver = url_obj.drivername.lower()
+                if "psycopg" in driver and "psycopg2" not in driver:
+                    url_obj = url_obj.set(drivername="postgresql+psycopg2")
+                    return url_obj.render_as_string(hide_password=False)
+                if driver == "postgres":
+                    url_obj = url_obj.set(drivername="postgresql")
+                    return url_obj.render_as_string(hide_password=False)
+                return url_obj.render_as_string(hide_password=False)
+            except Exception:
+                pass
+            lower = clean.lower()
+            for prefix in (
+                "postgresql+psycopg_async://",
+                "postgresql+psycopg://",
+                "postgres+psycopg_async://",
+                "postgres+psycopg://",
+            ):
+                if lower.startswith(prefix):
+                    return "postgresql+psycopg2://" + clean[len(prefix):]
+            if lower.startswith("postgres://"):
                 return "postgresql://" + clean[len("postgres://"):]
             return clean
         return value

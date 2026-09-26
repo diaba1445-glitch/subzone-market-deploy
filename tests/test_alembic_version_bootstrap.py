@@ -355,6 +355,42 @@ class TestBootstrapSQLiteSmoke:
         s = Settings(database_url="postgresql+psycopg://user:secret@localhost:5432/subzone")
         assert s.database_url == "postgresql+psycopg2://user:secret@localhost:5432/subzone"
 
+    def test_14_normalize_database_url_strips_quotes(self):
+        """URLs wrapped in double or single quotes must have quotes stripped and scheme normalized."""
+        quoted_double = '"postgresql+psycopg://user:secret@db.railway.internal:5432/railway"'
+        quoted_single = "'postgresql+psycopg://user:secret@db.railway.internal:5432/railway'"
+        assert bootstrap._normalize_database_url(quoted_double) == "postgresql+psycopg2://user:secret@db.railway.internal:5432/railway"
+        assert bootstrap._normalize_database_url(quoted_single) == "postgresql+psycopg2://user:secret@db.railway.internal:5432/railway"
+
+    def test_15_normalize_database_url_handles_async_psycopg(self):
+        """postgresql+psycopg_async:// must be normalized to synchronous postgresql+psycopg2://."""
+        raw = "postgresql+psycopg_async://user:secret@db.railway.internal:5432/railway"
+        assert bootstrap._normalize_database_url(raw) == "postgresql+psycopg2://user:secret@db.railway.internal:5432/railway"
+
+    def test_16_settings_normalizes_quoted_and_async_urls(self):
+        """Settings must strip quotes and normalize async psycopg schemes."""
+        from app.config import Settings
+        s1 = Settings(database_url='"postgresql+psycopg://user:secret@localhost:5432/subzone"')
+        assert s1.database_url == "postgresql+psycopg2://user:secret@localhost:5432/subzone"
+        s2 = Settings(database_url="postgresql+psycopg_async://user:secret@localhost:5432/subzone")
+        assert s2.database_url == "postgresql+psycopg2://user:secret@localhost:5432/subzone"
+
+    def test_17_get_database_url_main_path_with_quoted_psycopg(self, monkeypatch, capsys):
+        """The exact URL path used by main() must handle quoted postgresql+psycopg:// and log driver names."""
+        monkeypatch.setenv("DATABASE_URL", '"postgresql+psycopg://user:secret@localhost:5432/subzone"')
+        resolved_url = bootstrap._get_database_url()
+        captured = capsys.readouterr()
+        assert "[bootstrap] Database URL driver before normalization: postgresql+psycopg" in captured.out
+        assert "[bootstrap] Database URL driver after normalization: postgresql+psycopg2" in captured.out
+        # Must create engine with psycopg2 without ModuleNotFoundError
+        engine = sa.create_engine(resolved_url)
+        try:
+            assert engine.dialect.name == "postgresql"
+            assert engine.dialect.driver == "psycopg2"
+        finally:
+            engine.dispose()
+
+
 
 # ---------------------------------------------------------------------------
 

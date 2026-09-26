@@ -59,19 +59,60 @@ ALEMBIC_VERSION_TABLE = "alembic_version"
 TARGET_LENGTH = 255
 
 
+def _inspect_driver(url: str) -> str:
+    """Extract drivername/scheme safely without credentials, host, or database name."""
+    clean = url.strip().strip("\"'").strip()
+    if not clean:
+        return "<empty>"
+    try:
+        return sa.make_url(clean).drivername
+    except Exception:
+        if "://" in clean:
+            return clean.split("://", 1)[0]
+        return clean.split(":", 1)[0]
+
+
 def _normalize_database_url(url: str) -> str:
     """Normalize database URL schemes to the project's supported driver (psycopg2).
 
-    If DATABASE_URL specifies 'postgresql+psycopg://', normalize it to
-    'postgresql+psycopg2://' so that the existing psycopg2-binary driver is used
-    instead of failing on the uninstalled psycopg (psycopg 3) driver.
-    Also normalizes legacy 'postgres://' to 'postgresql://'.
+    If DATABASE_URL specifies 'postgresql+psycopg://' or any psycopg (v3) variant,
+    normalize it to 'postgresql+psycopg2://' so that the existing psycopg2-binary
+    driver is used instead of failing on the uninstalled psycopg (psycopg 3) driver.
+    Also normalizes legacy 'postgres://' to 'postgresql://' and strips outer quotes.
     """
-    clean = url.strip()
-    if clean.lower().startswith("postgresql+psycopg://"):
-        return "postgresql+psycopg2://" + clean[len("postgresql+psycopg://"):]
-    if clean.lower().startswith("postgres://"):
+    clean = url.strip().strip("\"'").strip()
+    if not clean:
+        return clean
+
+    # First attempt: parse via SQLAlchemy's make_url
+    try:
+        url_obj = sa.make_url(clean)
+        driver = url_obj.drivername.lower()
+        if "psycopg" in driver and "psycopg2" not in driver:
+            # Any psycopg3 driver: postgresql+psycopg, postgresql+psycopg_async, etc.
+            url_obj = url_obj.set(drivername="postgresql+psycopg2")
+            return url_obj.render_as_string(hide_password=False)
+        if driver == "postgres":
+            url_obj = url_obj.set(drivername="postgresql")
+            return url_obj.render_as_string(hide_password=False)
+        return url_obj.render_as_string(hide_password=False)
+    except Exception:
+        pass
+
+    # Second attempt: string/regex prefix matching
+    lower = clean.lower()
+    for prefix in (
+        "postgresql+psycopg_async://",
+        "postgresql+psycopg://",
+        "postgres+psycopg_async://",
+        "postgres+psycopg://",
+    ):
+        if lower.startswith(prefix):
+            return "postgresql+psycopg2://" + clean[len(prefix):]
+
+    if lower.startswith("postgres://"):
         return "postgresql://" + clean[len("postgres://"):]
+
     return clean
 
 
@@ -93,7 +134,14 @@ def _get_database_url() -> str:
             file=sys.stderr,
         )
         sys.exit(1)
-    return _normalize_database_url(url)
+
+    driver_before = _inspect_driver(url)
+    normalized = _normalize_database_url(url)
+    driver_after = _inspect_driver(normalized)
+    print(f"[bootstrap] Database URL driver before normalization: {driver_before}")
+    print(f"[bootstrap] Database URL driver after normalization: {driver_after}")
+    return normalized
+
 
 
 
