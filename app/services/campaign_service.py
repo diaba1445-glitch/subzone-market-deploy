@@ -41,6 +41,7 @@ from ..models import (
     User,
     utc_now,
 )
+from ..i18n import resolve_lang, t_campaign_winner_notification
 from ..state_machine import (
     CampaignEntryStatus,
     CampaignRuleType,
@@ -1336,23 +1337,22 @@ async def deliver_pending_campaign_winner_notifications(
         try:
             recipient_id = int(delivery.recipient)
             payload = delivery.payload or {}
-            campaign_title = html.escape(str(payload.get("campaign_title") or "العرض الترويجي"))
-            prize_title = html.escape(str(payload.get("prize_title") or "الجائزة"))
+            campaign_title = str(payload.get("campaign_title") or "")
+            prize_title = str(payload.get("prize_title") or "")
             prize_image_url = payload.get("prize_image_url")
             winner_id = payload.get("winner_id")
+            claim_reference = str(payload.get("claim_reference") or "")
 
-            claim_reference = html.escape(str(payload.get("claim_reference") or ""))
+            user_lang_code = db.scalar(
+                select(User.language_code).where(User.telegram_user_id == recipient_id)
+            )
+            lang = resolve_lang(user_lang_code)
 
-            message_text = (
-                f"🎉 <b>تهانينا للفائز! / Congratulations!</b>\n\n"
-                f"لقد فزت في سحب حملة \"<b>{campaign_title}</b>\"! 🏆\n"
-                f"You are one of the winners of \"<b>{campaign_title}</b>\"! 🏆\n\n"
-                f"🎁 <b>الجائزة / Prize:</b>\n"
-                f"{prize_title}\n\n"
-                f"🔖 <b>مرجع الاستلام / Claim Reference:</b>\n"
-                f"<code>{claim_reference}</code>\n\n"
-                f"يرجى التواصل مع فريق الدعم لاستلام جائزتك وتقديم كود الاستلام.\n"
-                f"Please contact our support team to claim your prize using your claim reference."
+            message_text = t_campaign_winner_notification(
+                lang=lang,
+                campaign_title=campaign_title,
+                prize_title=prize_title,
+                claim_ref=claim_reference,
             )
 
             sent_ok = False

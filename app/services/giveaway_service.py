@@ -54,6 +54,7 @@ from .giveaway_notifications import (
     enqueue_giveaway_notification,
     enqueue_giveaway_attempt_notification,
 )
+from ..i18n import resolve_lang, t_btn, t_giveaway_completed_broadcast
 
 # MVP Limits
 MIN_TICKETS = 5
@@ -1466,42 +1467,45 @@ def _run_giveaway_completion_broadcast(
             or 0
         )
 
-        gw_name_safe = html.escape(gw.name)
-        broadcast_text = (
-            "🏁 <b>انتهت فعالية السحب! | Giveaway Completed!</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"🎁 <b>الفعالية:</b> {gw_name_safe}\n"
-            f"📦 <b>الجوائز المسلمة:</b> {prizes_delivered}/{total_prizes}\n"
-            f"👥 <b>المشاركون:</b> {participants} مشارك | {entries} تذكرة\n\n"
-            "✨ <b>شكراً لمشاركتكم الرائعة! ترقبوا فعالياتنا وجوائزنا القادمة قريباً جداً 🚀</b>\n"
-            "✨ <i>Stay tuned and wait for our upcoming events and prizes!</i>"
-        )
-
         miniapp_url = settings.get_effective_miniapp_url() if settings else ""
-        buttons: list[list[Any]] = []
-        if miniapp_url:
-            buttons.append([{"text": "🛍️ فتح المتجر | Open Store", "web_app": {"url": miniapp_url}}])
-        else:
-            buttons.append([("🛍️ المتجر | Store", "store")])
-        markup = keyboard(buttons)
 
-        user_ids = list(
-            db.scalars(
-                select(User.telegram_user_id)
+        # Pre-render localized broadcast message and buttons for "ar" and "en"
+        cached_messages: dict[str, tuple[str, Any]] = {}
+        for l_code in ("ar", "en"):
+            b_text = t_giveaway_completed_broadcast(
+                lang=l_code,
+                gw_name=gw.name,
+                prizes_delivered=prizes_delivered,
+                total_prizes=total_prizes,
+                participants=participants,
+                entries=entries,
+            )
+            buttons: list[list[Any]] = []
+            if miniapp_url:
+                buttons.append([{"text": t_btn("open_store_miniapp", l_code), "web_app": {"url": miniapp_url}}])
+            else:
+                buttons.append([(t_btn("store_menu", l_code), "store")])
+            cached_messages[l_code] = (b_text, keyboard(buttons))
+
+        user_rows = list(
+            db.execute(
+                select(User.telegram_user_id, User.language_code)
                 .where(User.telegram_user_id.is_not(None))
                 .distinct()
             )
         )
-        total = len(user_ids)
+        total = len(user_rows)
 
         rate = getattr(settings, "giveaway_broadcast_rate", 25)
         sleep_interval = 1.0 / max(1, rate)
 
         tg_client = TelegramClient(settings)
 
-        for target_id in user_ids:
+        for target_id, user_lang_code in user_rows:
+            lang = resolve_lang(user_lang_code)
+            text_to_send, markup_to_send = cached_messages[lang]
             try:
-                tg_client.send_message(target_id, broadcast_text, reply_markup=markup)
+                tg_client.send_message(target_id, text_to_send, reply_markup=markup_to_send)
                 sent_count += 1
             except TelegramApiError as exc:
                 err_str = str(exc).lower()

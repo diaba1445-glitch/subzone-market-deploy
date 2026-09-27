@@ -24,6 +24,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..models import LuckAttemptNotificationSettings, LuckEventAttempt, NotificationDelivery, User
+from ..i18n import resolve_lang, t_luck_notification_lost, t_luck_notification_won
 
 if TYPE_CHECKING:
     from ..config import Settings
@@ -251,25 +252,20 @@ async def deliver_pending_luck_notifications(
         try:
             recipient_id = int(delivery.recipient)
             payload = delivery.payload or {}
-            currency = html.escape(str(payload.get("currency") or "EGP"))
+            currency = str(payload.get("currency") or "EGP")
+
+            # Resolve user's preferred language from DB
+            user_lang_code = db.scalar(
+                select(User.language_code).where(User.telegram_user_id == recipient_id)
+            )
+            lang = resolve_lang(user_lang_code)
 
             if delivery.notification_type == NOTIFICATION_TYPE_LUCK_WIN:
-                prize_amount = html.escape(str(payload.get("prize_amount") or "0.00"))
-                message_text = (
-                    f"🎉 <b>تهانينا! لقد فزت في سحب الحظ! / Congratulations! You won in the Lucky Draw!</b>\n\n"
-                    f"🎁 <b>قيمة الجائزة / Prize Amount:</b> {prize_amount} {currency}\n"
-                    f"💰 تمت إضافة المبلغ مباشرة إلى محفظتك في متجر سب زون.\n"
-                    f"The amount has been credited directly to your Subzone wallet.\n\n"
-                    f"استمتع بالتسوق معنا! / Enjoy shopping with us! ✨"
-                )
+                prize_amount = str(payload.get("prize_amount") or "0.00")
+                message_text = t_luck_notification_won(lang, prize_amount, currency)
             else:  # LUCK_EVENT_LOSS
-                tickets_burned = html.escape(str(payload.get("tickets_burned") or "0"))
-                message_text = (
-                    f"🎲 <b>حظ أوفر في المرة القادمة! / Better luck next time!</b>\n\n"
-                    f"🎟️ <b>التذاكر المستخدمة / Tickets used:</b> {tickets_burned}\n"
-                    f"استمر في التسوق لكسب المزيد من التذاكر وحاول مرة أخرى!\n"
-                    f"Keep shopping to earn more tickets and try again! 🛍️"
-                )
+                tickets_burned = int(payload.get("tickets_burned") or 0)
+                message_text = t_luck_notification_lost(lang, tickets_burned)
 
             await asyncio.to_thread(
                 sender.send_message,

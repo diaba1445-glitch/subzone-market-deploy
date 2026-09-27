@@ -116,7 +116,7 @@ class Sha7nawyPaymentProvider:
                     retry_after = int(response.headers["retry-after"])
 
                 raise ProviderRateLimitError(
-                    message="You cannot repeat the operation except after two minutes. | لا يمكن تكرار العملية إلا بعد مرور دقيقتين.",
+                    message="You cannot repeat the operation except after two minutes.",
                     retry_after_seconds=retry_after,
                     status_code=429,
                     code="SH-4030",

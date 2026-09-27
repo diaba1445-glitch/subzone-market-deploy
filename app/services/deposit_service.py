@@ -30,6 +30,7 @@ from ..pricing import money
 from ..providers.base import PaymentProvider, ProviderError, ProviderRateLimitError
 from .notifications import NotificationService
 from .wallet_service import WalletService, quantize_money
+from ..i18n import resolve_lang, t_deposit_confirmed, t_deposit_failed_notice
 
 logger = logging.getLogger(__name__)
 
@@ -198,7 +199,7 @@ class DepositService:
             if elapsed < DEPOSIT_COOLDOWN_SECONDS:
                 remaining_seconds = max(1, int(math.ceil(DEPOSIT_COOLDOWN_SECONDS - elapsed)))
                 raise DepositCooldownError(
-                    f"Please wait {remaining_seconds} seconds before creating another deposit request. | لا يمكن تكرار العملية إلا بعد مرور {remaining_seconds} ثانية.",
+                    f"Please wait {remaining_seconds} seconds before creating another deposit request.",
                     retry_after_seconds=remaining_seconds,
                 )
 
@@ -266,7 +267,7 @@ class DepositService:
                 exc,
             )
             raise DepositCooldownError(
-                message=str(exc) or "You cannot repeat the operation except after two minutes. | لا يمكن تكرار العملية إلا بعد مرور دقيقتين.",
+                message=str(exc) or "You cannot repeat the operation except after two minutes.",
                 retry_after_seconds=exc.retry_after_seconds,
             ) from exc
         except Exception as exc:
@@ -470,13 +471,8 @@ class DepositService:
             if self.notifications and deposit.customer:
                 telegram_uid = deposit.customer.telegram_user_id
                 if telegram_uid:
-                    msg = (
-                        f"⚠️ <b>لم يتم تأكيد الإيداع | Deposit Not Confirmed</b>\n"
-                        f"━━━━━━━━━━━━━━━━━━━━\n"
-                        f"💸 <b>المبلغ:</b> <code>{deposit.amount:.2f} EGP</code>\n\n"
-                        f"لم يتم خصم أي مبلغ من محفظتك.\n"
-                        f"يرجى المحاولة مرة أخرى."
-                    )
+                    user_lang = resolve_lang(deposit.customer.language_code)
+                    msg = t_deposit_failed_notice(user_lang, float(deposit.amount))
                     try:
                         self.notifications.notify_deposit(
                             telegram_user_id=telegram_uid,
@@ -541,12 +537,11 @@ class DepositService:
         if self.notifications and deposit.customer:
             telegram_uid = deposit.customer.telegram_user_id
             if telegram_uid:
-                msg = (
-                    f"✅ <b>تم إيداع الرصيد بنجاح | Deposit Confirmed</b>\n"
-                    f"━━━━━━━━━━━━━━━━━━━━\n"
-                    f"💰 <b>المبلغ المودع:</b> <code>{deposit.amount:.2f} EGP</code>\n"
-                    f"💳 <b>الرصيد المتاح بالمحفظة:</b> <code>{tx.balance_after:.2f} EGP</code>\n\n"
-                    f"⚡ يمكنك الآن استخدام رصيدك للشراء الفوري من المتجر بضغطة زر!"
+                user_lang = resolve_lang(deposit.customer.language_code)
+                msg = t_deposit_confirmed(
+                    user_lang,
+                    float(deposit.amount),
+                    balance_after=float(tx.balance_after),
                 )
                 try:
                     self.notifications.notify_deposit(

@@ -60,6 +60,7 @@ from .services.notifications import NotificationService
 from .services.orders import CheckoutError, OrderService
 from .services.promocode_service import PromoCodeService
 from .services.referral_service import ReferralService
+from .i18n import resolve_lang
 from .services.deposit_service import (
     DepositCooldownError,
     DepositConcurrentError,
@@ -2134,17 +2135,34 @@ def _deposit_to_item(
     message: str | None = None,
     cooldown_remaining_seconds: int | None = None,
 ) -> CustomerDepositItem:
-    wallet_names = {
-        "vf_cash": "فودافون كاش | Vodafone Cash",
-        "or_cash": "أورنج كاش | Orange Cash",
-        "et_cash": "اتصالات كاش | Etisalat Cash",
+    wallet_names_ar = {
+        "vf_cash": "فودافون كاش",
+        "or_cash": "أورنج كاش",
+        "et_cash": "اتصالات كاش",
     }
-    w_label = wallet_names.get(deposit.wallet_method, deposit.wallet_method)
-    instruction = (
-        f"📱 يرجى فتح هاتفك وتأكيد طلب الدفع بقيمة {deposit.amount:.2f} {deposit.currency} عبر محفظة {w_label}."
-        if deposit.status == "PENDING"
-        else (message or None)
-    )
+    wallet_names_en = {
+        "vf_cash": "Vodafone Cash",
+        "or_cash": "Orange Cash",
+        "et_cash": "Etisalat Cash",
+    }
+    user_lang = "ar"
+    if deposit.customer and getattr(deposit.customer, "language_code", None):
+        user_lang = resolve_lang(deposit.customer.language_code)
+
+    w_dict = wallet_names_ar if user_lang == "ar" else wallet_names_en
+    w_label = w_dict.get(deposit.wallet_method, deposit.wallet_method)
+    if user_lang == "ar":
+        instruction = (
+            f"📱 يرجى فتح هاتفك وتأكيد طلب الدفع بقيمة {deposit.amount:.2f} {deposit.currency} عبر محفظة {w_label}."
+            if deposit.status == "PENDING"
+            else (message or None)
+        )
+    else:
+        instruction = (
+            f"📱 Please open your phone and confirm the payment request of {deposit.amount:.2f} {deposit.currency} via {w_label}."
+            if deposit.status == "PENDING"
+            else (message or None)
+        )
     rem_cd = 0
     if cooldown_remaining_seconds is not None:
         rem_cd = cooldown_remaining_seconds

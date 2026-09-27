@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..models import NotificationDelivery, User, WithdrawalRequest
+from ..i18n import resolve_lang, t_withdrawal_notification
 
 logger = logging.getLogger(__name__)
 
@@ -252,78 +253,36 @@ def _classify_telegram_error(exc: Exception) -> tuple[bool, int]:
     return False, 0
 
 
-def _format_customer_withdrawal_message(event_type: str, payload: dict[str, Any]) -> str:
-    """Format bilingual Arabic/English customer-facing withdrawal notifications."""
-    e = html.escape
-    amount = e(str(payload.get("amount", "0.00")))
-    currency = e(str(payload.get("currency", "EGP")))
-    dest_type = e(str(payload.get("destination_type", "Wallet")))
-    dest_masked = e(str(payload.get("destination_account_masked", "—")))
-    internal_id = e(str(payload.get("internal_id", "")))
+def _format_customer_withdrawal_message(
+    event_type: str,
+    payload: dict[str, Any],
+    lang: str = "en",
+) -> str:
+    """Format customer-facing withdrawal notifications in pure single target language."""
+    amount = str(payload.get("amount", "0.00"))
+    currency = str(payload.get("currency", "EGP"))
+    dest_type = str(payload.get("destination_type", "Wallet"))
+    dest_masked = str(payload.get("destination_account_masked", "—"))
+    internal_id = str(payload.get("internal_id", ""))
 
-    if event_type == NOTIFICATION_TYPE_WITHDRAWAL_REQUESTED:
-        return (
-            f"📥 <b>تم استلام طلب السحب بنجاح</b>\n"
-            f"<b>Withdrawal Request Received</b>\n\n"
-            f"🆔 <b>المعرف / ID:</b> <code>{internal_id}</code>\n"
-            f"💰 <b>المبلغ / Amount:</b> {amount} {currency}\n"
-            f"🏦 <b>الوجهة / Destination:</b> {dest_type} ({dest_masked})\n"
-            f"📊 <b>الحالة / Status:</b> قيد المراجعة / Under Review\n\n"
-            f"سيتم مراجعة طلبك وتحويل المبلغ في أقرب وقت. ✨"
-        )
-    elif event_type == NOTIFICATION_TYPE_WITHDRAWAL_APPROVED:
-        return (
-            f"✅ <b>تمت الموافقة على طلب السحب</b>\n"
-            f"<b>Withdrawal Approved</b>\n\n"
-            f"🆔 <b>المعرف / ID:</b> <code>{internal_id}</code>\n"
-            f"💰 <b>المبلغ / Amount:</b> {amount} {currency}\n"
-            f"🏦 <b>الوجهة / Destination:</b> {dest_type} ({dest_masked})\n"
-            f"📊 <b>الحالة / Status:</b> جاري التحويل / In Processing\n\n"
-            f"يتم الآن تجهيز عملية التحويل إلى حسابك. ⏳"
-        )
-    elif event_type == NOTIFICATION_TYPE_WITHDRAWAL_PAID:
-        return (
-            f"🎉 <b>تم تحويل المبلغ بنجاح!</b>\n"
-            f"<b>Withdrawal Completed & Paid</b>\n\n"
-            f"🆔 <b>المعرف / ID:</b> <code>{internal_id}</code>\n"
-            f"💰 <b>المبلغ / Amount:</b> {amount} {currency}\n"
-            f"🏦 <b>الوجهة / Destination:</b> {dest_type} ({dest_masked})\n"
-            f"📊 <b>الحالة / Status:</b> مكتمل / Paid\n\n"
-            f"تم إرسال المبلغ إلى وجهتك المحددة. نشكرك على ثقتك بنا! 🚀"
-        )
-    elif event_type == NOTIFICATION_TYPE_WITHDRAWAL_REJECTED:
-        return (
-            f"❌ <b>تم رفض طلب السحب</b>\n"
-            f"<b>Withdrawal Request Rejected</b>\n\n"
-            f"🆔 <b>المعرف / ID:</b> <code>{internal_id}</code>\n"
-            f"💰 <b>المبلغ / Amount:</b> {amount} {currency}\n"
-            f"🏦 <b>الوجهة / Destination:</b> {dest_type} ({dest_masked})\n"
-            f"📊 <b>الحالة / Status:</b> مرفوض / Rejected\n\n"
-            f"ℹ️ تمت إعادة كامل الرصيد المحجوز إلى محفظتك في متجر سب زون."
-        )
-    elif event_type == NOTIFICATION_TYPE_WITHDRAWAL_CANCELLED:
-        return (
-            f"🚫 <b>تم إلغاء طلب السحب</b>\n"
-            f"<b>Withdrawal Cancelled</b>\n\n"
-            f"🆔 <b>المعرف / ID:</b> <code>{internal_id}</code>\n"
-            f"💰 <b>المبلغ / Amount:</b> {amount} {currency}\n"
-            f"📊 <b>الحالة / Status:</b> ملغي / Cancelled\n\n"
-            f"ℹ️ تم إلغاء الطلب بناءً على رغبتك وإعادة الرصيد إلى محفظتك."
-        )
-    elif event_type == NOTIFICATION_TYPE_WITHDRAWAL_FAILED:
-        return (
-            f"⚠️ <b>تعذر إتمام عملية السحب</b>\n"
-            f"<b>Withdrawal Processing Failed</b>\n\n"
-            f"🆔 <b>المعرف / ID:</b> <code>{internal_id}</code>\n"
-            f"💰 <b>المبلغ / Amount:</b> {amount} {currency}\n"
-            f"📊 <b>الحالة / Status:</b> غير مكتمل / Failed\n\n"
-            f"ℹ️ تمت إعادة الرصيد إلى محفظتك. يرجى مراجعة الدعم الفني للمساعدة."
-        )
-    else:
-        return (
-            f"ℹ️ <b>تحديث بخصوص طلب السحب</b>\n"
-            f"🆔 <code>{internal_id}</code> — {amount} {currency}"
-        )
+    status_map = {
+        NOTIFICATION_TYPE_WITHDRAWAL_REQUESTED: "REQUESTED",
+        NOTIFICATION_TYPE_WITHDRAWAL_APPROVED: "APPROVED",
+        NOTIFICATION_TYPE_WITHDRAWAL_PAID: "PAID",
+        NOTIFICATION_TYPE_WITHDRAWAL_REJECTED: "REJECTED",
+        NOTIFICATION_TYPE_WITHDRAWAL_CANCELLED: "CANCELLED",
+        NOTIFICATION_TYPE_WITHDRAWAL_FAILED: "FAILED",
+    }
+    status = status_map.get(event_type, event_type)
+    return t_withdrawal_notification(
+        lang=lang,
+        status=status,
+        internal_id=internal_id,
+        amount=amount,
+        currency=currency,
+        dest_type=dest_type,
+        dest_masked=dest_masked,
+    )
 
 
 def _format_high_value_alert_message(payload: dict[str, Any]) -> str:
@@ -338,14 +297,13 @@ def _format_high_value_alert_message(payload: dict[str, Any]) -> str:
     status_val = e(str(payload.get("status", "REQUESTED")))
 
     return (
-        f"🚨 <b>تنبيه عمليات: طلب سحب بمبلغ كبير | High-Value Withdrawal</b>\n\n"
-        f"🆔 <b>المعرف / Internal ID:</b> <code>{internal_id}</code>\n"
-        f"👤 <b>العميل / Customer ID:</b> <code>{customer_id}</code>\n"
-        f"💰 <b>المبلغ / Amount:</b> <b>{amount} {currency}</b>\n"
-        f"🏦 <b>الوجهة / Destination:</b> <b>{dest_type}</b> (<code>{dest_masked}</code>)\n"
-        f"📊 <b>الحالة / Status:</b> <code>{status_val}</code>\n\n"
-        f"⚠️ <b>يتطلب مراجعة واعتماد المسؤول قبل التنفيذ.</b>\n"
-        f"Requires admin verification prior to payout execution."
+        f"🚨 <b>High-Value Withdrawal Alert</b>\n\n"
+        f"🆔 <b>Internal ID:</b> <code>{internal_id}</code>\n"
+        f"👤 <b>Customer ID:</b> <code>{customer_id}</code>\n"
+        f"💰 <b>Amount:</b> <b>{amount} {currency}</b>\n"
+        f"🏦 <b>Destination:</b> <b>{dest_type}</b> (<code>{dest_masked}</code>)\n"
+        f"📊 <b>Status:</b> <code>{status_val}</code>\n\n"
+        f"⚠️ <b>Requires admin verification prior to payout execution.</b>"
     )
 
 
@@ -489,10 +447,14 @@ async def deliver_pending_withdrawal_notifications(
                 else:
                     msg_result = None
             else:
-                message_text = _format_customer_withdrawal_message(
-                    delivery.notification_type, payload
-                )
                 recipient_id = int(delivery.recipient)
+                user_lang_code = db.scalar(
+                    select(User.language_code).where(User.telegram_user_id == recipient_id)
+                )
+                lang = resolve_lang(user_lang_code)
+                message_text = _format_customer_withdrawal_message(
+                    delivery.notification_type, payload, lang=lang
+                )
                 target_client = sender or support_client
                 if not target_client:
                     logger.warning(

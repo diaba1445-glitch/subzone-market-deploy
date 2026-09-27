@@ -53,6 +53,30 @@ from .services.pricing_settings_service import PricingSettingsService
 from .services.promotions_service import DEFAULT_PROMOTIONS_TEXT, PromotionsService
 from .state_machine import OrderStatus
 from .telegram_icons import get_product_custom_emoji_id
+from .i18n import (
+    resolve_lang,
+    t_btn,
+    t_deposit_amount_prompt,
+    t_deposit_cancelled,
+    t_deposit_confirmed,
+    t_deposit_failed_notice,
+    t_deposit_init,
+    t_deposit_invalid_amount,
+    t_deposit_invalid_phone,
+    t_deposit_method_prompt,
+    t_deposit_phone_prompt,
+    t_luck_arena_screen,
+    t_market_miniapp_text,
+    t_product_deep_link,
+    t_referral_welcome_active_gw,
+    t_referral_welcome_global_gw,
+    t_referral_welcome_lucky_box,
+    t_referrer_notification_gw,
+    t_referrer_notification_lucky_box,
+    t_store_header,
+    t_tickets_screen,
+    t_wallet_dashboard,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -582,6 +606,15 @@ class TelegramBot:
         )
         return result
 
+    def _get_user_lang(self, db: Any | None, chat_id: int, user: dict | None = None) -> str:
+        if user and user.get("language_code"):
+            return resolve_lang(user["language_code"])
+        if db is not None:
+            lang_code = db.scalar(select(User.language_code).where(User.telegram_user_id == chat_id))
+            if lang_code:
+                return resolve_lang(lang_code)
+        return "en"
+
     def _handle_command(self, db, chat_id: int, user: dict, text: str) -> None:
         uid = user["id"]
         parts = text.split()
@@ -599,18 +632,18 @@ class TelegramBot:
 
         # --- Customer navigation commands ---
         if cmd in {"/market", "/app"}:
-            self._show_market_miniapp(chat_id, db)
+            self._show_market_miniapp(chat_id, db, user=user)
         elif cmd in {"/start", "/store", "/menu", "/home", "/cancel"}:
             if cmd == "/start" and len(parts) > 1 and parts[1].startswith("ref_"):
                 self._handle_referral_start(db, chat_id, user, parts[1])
             elif cmd == "/start" and len(parts) > 1 and (parts[1].startswith("prod_") or parts[1].startswith("product_")):
                 clean_id = parts[1].split("_", 1)[1]
                 if clean_id.isdigit():
-                    self._show_deep_link_product(chat_id, db, int(clean_id))
+                    self._show_deep_link_product(chat_id, db, int(clean_id), user=user)
                 else:
-                    self._show_store(chat_id, db)
+                    self._show_store(chat_id, db, user=user)
             else:
-                self._show_store(chat_id, db)
+                self._show_store(chat_id, db, user=user)
         elif cmd in {"/orders", "/myorders"}:
             self._show_orders(chat_id, db, uid)
         elif cmd == "/payments":
@@ -2894,13 +2927,14 @@ class TelegramBot:
                     "Your free chance is now available to use immediately without waiting for cooldown!"
                 )
                 miniapp_base = self.settings.get_effective_miniapp_url()
+                lang = self._get_user_lang(db, chat_id, user)
                 buttons = []
                 if miniapp_base:
                     if gw_id:
-                        buttons.append([{"text": "🎁 فتح فعالية السحب | Open Giveaway in Mini App 🚀", "web_app": {"url": f"{miniapp_base}/giveaways?id={gw_id}"}}])
+                        buttons.append([{"text": t_btn("open_active_giveaway_miniapp", lang), "web_app": {"url": f"{miniapp_base}/giveaways?id={gw_id}"}}])
                     else:
-                        buttons.append([{"text": "🎁 فتح السحوبات | Open Giveaways in Mini App 🚀", "web_app": {"url": f"{miniapp_base}/giveaways"}}])
-                    buttons.append([{"text": "🛍️ فتح المتجر | Open Store 🚀", "web_app": {"url": miniapp_base}}])
+                        buttons.append([{"text": t_btn("open_giveaways_miniapp", lang), "web_app": {"url": f"{miniapp_base}/giveaways"}}])
+                    buttons.append([{"text": t_btn("open_store_miniapp", lang), "web_app": {"url": miniapp_base}}])
                 else:
                     if gw_id:
                         buttons.append([(f"🎁 Play {gw_name_safe}", f"giveaway:{gw_id}")])
@@ -4292,10 +4326,11 @@ class TelegramBot:
     # End Phase 5C
     # ===========================================================================
 
-    def _show_deep_link_product(self, chat_id: int, db, product_id: int) -> None:
+    def _show_deep_link_product(self, chat_id: int, db, product_id: int, user: dict | None = None) -> None:
+        lang = self._get_user_lang(db, chat_id, user)
         product = db.get(Product, product_id)
         if not product or not product.store_visible or not product.is_active:
-            self._show_store(chat_id, db)
+            self._show_store(chat_id, db, user=user)
             return
 
         miniapp_url = self.settings.get_effective_miniapp_url()
@@ -4303,37 +4338,31 @@ class TelegramBot:
             separator = "&" if "?" in miniapp_url else "?"
             prod_miniapp_url = f"{miniapp_url}{separator}product_id={product.id}"
             price = resolve_final_price(product)
-            text = (
-                f"✨ <b>{product.display_name}</b>\n\n"
-                f"💰 السعر: <b>{price} {product.currency or 'EGP'}</b>\n"
-                f"⚡ التسليم: <b>فوري | Instant</b>\n\n"
-                f"👇 اضغط على الزر أدناه لفتح المنتج وإتمام الطلب في المتجر مباشرة:"
-            )
+            text = t_product_deep_link(lang, product.display_name, str(price), product.currency or 'EGP')
+            open_btn_text = f"🚀 فتح {product.display_name} في المتجر" if lang == "ar" else f"🚀 Open {product.display_name} in Store"
             buttons = [
-                [{"text": f"🚀 فتح {product.display_name} في المتجر", "web_app": {"url": prod_miniapp_url}}],
-                [("🏠 القائمة الرئيسية | Main Menu", "store")],
+                [{"text": open_btn_text, "web_app": {"url": prod_miniapp_url}}],
+                [(t_btn("main_menu", lang), "store")],
             ]
             self._send_or_edit(chat_id, None, text, keyboard(buttons))
         else:
             self._show_product(chat_id, db, product)
 
-    def _show_market_miniapp(self, chat_id: int, db, message_id: int | None = None) -> None:
+    def _show_market_miniapp(self, chat_id: int, db, message_id: int | None = None, user: dict | None = None) -> None:
+        lang = self._get_user_lang(db, chat_id, user)
         miniapp_url = self.settings.get_effective_miniapp_url()
         if miniapp_url:
-            text = (
-                "🛍️ <b>متجر ساب زون الرقمي | SubZone Market</b>\n\n"
-                "تصفح جميع الاشتراكات والخدمات الرقمية، واستفد من العروض الحصرية والدفع الفوري عبر المحافظ الإلكترونية:\n\n"
-                "👇 اضغط على الزر أدناه لفتح المتجر مباشرة داخل تليجرام:"
-            )
+            text = t_market_miniapp_text(lang)
             buttons = [
-                [{"text": "🚀 فتح المتجر | Open Market", "web_app": {"url": miniapp_url}}],
-                [("📋 تصفح القوائم", "store"), ("📦 طلباتي", "orders")],
+                [{"text": t_btn("open_market_miniapp", lang), "web_app": {"url": miniapp_url}}],
+                [(t_btn("browse_store", lang), "store"), (t_btn("my_orders", lang), "orders")],
             ]
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
         else:
-            self._show_store(chat_id, db, message_id)
+            self._show_store(chat_id, db, message_id, user=user)
 
-    def _show_store(self, chat_id: int, db, message_id: int | None = None) -> None:
+    def _show_store(self, chat_id: int, db, message_id: int | None = None, user: dict | None = None) -> None:
+        lang = self._get_user_lang(db, chat_id, user)
         settings = self.settings
         catalog = CatalogService(db, settings=settings)
         categories = catalog.list_categories()
@@ -4341,26 +4370,23 @@ class TelegramBot:
         rows = []
         miniapp_url = settings.get_effective_miniapp_url()
         if miniapp_url:
-            rows.append([{"text": "🛍️ فتح المتجر | Open Market 🚀", "web_app": {"url": miniapp_url}}])
+            rows.append([{"text": t_btn("open_market_miniapp", lang), "web_app": {"url": miniapp_url}}])
 
         if len(categories) == 1:
             cat = categories[0]
             products = catalog.list_products(cat.id)
-            rows.append([(f"🛍️ Browse All Products ({len(products)})", f"cat:{cat.id}")])
+            btn_title = f"🛍️ تصفح جميع المنتجات ({len(products)})" if lang == "ar" else f"🛍️ Browse All Products ({len(products)})"
+            rows.append([(btn_title, f"cat:{cat.id}")])
         else:
             for category in categories:
                 cat_prods = catalog.list_products(category.id)
                 rows.append([(f"📂 {category.name} ({len(cat_prods)})", f"cat:{category.id}")])
 
-        rows.append([('📦 My Orders', 'orders'), ('💳 Payment Methods', 'payments')])
-        rows.append([('🏷️ Promotions', 'offers'), ('🎁 Giveaways', 'giveaways')])
-        rows.append([('👤 My Account', 'account'), self._support_button('📞 Support')])
+        rows.append([(t_btn("my_orders", lang), 'orders'), (t_btn("payment_methods", lang), 'payments')])
+        rows.append([(t_btn("promotions", lang), 'offers'), (t_btn("giveaways", lang), 'giveaways')])
+        rows.append([(t_btn("my_account", lang), 'account'), self._support_button(t_btn("support", lang))])
 
-        text = (
-            "🛍️ SubZone Store\n\n"
-            "Premium digital subscriptions and services.\n\n"
-            "Choose what you need below:"
-        )
+        text = t_store_header(lang)
         self._send_or_edit(chat_id, message_id, text, keyboard(rows))
 
     def _show_category(
@@ -4796,6 +4822,7 @@ class TelegramBot:
 
     def _show_wallet(self, chat_id: int, db, user: Any, message_id: int | None = None) -> None:
         """Display customer SubZone Wallet summary and deep link to Mini App."""
+        lang = self._get_user_lang(db, chat_id, user if isinstance(user, dict) else None)
         telegram_uid = user.telegram_user_id if hasattr(user, "telegram_user_id") else (user.get("id") if isinstance(user, dict) else None)
         account = db.scalar(select(User).where(User.telegram_user_id == telegram_uid)) if telegram_uid else None
         wallet = None
@@ -4805,58 +4832,40 @@ class TelegramBot:
         balance_str = f"{wallet.balance:.2f}" if wallet else "0.00"
         locked_str = f"{wallet.locked_balance:.2f}" if wallet else "0.00"
 
-        text = (
-            "💼 <b>محفظة سب زون الرقمية | SubZone Wallet</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"💰 <b>الرصيد المتاح / Available:</b> <code>{balance_str} EGP</code>\n"
-            f"🔒 <b>الرصيد المعلق / Locked:</b> <code>{locked_str} EGP</code>\n\n"
-            "• استخدم رصيدك للشراء والدفع الفوري بضغطة زر.\n"
-            "• يمكنك سحب أرباحك عبر فودافون كاش أو إنستاباي أو الحساب البنكي.\n\n"
-            "⚠️ <i>لأمان حسابك، يتم إدخال بيانات السحب حصرياً داخل التطبيق المصغر الموثق.</i>\n\n"
-            "👇 اضغط أدناه لفتح المحفظة وإدارة السحوبات:"
-        )
+        text = t_wallet_dashboard(lang, balance_str, locked_str)
 
         miniapp_base = self.settings.get_effective_miniapp_url()
         buttons: list[list[Any]] = []
         if miniapp_base:
-            buttons.append([{"text": "💼 فتح المحفظة والسحب | Open Wallet 🚀", "web_app": {"url": f"{miniapp_base}/wallet"}}])
-        buttons.append([("➕ إيداع رصيد | Deposit", "wallet:deposit")])
-        buttons.append([("🛍️ المتجر | Store", "store"), ("📦 طلباتي | Orders", "orders")])
-        buttons.append([("🎟️ تذاكر الحظ | Tickets", "tickets"), self._support_button("📞 الدعم | Support")])
+            buttons.append([{"text": t_btn("open_wallet", lang), "web_app": {"url": f"{miniapp_base}/wallet"}}])
+        buttons.append([(t_btn("deposit_funds", lang), "wallet:deposit")])
+        buttons.append([(t_btn("store_menu", lang), "store"), (t_btn("my_orders", lang), "orders")])
+        lucky_tickets_btn = "🎟️ تذاكر الحظ" if lang == "ar" else "🎟️ Lucky Tickets"
+        buttons.append([(lucky_tickets_btn, "tickets"), self._support_button(t_btn("support", lang))])
 
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
     def _handle_wallet_deposit_init(self, chat_id: int, db: Any, user: Any, message_id: int | None = None) -> None:
         """Present deposit amount options (presets and custom)."""
-        text = (
-            "➕ <b>إيداع رصيد بالمحفظة | Deposit Funds</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "اختر المبلغ المراد إيداعه في محفظتك الإلكترونية:\n\n"
-            "• الحد الأدنى للإيداع: 5.00 EGP\n"
-            "• الحد الأقصى للإيداع: 10,000.00 EGP\n"
-            "• يتم الدفع عبر فودافون كاش أو أورنج كاش أو اتصالات كاش.\n"
-        )
+        lang = self._get_user_lang(db, chat_id, user if isinstance(user, dict) else None)
+        text = t_deposit_init(lang)
         buttons = [
             [("50 EGP", "wallet:dep_amt:50"), ("100 EGP", "wallet:dep_amt:100")],
             [("250 EGP", "wallet:dep_amt:250"), ("500 EGP", "wallet:dep_amt:500")],
-            [("✏️ إدخال مبلغ آخر | Custom Amount", "wallet:dep_amt:custom")],
-            [("◀️ إلغاء والعودة للمحفظة | Back", "wallet")],
+            [(t_btn("custom_amount", lang), "wallet:dep_amt:custom")],
+            [(t_btn("cancel", lang), "wallet")],
         ]
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
     def _handle_wallet_deposit_amount(self, chat_id: int, db: Any, user: Any, amt_str: str, message_id: int | None = None) -> None:
         """Handle preset selection or prompt for custom amount."""
+        lang = self._get_user_lang(db, chat_id, user if isinstance(user, dict) else None)
         uid = user.telegram_user_id if hasattr(user, "telegram_user_id") else (user.get("id") if isinstance(user, dict) else None)
         if amt_str == "custom":
             if uid:
                 self._user_states[uid] = {"action": "awaiting_deposit_amount", "created_at": time.time()}
-            text = (
-                "💰 <b>أدخل المبلغ المراد إيداعه:</b>\n"
-                "━━━━━━━━━━━━━━━━━━━━\n"
-                "أرسل المبلغ بالجنيه المصري (مثال: <code>150</code> أو <code>300.50</code>):\n\n"
-                "<i>الحد الأدنى 5 ج.م — الحد الأقصى 10,000 ج.م</i>"
-            )
-            self._send_or_edit(chat_id, message_id, text, keyboard([[("◀️ إلغاء | Cancel", "wallet")]]))
+            text = t_deposit_amount_prompt(lang)
+            self._send_or_edit(chat_id, message_id, text, keyboard([[(t_btn("cancel", lang), "wallet")]]))
             return
 
         try:
@@ -4865,32 +4874,29 @@ class TelegramBot:
             self._handle_wallet_deposit_init(chat_id, db, user, message_id)
             return
 
-        self._show_deposit_method_picker(chat_id, amt, message_id, uid=uid)
+        self._show_deposit_method_picker(chat_id, amt, message_id, uid=uid, user=user)
 
-    def _show_deposit_method_picker(self, chat_id: int, amount: Decimal, message_id: int | None = None, uid: int | None = None) -> None:
+    def _show_deposit_method_picker(self, chat_id: int, amount: Decimal, message_id: int | None = None, uid: int | None = None, user: Any = None) -> None:
         """Show payment gateway wallet network options."""
+        lang = self._get_user_lang(None, chat_id, user if isinstance(user, dict) else None)
         if uid:
             self._user_states[uid] = {
                 "action": "awaiting_deposit_method",
                 "amount": amount,
                 "created_at": time.time(),
             }
-        text = (
-            f"💳 <b>اختر شبكة الدفع للإيداع:</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"المبلغ المطلوب إيداعه: <b>{amount:.2f} EGP</b>\n\n"
-            f"اختر محفظتك الإلكترونية التي ستدفع منها:"
-        )
+        text = t_deposit_method_prompt(lang, float(amount))
         buttons = [
-            [("🔴 فودافون كاش | Vodafone Cash", f"wallet:dep_method:vf_cash:{amount}")],
-            [("🟠 أورنج كاش | Orange Cash", f"wallet:dep_method:or_cash:{amount}")],
-            [("🟢 اتصالات كاش | Etisalat Cash", f"wallet:dep_method:et_cash:{amount}")],
-            [("◀️ إلغاء | Cancel", "wallet")],
+            [(t_btn("vf_cash", lang), f"wallet:dep_method:vf_cash:{amount}")],
+            [(t_btn("or_cash", lang), f"wallet:dep_method:or_cash:{amount}")],
+            [(t_btn("et_cash", lang), f"wallet:dep_method:et_cash:{amount}")],
+            [(t_btn("cancel", lang), "wallet")],
         ]
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
     def _handle_wallet_deposit_method(self, chat_id: int, db: Any, user: Any, data_val: str, message_id: int | None = None) -> None:
         """Save method and prompt for 11-digit phone number."""
+        lang = self._get_user_lang(db, chat_id, user if isinstance(user, dict) else None)
         parts = data_val.split(":")
         method = parts[0]
         amt_val = Decimal(parts[1]) if len(parts) > 1 else Decimal("50.00")
@@ -4902,23 +4908,13 @@ class TelegramBot:
                 "method": method,
                 "created_at": time.time(),
             }
-        wallet_names = {
-            "vf_cash": "فودافون كاش",
-            "or_cash": "أورنج كاش",
-            "et_cash": "اتصالات كاش",
-        }
-        w_name = wallet_names.get(method, method)
-        text = (
-            f"📱 <b>إدخال رقم محفظة {w_name}</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"المبلغ: <b>{amt_val:.2f} EGP</b>\n\n"
-            f"يرجى إرسال رقم هاتفك المحمول المكون من 11 رقماً (مثال: <code>01012345678</code>):\n\n"
-            f"⚠️ <i>يُستخدم الرقم حصرياً لإرسال طلب تأكيد الدفع إلى هاتفك.</i>"
-        )
-        self._send_or_edit(chat_id, message_id, text, keyboard([[("◀️ إلغاء | Cancel", "wallet")]]))
+        w_name = t_btn(method, lang)
+        text = t_deposit_phone_prompt(lang, w_name, float(amt_val))
+        self._send_or_edit(chat_id, message_id, text, keyboard([[(t_btn("cancel", lang), "wallet")]]))
 
     def _handle_deposit_amount_text(self, db: Any, chat_id: int, user: Any, text: str) -> None:
         """Handle typed custom amount."""
+        lang = self._get_user_lang(db, chat_id, user if isinstance(user, dict) else None)
         uid = user.telegram_user_id if hasattr(user, "telegram_user_id") else (user.get("id") if isinstance(user, dict) else None)
         clean_str = text.strip().replace(",", ".")
         try:
@@ -4928,12 +4924,12 @@ class TelegramBot:
         except Exception:
             self.client.send_message(
                 chat_id,
-                "⚠️ مبلغ غير صحيح.\n\nيرجى إرسال رقم بين 5 و 10,000 جنيه مصري (مثال: 150):",
-                keyboard([[("◀️ إلغاء | Cancel", "wallet")]]),
+                t_deposit_invalid_amount(lang),
+                keyboard([[(t_btn("cancel", lang), "wallet")]]),
             )
             return
 
-        self._show_deposit_method_picker(chat_id, amt, uid=uid)
+        self._show_deposit_method_picker(chat_id, amt, uid=uid, user=user)
 
     def _handle_deposit_phone_text(self, db: Any, chat_id: int, user: Any, text: str, st: dict[str, Any]) -> None:
         """Process phone number entry and initiate deposit payment."""
@@ -4942,31 +4938,26 @@ class TelegramBot:
         from .services.deposit_service import DepositService
         from .providers.payment_gateway import Sha7nawyPaymentProvider
 
+        lang = self._get_user_lang(db, chat_id, user if isinstance(user, dict) else None)
         uid = user.telegram_user_id if hasattr(user, "telegram_user_id") else (user.get("id") if isinstance(user, dict) else None)
         clean_phone = re.sub(r"\D", "", text.strip())
         if len(clean_phone) != 11 or not clean_phone.startswith("01"):
             self.client.send_message(
                 chat_id,
-                "⚠️ رقم محفظة غير صحيح.\n\nيرجى إرسال رقم هاتف مصري مكون من 11 رقماً يبدأ بـ 01 (مثال: 01012345678):",
-                keyboard([[("◀️ إلغاء | Cancel", "wallet")]]),
+                t_deposit_invalid_phone(lang),
+                keyboard([[(t_btn("cancel", lang), "wallet")]]),
             )
             return
 
         self._user_states.pop(uid, None)
         account = db.scalar(select(User).where(User.telegram_user_id == uid)) if uid else None
         if not account:
-            self.client.send_message(chat_id, "⚠️ حساب المستخدم غير موجود. يرجى البدء بـ /start")
+            self.client.send_message(chat_id, "⚠️ حساب المستخدم غير موجود. يرجى البدء بـ /start" if lang == "ar" else "⚠️ User account not found. Please start with /start")
             return
 
         amount = st.get("amount", Decimal("50.00"))
         method = st.get("method", "vf_cash")
-
-        wallet_names = {
-            "vf_cash": "فودافون كاش | Vodafone Cash",
-            "or_cash": "أورنج كاش | Orange Cash",
-            "et_cash": "اتصالات كاش | Etisalat Cash",
-        }
-        w_label = wallet_names.get(method, method)
+        w_label = t_btn(method, lang)
 
         provider = Sha7nawyPaymentProvider(self.settings)
         notifications = NotificationService(db, self.client)
@@ -4983,21 +4974,38 @@ class TelegramBot:
                 provider=provider,
             )
 
-            resp_text = (
-                f"📱 <b>تم إنشاء طلب إيداع الرصيد بنجاح!</b>\n"
-                f"━━━━━━━━━━━━━━━━━━━━\n"
-                f"💰 <b>المبلغ:</b> <code>{deposit.amount:.2f} EGP</code>\n"
-                f"💳 <b>الشبكة:</b> {w_label}\n"
-                f"📱 <b>رقم المحفظة:</b> <code>{clean_phone}</code>\n"
-                f"🆔 <b>رقم العملية:</b> <code>{deposit.internal_deposit_id}</code>\n\n"
-                f"⚡ <b>الخطوة التالية:</b>\n"
-                f"ستصلك رسالة أو إشعار تأكيد على هاتفك من شبكة محفظتك. يرجى إدخال الرقم السري لتأكيد عملية التحويل.\n\n"
-                f"<i>فور تأكيدك، سيتم إضافة الرصيد إلى محفظتك تلقائياً!</i>"
-            )
-            buttons = [
-                [("🔄 التحقق من حالة الإيداع | Check Status", f"wallet:dep_refresh:{deposit.id}")],
-                [("💼 المحفظة | Wallet", "wallet"), ("🛍️ المتجر | Store", "store")],
-            ]
+            if lang == "ar":
+                resp_text = (
+                    "📱 <b>تم إنشاء طلب إيداع الرصيد بنجاح!</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    f"💰 <b>المبلغ:</b> <code>{deposit.amount:.2f} EGP</code>\n"
+                    f"💳 <b>الشبكة:</b> {w_label}\n"
+                    f"📱 <b>رقم المحفظة:</b> <code>{clean_phone}</code>\n"
+                    f"🆔 <b>رقم العملية:</b> <code>{deposit.internal_deposit_id}</code>\n\n"
+                    "⚡ <b>الخطوة التالية:</b>\n"
+                    "ستصلك رسالة أو إشعار تأكيد على هاتفك من شبكة محفظتك. يرجى إدخال الرقم السري لتأكيد عملية التحويل.\n\n"
+                    "<i>فور تأكيدك، سيتم إضافة الرصيد إلى محفظتك تلقائياً!</i>"
+                )
+                buttons = [
+                    [("🔄 التحقق من حالة الإيداع", f"wallet:dep_refresh:{deposit.id}")],
+                    [(t_btn("wallet", lang), "wallet"), (t_btn("store_menu", lang), "store")],
+                ]
+            else:
+                resp_text = (
+                    "📱 <b>Deposit Request Created Successfully!</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    f"💰 <b>Amount:</b> <code>{deposit.amount:.2f} EGP</code>\n"
+                    f"💳 <b>Provider:</b> {w_label}\n"
+                    f"📱 <b>Wallet Number:</b> <code>{clean_phone}</code>\n"
+                    f"🆔 <b>Deposit ID:</b> <code>{deposit.internal_deposit_id}</code>\n\n"
+                    "⚡ <b>Next Step:</b>\n"
+                    "You will receive a confirmation prompt on your phone from your wallet provider. Please enter your PIN to authorize the payment.\n\n"
+                    "<i>Once confirmed, your balance will be credited automatically!</i>"
+                )
+                buttons = [
+                    [("🔄 Check Status", f"wallet:dep_refresh:{deposit.id}")],
+                    [(t_btn("wallet", lang), "wallet"), (t_btn("store_menu", lang), "store")],
+                ]
             self.client.send_message(chat_id, resp_text, keyboard(buttons))
         except Exception as exc:
             from .providers.base import ProviderError
@@ -5010,9 +5018,6 @@ class TelegramBot:
                 DepositStateError,
             )
             # M5: Classify the failure for clear user messaging.
-            # Temporary = network/timeout/HTTP-5xx (status_code is None or >= 500).
-            # Business  = provider-level 4xx validation rejection.
-            # Other     = unexpected; show safe generic message.
             _is_temporary_gateway = False
             _is_business_rejection = False
             if isinstance(exc, ProviderError):
@@ -5031,23 +5036,38 @@ class TelegramBot:
                     str(exc)[:200],
                     exc_info=True,
                 )
-                error_text = (
-                    "⚠️ <b>بوابة الدفع غير متاحة مؤقتاً</b>\n"
-                    "━━━━━━━━━━━━━━━━━━━━\n"
-                    "نظام الدفع يواجه عطلاً مؤقتاً. يرجى المحاولة مرة أخرى خلال دقيقتين.\n\n"
-                    "✅ رصيدك آمن ولم يتأثر.\n\n"
-                    "<i>Payment Gateway Temporarily Unavailable. Please try again in a few minutes. "
-                    "Your wallet balance is safe and unaffected.</i>"
-                )
+                if lang == "ar":
+                    error_text = (
+                        "⚠️ <b>بوابة الدفع غير متاحة مؤقتاً</b>\n"
+                        "━━━━━━━━━━━━━━━━━━━━\n"
+                        "نظام الدفع يواجه عطلاً مؤقتاً. يرجى المحاولة مرة أخرى خلال دقيقتين.\n\n"
+                        "✅ رصيدك آمن ولم يتأثر."
+                    )
+                else:
+                    error_text = (
+                        "⚠️ <b>Payment Gateway Temporarily Unavailable</b>\n"
+                        "━━━━━━━━━━━━━━━━━━━━\n"
+                        "The payment gateway is temporarily unavailable. Please try again in 2 minutes.\n\n"
+                        "✅ Your wallet balance is safe and unaffected."
+                    )
             elif isinstance(exc, DepositCooldownError):
                 logger.warning(
                     "deposit_cooldown: customer=%s exc=%s",
                     account.id if account else "?",
                     str(exc)[:200],
                 )
-                error_text = f"⏳ {str(exc)}"
+                secs = getattr(exc, "retry_after_seconds", 60) or 60
+                if lang == "ar":
+                    error_text = f"⏳ يرجى الانتظار {secs} ثانية قبل إنشاء طلب إيداع جديد."
+                else:
+                    error_text = f"⏳ Please wait {secs} seconds before creating another deposit request."
+            elif isinstance(exc, DepositConcurrentError):
+                if lang == "ar":
+                    error_text = "❌ لديك طلب إيداع قيد الانتظار حالياً. يرجى الانتظار حتى اكتماله أو إلغاؤه قبل إنشاء طلب جديد."
+                else:
+                    error_text = "❌ You already have a pending deposit in progress. Please wait for it to complete or cancel it before creating a new one."
             elif isinstance(exc, (InvalidDepositAmountError, InvalidDepositMethodError,
-                                  InvalidDepositPhoneError, DepositConcurrentError, DepositStateError)):
+                                  InvalidDepositPhoneError, DepositStateError)):
                 logger.info(
                     "deposit_validation_rejected: customer=%s exc_type=%s exc=%s",
                     account.id if account else "?",
@@ -5063,25 +5083,29 @@ class TelegramBot:
                     str(exc)[:200],
                     exc_info=True,
                 )
-                error_text = (
-                    "❌ تعذر إنشاء طلب "
-                    "الإيداع حالياً. "
-                    "يرجى المحاولة لاحقاً "
-                    "أو التواصل مع الدعم."
-                )
+                if lang == "ar":
+                    error_text = (
+                        "❌ تعذر إنشاء طلب الإيداع حالياً. يرجى المحاولة لاحقاً أو التواصل مع الدعم."
+                    )
+                else:
+                    error_text = (
+                        "❌ Unable to create deposit request at this time. Please try again later or contact Support."
+                    )
             self.client.send_message(
                 chat_id,
                 error_text,
                 keyboard([[
-                    ("💼 المحفظة | Wallet", "wallet"),
-                    self._support_button("📞 الدعم | Support"),
+                    (t_btn("wallet", lang), "wallet"),
+                    self._support_button(t_btn("support", lang)),
                 ]]),
             )
+
     def _handle_wallet_deposit_refresh(self, chat_id: int, db: Any, user: Any, deposit_id: int, message_id: int | None = None) -> None:
         """Check status of deposit with payment gateway."""
         from .services.deposit_service import DepositService
         from .providers.payment_gateway import Sha7nawyPaymentProvider
 
+        lang = self._get_user_lang(db, chat_id, user if isinstance(user, dict) else None)
         uid = user.telegram_user_id if hasattr(user, "telegram_user_id") else (user.get("id") if isinstance(user, dict) else None)
         account = db.scalar(select(User).where(User.telegram_user_id == uid)) if uid else None
         if not account:
@@ -5094,40 +5118,58 @@ class TelegramBot:
         try:
             deposit, msg = svc.refresh_deposit_status(deposit_id, account.id, provider)
             if deposit.status == "COMPLETED":
-                text = (
-                    f"✅ <b>تم تأكيد الإيداع بنجاح!</b>\n"
-                    f"━━━━━━━━━━━━━━━━━━━━\n"
-                    f"💰 تم إضافة <b>{deposit.amount:.2f} EGP</b> إلى رصيدك.\n\n"
-                    f"⚡ يمكنك الآن الشراء مباشرة من المتجر!"
-                )
-                buttons = [[("💼 فتح المحفظة", "wallet"), ("🛍️ المتجر", "store")]]
+                text = t_deposit_confirmed(lang, float(deposit.amount))
+                buttons = [[(t_btn("open_wallet", lang), "wallet"), (t_btn("store_menu", lang), "store")]]
             elif deposit.status in {"FAILED", "CANCELLED"}:
-                text = (
-                    f"❌ <b>حالة العملية: {deposit.status}</b>\n\n"
-                    f"المبلغ: {deposit.amount:.2f} EGP\n"
-                    f"السبب: {deposit.failure_reason or 'لم يتم إتمام العملية'}"
-                )
-                buttons = [[("➕ محاولة إيداع جديدة", "wallet:deposit"), ("💼 المحفظة", "wallet")]]
+                if lang == "ar":
+                    text = (
+                        f"❌ <b>حالة العملية: {deposit.status}</b>\n\n"
+                        f"المبلغ: {deposit.amount:.2f} EGP\n"
+                        f"السبب: {deposit.failure_reason or 'لم يتم إتمام العملية'}"
+                    )
+                    buttons = [[("➕ محاولة إيداع جديدة", "wallet:deposit"), (t_btn("wallet", lang), "wallet")]]
+                else:
+                    text = (
+                        f"❌ <b>Operation Status: {deposit.status}</b>\n\n"
+                        f"Amount: {deposit.amount:.2f} EGP\n"
+                        f"Reason: {deposit.failure_reason or 'Operation was not completed'}"
+                    )
+                    buttons = [[("➕ Try Again", "wallet:deposit"), (t_btn("wallet", lang), "wallet")]]
             else:
-                text = (
-                    f"⏳ <b>الطلب لا يزال قيد الانتظار</b>\n"
-                    f"━━━━━━━━━━━━━━━━━━━━\n"
-                    f"المبلغ: <b>{deposit.amount:.2f} EGP</b>\n\n"
-                    f"يرجى التأكد من قبول الطلب وإدخال الرقم السري على هاتفك المحمول."
-                )
-                buttons = [
-                    [("🔄 إعادة التحقق | Refresh", f"wallet:dep_refresh:{deposit.id}")],
-                    [("❌ إلغاء الطلب | Cancel", f"wallet:dep_cancel:{deposit.id}")],
-                    [("💼 المحفظة | Wallet", "wallet")],
-                ]
+                if lang == "ar":
+                    text = (
+                        "⏳ <b>الطلب لا يزال قيد الانتظار</b>\n"
+                        "━━━━━━━━━━━━━━━━━━━━\n"
+                        f"المبلغ: <b>{deposit.amount:.2f} EGP</b>\n\n"
+                        "يرجى التأكد من قبول الطلب وإدخال الرقم السري على هاتفك المحمول."
+                    )
+                    buttons = [
+                        [("🔄 إعادة التحقق", f"wallet:dep_refresh:{deposit.id}")],
+                        [("❌ إلغاء الطلب", f"wallet:dep_cancel:{deposit.id}")],
+                        [(t_btn("wallet", lang), "wallet")],
+                    ]
+                else:
+                    text = (
+                        "⏳ <b>Deposit is still pending</b>\n"
+                        "━━━━━━━━━━━━━━━━━━━━\n"
+                        f"Amount: <b>{deposit.amount:.2f} EGP</b>\n\n"
+                        "Please approve the prompt and enter your PIN on your mobile phone."
+                    )
+                    buttons = [
+                        [("🔄 Refresh", f"wallet:dep_refresh:{deposit.id}")],
+                        [("❌ Cancel Request", f"wallet:dep_cancel:{deposit.id}")],
+                        [(t_btn("wallet", lang), "wallet")],
+                    ]
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
         except Exception as exc:
-            self.client.send_message(chat_id, f"⚠️ تعذر تحديث الحالة حالياً: {exc}")
+            err_msg = f"⚠️ تعذر تحديث الحالة حالياً: {exc}" if lang == "ar" else f"⚠️ Unable to update status right now: {exc}"
+            self.client.send_message(chat_id, err_msg)
 
     def _handle_wallet_deposit_cancel(self, chat_id: int, db: Any, user: Any, deposit_id: int, message_id: int | None = None) -> None:
         """Cancel a pending deposit."""
         from .services.deposit_service import DepositService
 
+        lang = self._get_user_lang(db, chat_id, user if isinstance(user, dict) else None)
         uid = user.telegram_user_id if hasattr(user, "telegram_user_id") else (user.get("id") if isinstance(user, dict) else None)
         account = db.scalar(select(User).where(User.telegram_user_id == uid)) if uid else None
         if not account:
@@ -5136,14 +5178,16 @@ class TelegramBot:
         svc = DepositService(db, self.settings)
         try:
             deposit = svc.cancel_deposit(deposit_id, account.id)
-            text = f"✅ تم إلغاء طلب الإيداع {deposit.internal_deposit_id} بنجاح."
-            buttons = [[("💼 المحفظة | Wallet", "wallet")]]
+            text = t_deposit_cancelled(lang, deposit.internal_deposit_id)
+            buttons = [[(t_btn("wallet", lang), "wallet")]]
             self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
         except Exception as exc:
-            self.client.send_message(chat_id, f"⚠️ تعذر إلغاء الطلب: {exc}")
+            err_msg = f"⚠️ تعذر إلغاء الطلب: {exc}" if lang == "ar" else f"⚠️ Unable to cancel request: {exc}"
+            self.client.send_message(chat_id, err_msg)
 
     def _show_tickets(self, chat_id: int, db, user: Any, message_id: int | None = None) -> None:
         """Display customer Lucky Tickets summary and deep link to Mini App."""
+        lang = self._get_user_lang(db, chat_id, user if isinstance(user, dict) else None)
         telegram_uid = user.telegram_user_id if hasattr(user, "telegram_user_id") else (user.get("id") if isinstance(user, dict) else None)
         account = db.scalar(select(User).where(User.telegram_user_id == telegram_uid)) if telegram_uid else None
         ticket_record = None
@@ -5152,42 +5196,35 @@ class TelegramBot:
 
         available_tickets = ticket_record.available_tickets if ticket_record else 0
 
-        text = (
-            "🎟️ <b>تذاكر الحظ والجوائز | Lucky Tickets</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"🎫 <b>رصيدك الحالي:</b> <code>{available_tickets} تذكرة</code>\n\n"
-            "✨ تكسب التذاكر عند كل عملية شراء مكتملة أو دعوة أصدقاء.\n"
-            "🎁 استخدم تذاكرك للمشاركة في سحوبات الحظ اليومية والفوز بجوائز نقدية فورية!\n\n"
-            "👇 اضغط أدناه لإدارة التذاكر أو الدخول لساحة الحظ:"
-        )
+        text = t_tickets_screen(lang, available_tickets)
 
         miniapp_base = self.settings.get_effective_miniapp_url()
         buttons: list[list[Any]] = []
         if miniapp_base:
-            buttons.append([{"text": "🎟️ تذاكر الحظ وسجل الحركات 🚀", "web_app": {"url": f"{miniapp_base}/tickets"}}])
-            buttons.append([{"text": "🎡 ساحة سحوبات الحظ | Luck Arena 🎪", "web_app": {"url": f"{miniapp_base}/luck"}}])
-        buttons.append([("💼 المحفظة", "wallet"), ("🛍️ المتجر", "store")])
+            btn_hub = "🎟️ تذاكر الحظ وسجل الحركات 🚀" if lang == "ar" else "🎟️ Tickets Hub 🚀"
+            btn_arena = "🎡 ساحة سحوبات الحظ 🎪" if lang == "ar" else "🎡 SubZone Luck Arena 🎪"
+            buttons.append([{"text": btn_hub, "web_app": {"url": f"{miniapp_base}/tickets"}}])
+            buttons.append([{"text": btn_arena, "web_app": {"url": f"{miniapp_base}/luck"}}])
+        else:
+            arena_label = "🎡 ساحة الحظ" if lang == "ar" else "🎡 Luck Arena"
+            buttons.append([(arena_label, "luck")])
+        buttons.append([(t_btn("wallet", lang), "wallet"), (t_btn("store_menu", lang), "store")])
 
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
     def _show_luck(self, chat_id: int, db, user: Any, message_id: int | None = None) -> None:
         """Display Luck Arena entry and deep link to Mini App."""
-        text = (
-            "🎡 <b>ساحة سحوبات الحظ | SubZone Luck Arena</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "مرحباً بك في ساحة سحوبات سب زون!\n\n"
-            "• شارك في السحوبات النشطة باستخدام تذاكرك.\n"
-            "• جوائز نقدية فورية تُودع مباشرة في محفظتك الإلكترونية.\n"
-            "• شفافية كاملة وسحوبات فورية وموثوقة.\n\n"
-            "👇 اضغط على الزر أدناه لدخول ساحة الحظ:"
-        )
+        lang = self._get_user_lang(db, chat_id, user if isinstance(user, dict) else None)
+        text = t_luck_arena_screen(lang)
 
         miniapp_base = self.settings.get_effective_miniapp_url()
         buttons: list[list[Any]] = []
         if miniapp_base:
-            buttons.append([{"text": "🎡 دخول ساحة الحظ | Enter Luck Arena 🚀", "web_app": {"url": f"{miniapp_base}/luck"}}])
-        buttons.append([("🎟️ رصيد تذاكري", "tickets"), ("💼 محفظتي", "wallet")])
-        buttons.append([("🛍️ العودة للمتجر", "store")])
+            arena_enter = "🎡 دخول ساحة الحظ 🚀" if lang == "ar" else "🎡 Enter Luck Arena 🚀"
+            buttons.append([{"text": arena_enter, "web_app": {"url": f"{miniapp_base}/luck"}}])
+        tickets_btn = "🎟️ رصيد تذاكري" if lang == "ar" else "🎟️ My Tickets"
+        buttons.append([(tickets_btn, "tickets"), (t_btn("wallet", lang), "wallet")])
+        buttons.append([(t_btn("store_menu", lang), "store")])
 
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
@@ -6343,6 +6380,8 @@ class TelegramBot:
                         )
 
                 miniapp_base = self.settings.get_effective_miniapp_url()
+                referee_lang = self._get_user_lang(db, chat_id, user)
+                referrer_lang = resolve_lang(referrer_user.language_code) if referrer_user else "en"
 
                 if is_giveaway_mode and active_gw:
                     gw_name_safe = html.escape(active_gw.name)
@@ -6354,150 +6393,108 @@ class TelegramBot:
                         prize_details = f"{active_gw.winner_count}x {active_gw.prize_type.capitalize()} Prize"
                     prize_details_safe = html.escape(prize_details)
 
-                    if reward_credited:
-                        welcome_text = (
-                            "🎉 <b>مرحباً بك في سب زون ماركت! | Welcome to SubZone Market!</b>\n"
-                            "━━━━━━━━━━━━━━━━━━━━\n"
-                            f"👋 انضممت عبر دعوة من:\n"
-                            f"You joined via an invitation from:\n"
-                            f"<b>{referrer_display_safe}</b>\n\n"
-                            "🎁 <b>حصلت أنت وصديقك على تذكرة سحب مجانية!</b>\n"
-                            "🎁 <b>You and your friend each received 1 Free Giveaway Ticket!</b>\n\n"
-                            f"🎟 <b>الفعالية النشطة | Active campaign:</b>\n"
-                            f"<b>{gw_name_safe}</b>\n\n"
-                            f"🎁 <b>الجائزة | Prize:</b>\n"
-                            f"<b>{prize_details_safe}</b>\n\n"
-                            "✅ <b>تم شحن التذكرة وهي جاهزة لاختيار رقمك الآن!</b>\n"
-                            "✅ <b>Ticket credited and ready to pick!</b>"
-                        )
-                    else:
-                        welcome_text = (
-                            "🎉 <b>مرحباً بك في سب زون ماركت! | Welcome to SubZone Market!</b>\n"
-                            "━━━━━━━━━━━━━━━━━━━━\n"
-                            f"👋 انضممت عبر دعوة من:\n"
-                            f"You joined via an invitation from:\n"
-                            f"<b>{referrer_display_safe}</b>\n\n"
-                            f"🎟 <b>الفعالية النشطة | Active campaign:</b>\n"
-                            f"<b>{gw_name_safe}</b>\n\n"
-                            f"🎁 <b>الجائزة | Prize:</b>\n"
-                            f"<b>{prize_details_safe}</b>\n\n"
-                            "✨ تصفح فعالياتنا ومتجرنا للحصول على تذاكر وجوائز قيمة!"
-                        )
+                    welcome_text = t_referral_welcome_active_gw(
+                        referee_lang,
+                        referrer_display_safe,
+                        gw_name_safe,
+                        prize_details_safe,
+                        reward_credited,
+                    )
 
                     referee_btns = []
                     if miniapp_base:
-                        referee_btns.append([{"text": "🎁 فتح فعالية السحب | Open Giveaway in Mini App 🚀", "web_app": {"url": f"{miniapp_base}/giveaways?id={active_gw.id}"}}])
-                        referee_btns.append([{"text": "🛍️ فتح المتجر | Open Store 🚀", "web_app": {"url": miniapp_base}}])
+                        referee_btns.append([{"text": t_btn("open_active_giveaway_miniapp", referee_lang), "web_app": {"url": f"{miniapp_base}/giveaways?id={active_gw.id}"}}])
+                        referee_btns.append([{"text": t_btn("open_store_miniapp", referee_lang), "web_app": {"url": miniapp_base}}])
                     else:
-                        referee_btns.append([(f"🎟 Pick Lucky Number — {active_gw.name}", f"giveaway:{active_gw.id}")])
-                        referee_btns.append([("🛍️ Browse Store", "store")])
+                        referee_btns.append([(f"🎟 {t_btn('pick_lucky_number', referee_lang)} — {active_gw.name}", f"giveaway:{active_gw.id}")])
+                        referee_btns.append([(t_btn("browse_store", referee_lang), "store")])
                     self.client.send_message(chat_id, welcome_text, reply_markup=keyboard(referee_btns))
 
                     # Referrer notification
                     try:
-                        friend_tag = f"@{user.get('username')}" if user.get("username") else (user.get("first_name") or "A friend")
+                        friend_tag = f"@{user.get('username')}" if user.get("username") else (user.get("first_name") or ("صديق" if referrer_lang == "ar" else "A friend"))
                         referrer_btns = []
                         if miniapp_base:
-                            referrer_btns.append([{"text": "🎁 فتح فعالية السحب | Open Giveaway in Mini App 🚀", "web_app": {"url": f"{miniapp_base}/giveaways?id={active_gw.id}"}}])
-                            referrer_btns.append([{"text": "👥 Referrals Hub", "web_app": {"url": f"{miniapp_base}/account"}}])
+                            referrer_btns.append([{"text": t_btn("open_active_giveaway_miniapp", referrer_lang), "web_app": {"url": f"{miniapp_base}/giveaways?id={active_gw.id}"}}])
+                            referrer_btns.append([{"text": t_btn("referral_hub", referrer_lang), "web_app": {"url": f"{miniapp_base}/account"}}])
                         else:
-                            referrer_btns.append([(f"🎟 Pick Lucky Number — {active_gw.name}", f"giveaway:{active_gw.id}")])
-                            referrer_btns.append([("👥 Referrals Hub", "referral_hub")])
+                            referrer_btns.append([(f"🎟 {t_btn('pick_lucky_number', referrer_lang)} — {active_gw.name}", f"giveaway:{active_gw.id}")])
+                            referrer_btns.append([(t_btn("referral_hub", referrer_lang), "referral_hub")])
 
-                        earned_note = (
-                            f"🎁 <b>حصلتما معاً على تذكرة سحب مجانية في:</b>\n"
-                            f"You both earned 1 free ticket chance in: 🎁 <b>{gw_name_safe}</b>!\n\n"
-                        ) if reward_credited else ""
+                        referrer_msg = t_referrer_notification_gw(
+                            referrer_lang,
+                            friend_tag,
+                            gw_name_safe,
+                            reward_credited,
+                        )
 
                         self.client.send_message(
                             referrer_tg_id,
-                            f"🎉 <b>صديق جديد انضم لدعوتك! | New Referral!</b>\n\n"
-                            f"انضم صديقك {friend_tag} عبر رابط دعوتك الخاص!\n"
-                            f"Your friend {friend_tag} just joined SubZone via your invite link!\n\n"
-                            f"{earned_note}"
-                            "افتح الفعالية لاختيار رقمك وتأكيد مشاركتك 🚀",
+                            referrer_msg,
                             reply_markup=keyboard(referrer_btns),
                         )
                     except Exception:
                         pass
                 elif is_giveaway_mode:
-                    # Global Giveaway mode, but no campaign currently active
-                    if reward_credited:
-                        welcome_text = (
-                            "🎉 <b>مرحباً بك في سب زون ماركت! | Welcome to SubZone Market!</b>\n"
-                            "━━━━━━━━━━━━━━━━━━━━\n"
-                            f"👋 انضممت عبر دعوة من:\n"
-                            f"You joined via an invitation from:\n"
-                            f"<b>{referrer_display_safe}</b>\n\n"
-                            "🎁 <b>حصلت أنت وصديقك على تذكرة سحب عامة مجانية!</b>\n"
-                            "🎁 <b>You and your friend each received 1 Global Free Giveaway Ticket!</b>\n\n"
-                            "✅ <b>تم شحن التذكرة في حسابك!</b>\n"
-                            "✅ <b>Ticket credited to your account!</b>\n"
-                            "تذكرتك محفوظة ويمكنك استخدامها فور بدء السحب القادم 🚀\n"
-                            "Your ticket is saved and can be used on any upcoming giveaway 🚀"
-                        )
-                    else:
-                        welcome_text = (
-                            "🎉 <b>مرحباً بك في سب زون ماركت! | Welcome to SubZone Market!</b>\n"
-                            "━━━━━━━━━━━━━━━━━━━━\n"
-                            f"👋 انضممت عبر دعوة من:\n"
-                            f"You joined via an invitation from:\n"
-                            f"<b>{referrer_display_safe}</b>\n\n"
-                            "Welcome to SubZone! Browse our store and events to get started:"
-                        )
-
+                    welcome_text = t_referral_welcome_global_gw(
+                        referee_lang,
+                        referrer_display_safe,
+                        reward_credited,
+                    )
                     referee_btns = []
                     if miniapp_base:
-                        referee_btns.append([{"text": "🎁 فتح السحوبات | Open Giveaways in Mini App 🚀", "web_app": {"url": f"{miniapp_base}/giveaways"}}])
-                        referee_btns.append([{"text": "🛍️ فتح المتجر | Open Store 🚀", "web_app": {"url": miniapp_base}}])
+                        referee_btns.append([{"text": t_btn("open_giveaways_miniapp", referee_lang), "web_app": {"url": f"{miniapp_base}/giveaways"}}])
+                        referee_btns.append([{"text": t_btn("open_store_miniapp", referee_lang), "web_app": {"url": miniapp_base}}])
                     else:
-                        referee_btns.append([("🎁 View Giveaways", "giveaways")])
-                        referee_btns.append([("🛍️ Browse Store", "store")])
+                        referee_btns.append([(t_btn("view_giveaways", referee_lang), "giveaways")])
+                        referee_btns.append([(t_btn("browse_store", referee_lang), "store")])
                     self.client.send_message(chat_id, welcome_text, reply_markup=keyboard(referee_btns))
 
                     try:
-                        friend_tag = f"@{user.get('username')}" if user.get("username") else (user.get("first_name") or "A friend")
-                        earned_note = (
-                            "🎁 <b>حصلتما معاً على تذكرة سحب عامة مجانية!</b>\n"
-                            "You both earned 1 Global Free Ticket Chance in our Giveaway System!\n\n"
-                        ) if reward_credited else ""
+                        friend_tag = f"@{user.get('username')}" if user.get("username") else (user.get("first_name") or ("صديق" if referrer_lang == "ar" else "A friend"))
+                        referrer_msg = t_referrer_notification_gw(
+                            referrer_lang,
+                            friend_tag,
+                            None,
+                            reward_credited,
+                        )
+                        referrer_btns = []
+                        if miniapp_base:
+                            referrer_btns.append([{"text": t_btn("open_giveaways_miniapp", referrer_lang), "web_app": {"url": f"{miniapp_base}/giveaways"}}])
+                            referrer_btns.append([{"text": t_btn("referral_hub", referrer_lang), "web_app": {"url": f"{miniapp_base}/account"}}])
+                        else:
+                            referrer_btns.append([(t_btn("view_giveaways", referrer_lang), "giveaways")])
+                            referrer_btns.append([(t_btn("referral_hub", referrer_lang), "referral_hub")])
                         self.client.send_message(
                             referrer_tg_id,
-                            f"🎉 <b>صديق جديد انضم لدعوتك! | New Referral!</b>\n\n"
-                            f"انضم صديقك {friend_tag} عبر رابط دعوتك الخاص!\n"
-                            f"Your friend {friend_tag} just joined SubZone via your invite link!\n\n"
-                            f"{earned_note}"
-                            "Use it on any giveaway in /referral.",
+                            referrer_msg,
+                            reply_markup=keyboard(referrer_btns),
                         )
                     except Exception:
                         pass
                 else:
-                    welcome_text = (
-                        "🎉 <b>مرحباً بك في سب زون ماركت! | Welcome to SubZone Market!</b>\n"
-                        "━━━━━━━━━━━━━━━━━━━━\n"
-                        f"👋 انضممت عبر دعوة من:\n"
-                        f"You joined via an invitation from:\n"
-                        f"<b>{referrer_display_safe}</b>\n\n"
-                        "Complete your first purchase to unlock exclusive Gold Lucky Boxes for both you and your friend!\n\n"
-                        "Browse our catalog below to get started."
+                    welcome_text = t_referral_welcome_lucky_box(
+                        referee_lang,
+                        referrer_display_safe,
                     )
                     referee_btns = []
                     if miniapp_base:
-                        referee_btns.append([{"text": "🛍️ فتح المتجر | Open Store 🚀", "web_app": {"url": miniapp_base}}])
+                        referee_btns.append([{"text": t_btn("open_store_miniapp", referee_lang), "web_app": {"url": miniapp_base}}])
                     self.client.send_message(chat_id, welcome_text, reply_markup=keyboard(referee_btns) if referee_btns else None)
                     try:
-                        friend_tag = f"@{user.get('username')}" if user.get("username") else (user.get("first_name") or "A friend")
-                        earned_msg = "You earned <b>1 Silver Lucky Box 🥈</b>!\n\n" if status == "SUCCESS" else ""
+                        friend_tag = f"@{user.get('username')}" if user.get("username") else (user.get("first_name") or ("صديق" if referrer_lang == "ar" else "A friend"))
+                        referrer_msg = t_referrer_notification_lucky_box(
+                            referrer_lang,
+                            friend_tag,
+                            earned_box=(status == "SUCCESS"),
+                        )
                         self.client.send_message(
                             referrer_tg_id,
-                            f"🎉 <b>New Referral!</b>\n\n"
-                            f"Your friend {friend_tag} just joined SubZone via your invite link!\n"
-                            f"{earned_msg}"
-                            "Open /referral to check your rewards!",
+                            referrer_msg,
                         )
                     except Exception:
                         pass
-        self._show_store(chat_id, db)
+        self._show_store(chat_id, db, user=user)
 
     def _show_referral_hub(self, chat_id: int, db, user: dict, message_id: int | None = None) -> None:
         """Display the customer referral dashboard and available lucky boxes."""

@@ -93,7 +93,7 @@ def test_command_wallet_deep_link(bot_and_client):
     """/wallet command displays wallet balance and provides Mini App deep link."""
     bot, mock_client, session, settings = bot_and_client
 
-    user = {"id": 777888999, "first_name": "TelegramCustomer"}
+    user = {"id": 777888999, "first_name": "TelegramCustomer", "language_code": "ar"}
     bot._handle_command(session, chat_id=777888999, user=user, text="/wallet")
 
     mock_client.send_message.assert_called_once()
@@ -123,7 +123,7 @@ def test_command_tickets_deep_link(bot_and_client):
     """/tickets command displays tickets balance and provides Mini App deep link."""
     bot, mock_client, session, settings = bot_and_client
 
-    user = {"id": 777888999, "first_name": "TelegramCustomer"}
+    user = {"id": 777888999, "first_name": "TelegramCustomer", "language_code": "ar"}
     bot._handle_command(session, chat_id=777888999, user=user, text="/tickets")
 
     mock_client.send_message.assert_called_once()
@@ -151,7 +151,7 @@ def test_command_luck_deep_link(bot_and_client):
     """/luck command displays Luck Arena introduction and provides Mini App deep link."""
     bot, mock_client, session, settings = bot_and_client
 
-    user = {"id": 777888999, "first_name": "TelegramCustomer"}
+    user = {"id": 777888999, "first_name": "TelegramCustomer", "language_code": "ar"}
     bot._handle_command(session, chat_id=777888999, user=user, text="/luck")
 
     mock_client.send_message.assert_called_once()
