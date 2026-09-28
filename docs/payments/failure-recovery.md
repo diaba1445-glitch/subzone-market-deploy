@@ -19,8 +19,9 @@
 
 ## 2. Gateway Timeout Recovery
 
-- During `POST /api/payment/create`:
+- During `POST /api/v2/payment/create`:
   - If the gateway HTTP request times out (`httpx.TimeoutException` after 20 seconds), the order transitions to `FAILED` with `failure_reason = "gateway_timeout"`.
+  - If the gateway returns code `SH-4030` (cooldown active within 2 minutes), `ProviderRateLimitError` is raised with a localized message informing the user to wait before requesting another transfer target.
   - The customer is notified: `⚠️ تعذر الاتصال ببوابة الدفع حالياً. يرجى المحاولة بعد قليل.`
   - No orphaned payment record is locked.
 

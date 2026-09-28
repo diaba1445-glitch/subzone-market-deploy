@@ -10,7 +10,7 @@ This document details all background tasks executed within `app/jobs.py:run_peri
 | :--- | :--- | :--- | :--- |
 | **Multi-Provider Catalog Sync** | Every `CATALOG_SYNC_SECONDS` (900s) | `Provider.is_active == True` | Ingests supplier products into `ResourceProduct` and stages `CatalogChange` diffs for admin review. |
 | **Fulfillment Poller** | Every `FULFILLMENT_POLL_SECONDS` (60s) | `Order.status IN ('FULFILLMENT_PENDING', 'FULFILLMENT_PROCESSING') LIMIT 100` | Re-checks pending supplier orders or dispatches newly confirmed orders to suppliers. |
-| **Payment Confirmation Poller** | Every `FULFILLMENT_POLL_SECONDS` (60s) | `Payment.status == 'PENDING' AND gateway_transaction_id IS NOT NULL LIMIT 100` | Queries `GET /api/payment/info/{id}` to detect wallet transfers completed without webhook delivery. |
+| **Payment Confirmation Poller** | Every `FULFILLMENT_POLL_SECONDS` (60s) | `Payment.status == 'PENDING' AND (gateway_reference IS NOT NULL OR gateway_transaction_id IS NOT NULL) LIMIT 100` | Queries `GET /api/v2/payment/info/{reference}` to detect wallet transfers completed without webhook delivery. |
 | **Giveaway Lifecycle Sync** | Every 60s | `Giveaway.status IN ('SCHEDULED', 'ACTIVE')` | Transitions `SCHEDULED` giveaways to `ACTIVE` when `starts_at <= now()`, and `ACTIVE` to `ENDED` when `ends_at <= now()`. |
 | **Campaign Lifecycle Sync** | Every 60s | `Campaign.status IN ('SCHEDULED', 'ACTIVE', 'ENDED')` | Activates scheduled campaigns, terminates expired campaigns, and triggers `auto_draw_on_end` raffle draws. |
 | **Campaign Winner Dispatcher** | Every 60s | `CampaignWinner.notified_at IS NULL` | Sends celebratory winning notifications and claim references to winners via Telegram. |

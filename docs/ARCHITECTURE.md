@@ -36,16 +36,16 @@ Important unique keys include the internal order ID, payment idempotency key, ga
 
 ## Payment integration boundary
 
-The supplied Sha7nawy collection documents:
+The Sha7nawy Gate V2 specification documents:
 
-- `POST /api/payment/create` using the public key in the `Authorization` header;
-- `POST /api/payment/confirm` using the public key;
-- `GET /api/payment/info/{transaction_id}` using the secret key;
-- wallet methods `vf_cash`, `or_cash`, and `et_cash`;
-- amount bounds of 5–10,000;
-- webhook payloads with transaction ID/reference/status and no documented signature header.
+- `POST /api/v2/payment/create` using the public key in the `Authorization` header (body includes `order_id`, `number`, `amount`, `method`, `customer_name`, `description`, `webhook_url`);
+- `POST /api/v2/payment/confirm` using the public key with body `{"reference": reference}`;
+- `GET /api/v2/payment/info/{reference}` using the secret key in the `Authorization` header;
+- wallet methods `vf_cash`, `or_cash`, `et_cash`, `we_pay`, and `instapay`;
+- rate-limit cooldown code `SH-4030` handling (2-minute window);
+- webhook payloads signed with HMAC-SHA256 in header `x-sha7nawy-signature-256` (verified against `PAYMENT_GATEWAY_SECRET_KEY`), carrying delivery idempotency via `x-sha7nawy-delivery`.
 
-The implementation therefore verifies webhook claims by querying the gateway's documented status endpoint with the server-only secret key and matching the order reference, amount, currency assumptions, and transaction identity. No undocumented HMAC algorithm or endpoint is invented. If the gateway later supplies a signed-webhook contract, the authenticator can be replaced behind the provider boundary.
+The implementation verifies webhook claims by validating the HMAC signature, enforcing event and delivery idempotency, and querying the gateway status endpoint `GET /api/v2/payment/info/{reference}` with the server-only secret key to match the reference, amount, and transaction status before any order or wallet balance mutations occur.
 
 ## Supplier integration boundary
 

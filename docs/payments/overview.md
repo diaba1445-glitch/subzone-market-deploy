@@ -8,7 +8,7 @@ The Subzone Payment Subsystem is engineered around financial precision, tamper-p
 [ Customer Checkout ]
          │
          ▼
-[ Payment Creation: POST /api/payment/create (Public Key) ]
+[ Payment Creation: POST /api/v2/payment/create (Public Key) ]
          │
          ▼
 [ Transfer Instructions Rendered to Customer ]
@@ -22,7 +22,7 @@ The Subzone Payment Subsystem is engineered around financial precision, tamper-p
 └───────────────────────────┬────────────────────────────┘
                             │
                             ▼
-[ Status Verification via GET /api/payment/info/{id} (Secret Key) ]
+[ Status Verification via GET /api/v2/payment/info/{reference} (Secret Key) ]
                             │
                             ▼
       [ Match Amount, Reference, and "completed" Status ]
@@ -42,6 +42,6 @@ The Subzone Payment Subsystem is engineered around financial precision, tamper-p
    - `PaymentEvent.event_id` ensures identical webhooks delivered multiple times do not repeat financial mutations.
 4. **Status Verification Over HTTP**:
    - The system never trusts unauthenticated webhook payloads.
-   - All status claims are corroborated by calling `GET /api/payment/info/{transaction_id}` using the server-only `PAYMENT_GATEWAY_SECRET_KEY`.
+   - All status claims are corroborated by calling `GET /api/v2/payment/info/{reference}` using the server-only `PAYMENT_GATEWAY_SECRET_KEY`.
 5. **PII Masking**:
    - Customer mobile wallet numbers are scrubbed from memory immediately after payment creation. Only the last 4 digits are persisted (`Payment.wallet_number_last4`).

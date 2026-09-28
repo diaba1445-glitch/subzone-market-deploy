@@ -68,7 +68,7 @@ The Subzone platform establishes five distinct trust domains with strict perimet
 
 ### 3.2 Sensitive Data Redaction
 1. **Wallet Numbers**:
-   - Customer mobile wallet numbers are used in memory solely during the initial `POST /api/payment/create` call.
+   - Customer mobile wallet numbers are used in memory solely during the initial `POST /api/v2/payment/create` call.
    - The database stores only the last 4 digits: `Payment.wallet_number_last4` (`String(4)`).
 2. **Digital Activation Codes & Credentials**:
    - Delivery codes returned by suppliers (`codes[]`) are stored in `SupplierOrder.delivery_result` and `Order.delivery_result`.

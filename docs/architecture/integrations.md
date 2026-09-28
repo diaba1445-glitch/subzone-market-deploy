@@ -4,7 +4,7 @@
 
 | Integration | Type | Protocol | Auth Mechanism | Endpoints Used | Timeout | Failure Recovery Strategy |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Sha7nawy Gateway** | Payment Gateway | HTTPS REST | Public Key (`Authorization`) & Secret Key | `POST /api/payment/create`<br>`POST /api/payment/confirm`<br>`GET /api/payment/info/{id}` | 20s | Status verification polling, idempotent webhooks, fail-closed fee protection |
+| **Sha7nawy Gateway (V2)** | Payment Gateway | HTTPS REST | Public Key (`Authorization`) & Secret Key | `POST /api/v2/payment/create`<br>`POST /api/v2/payment/confirm`<br>`GET /api/v2/payment/info/{reference}` | 20s | Status verification polling, idempotent webhooks, fail-closed fee protection |
 | **InsightX Store** (Provider A) | Supplier API | HTTPS REST | `Authorization: Bearer <KEY>` | `GET /api/v1/health`<br>`GET /api/v1/products`<br>`GET /api/v1/balance`<br>`POST /api/v1/orders`<br>`GET /api/v1/orders/{id}` | 20s | Synchronous Model A code capture, balance preflight, review escalation |
 | **Reseller API** (Provider B) | Supplier API | HTTPS REST | `Authorization: Bearer rsk_<KEY>` | `GET /v1/products`<br>`GET /v1/me`<br>`POST /v1/orders`<br>`GET /v1/orders/{id}` | 20s | Currency exchange rate guard, balance preflight, review escalation |
 | **Telegram Bot API (Store)** | Messaging & Bot Platform | HTTPS REST | Bot Token in URL path | `getUpdates`, `sendMessage`, `sendPhoto`, `editMessageText`, `answerCallbackQuery`, `setMyCommands` | 25s (long poll) | Exponential backoff retry, HTML entity sanitization |
@@ -12,39 +12,41 @@
 
 ---
 
-## 2. Sha7nawy Payment Gateway
+## 2. Sha7nawy Payment Gateway (V2)
 
 ### 2.1 Technical Profile
 - **Base URL**: Configured via `PAYMENT_GATEWAY_BASE_URL`.
+- **API Version**: V2 (`/api/v2/payment/...`).
 - **Supported Methods**: Egyptian mobile wallets (`vf_cash` = Vodafone Cash, `or_cash` = Orange Cash, `et_cash` = Etisalat Cash).
 - **Transaction Floor & Ceiling**: Default bounds are 5 EGP to 10,000 EGP.
 - **Credential Separation**:
-  - `PAYMENT_GATEWAY_PUBLIC_KEY`: Used exclusively for `POST /create` and `POST /confirm`.
-  - `PAYMENT_GATEWAY_SECRET_KEY`: Used exclusively server-to-server for `GET /info/{transaction_id}`.
+  - `PAYMENT_GATEWAY_PUBLIC_KEY`: Used exclusively for `POST /api/v2/payment/create` and `POST /api/v2/payment/confirm`.
+  - `PAYMENT_GATEWAY_SECRET_KEY`: Used exclusively server-to-server for `GET /api/v2/payment/info/{reference}` and HMAC webhook signature verification (`x-sha7nawy-signature-256`).
 
-### 2.2 Payment Creation Request
+### 2.2 Payment Creation Request (V2)
 ```http
-POST /api/payment/create HTTP/1.1
+POST /api/v2/payment/create HTTP/1.1
 Host: <gateway_host>
-Authorization: Bearer <PUBLIC_KEY>
+Authorization: <PUBLIC_KEY>
 Content-Type: application/json
 
 {
-  "wallet_number": "01012345678",
+  "order_id": "SZ-ORD-1234",
+  "number": "01012345678",
   "amount": 150.00,
   "method": "vf_cash",
-  "client": "Telegram User 12345678",
-  "details": "Order #SZ-ORD-1234",
+  "customer_name": "12345678",
+  "description": "Order #SZ-ORD-1234",
   "webhook_url": "https://api.subzone.store/webhooks/payment"
 }
 ```
 
-### 2.3 Status Verification Over HTTP (GAP 1 Mitigation)
-Because the Sha7nawy API does not provide a standard signed HMAC webhook specification in all gateway tiers, the Subzone payment service implements mandatory **status verification**:
-1. When a webhook arrives at `/webhooks/payment`, the internal event payload is saved to `PaymentEvent`.
-2. The service immediately makes an authenticated server-to-server call:
-   `GET /api/payment/info/{transaction_id}` using `PAYMENT_GATEWAY_SECRET_KEY`.
-3. The order state transitions to `PAYMENT_CONFIRMED` **only** if the verified status from `/info` is `completed` AND the verified amount matches `Order.customer_amount`.
+### 2.3 Status Verification Over HTTP (V2)
+The Subzone payment service implements mandatory V2 **status verification**:
+1. When a webhook arrives at `/webhooks/payment`, the HMAC signature in `x-sha7nawy-signature-256` is validated using `PAYMENT_GATEWAY_SECRET_KEY`, and the payload is saved to `PaymentEvent`.
+2. The service makes an authenticated server-to-server call:
+   `GET /api/v2/payment/info/{reference}` using `PAYMENT_GATEWAY_SECRET_KEY`.
+3. The order state transitions to `PAYMENT_CONFIRMED` **only** if the verified status from `/info` is `completed`, verified reference matches, AND the verified amount matches `Order.customer_amount`.
 
 ---
 

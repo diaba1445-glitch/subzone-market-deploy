@@ -106,7 +106,7 @@ This registry documents all core business invariants, operational constraints, a
 ---
 
 ### BR-011: Status-Verified Payment Confirmation
-- **Description**: Incoming payment claims must be verified by making an authenticated HTTP request to `GET /api/payment/info/{transaction_id}` using `PAYMENT_GATEWAY_SECRET_KEY`. The payment is confirmed only if the gateway responds with status `completed` and the verified amount matches the order total.
+- **Description**: Incoming payment claims must be verified by making an authenticated HTTP request to `GET /api/v2/payment/info/{reference}` using `PAYMENT_GATEWAY_SECRET_KEY`. The payment is confirmed only if the gateway responds with status `completed` and the verified amount matches the order total.
 - **Code Location**: `app/services/payments.py:verify_transaction_status()`.
 - **Entities Involved**: `Payment`, `Order`.
 - **Consequences**: Prevents forged or spoofed webhook payloads from marking orders as paid.

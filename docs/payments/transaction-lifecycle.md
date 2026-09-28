@@ -24,7 +24,7 @@ Subzone implements active redundancy to guarantee transactions are processed pro
 | Channel | Execution Mechanism | Latency | Reliability Considerations |
 | :--- | :--- | :--- | :--- |
 | **Channel 1: Webhook** | `POST /webhooks/payment` | Real-time (instant) | Subject to network dropouts or gateway webhook delivery backlog. |
-| **Channel 2: Polling Loop** | `app/jobs.py` (every 60s) | Max 60 seconds | Catches any transactions where webhooks were delayed or dropped. Queries `GET /api/payment/info/{id}` for all pending payments. |
+| **Channel 2: Polling Loop** | `app/jobs.py` (every 60s) | Max 60 seconds | Catches any transactions where webhooks were delayed or dropped. Queries `GET /api/v2/payment/info/{reference}` for all pending payments. |
 
 ---
 

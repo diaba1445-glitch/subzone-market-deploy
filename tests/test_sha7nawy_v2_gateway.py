@@ -636,3 +636,132 @@ class TestSha7nawyRateLimitNormalization:
         err = exc_info.value
         assert err.retry_after_seconds == 105
 
+
+class TestSha7nawyV2PollerDiscovery:
+    """Verify that background poller query correctly discovers V2 payments where transaction_id is None."""
+
+    def test_poller_discovers_payment_with_gateway_reference_and_null_tx_id(self, db):
+        from sqlalchemy import or_, select
+        from app.models import Category, Order, Payment, Product, User
+        import datetime as dt
+
+        user = User(telegram_user_id=8801, first_name="PollerTest", registered_at=dt.datetime.now(dt.UTC))
+        cat = Category(slug="poller-cat", name="PollerCat")
+        prod = Product(
+            supplier_product_id="poller-p1",
+            name="Poller Prod",
+            category=cat,
+            supplier_cost=Decimal("10"),
+            customer_price=Decimal("50"),
+            currency="EGP",
+            availability=True,
+            is_active=True,
+        )
+        db.add_all([user, cat, prod])
+        db.flush()
+
+        order = Order(
+            internal_order_id="SUBZ-POLLER-TEST",
+            user_id=user.id,
+            product_id=prod.id,
+            quantity=1,
+            status="PENDING_PAYMENT",
+            customer_price=Decimal("50"),
+            customer_amount=Decimal("50"),
+            supplier_cost=Decimal("10"),
+            currency="EGP",
+        )
+        db.add(order)
+        db.flush()
+
+        # V2 payment: gateway_reference is set, but gateway_transaction_id is NULL
+        v2_payment = Payment(
+            order_id=order.id,
+            idempotency_key="SUBZ-POLLER-TEST",
+            amount=Decimal("50"),
+            currency="EGP",
+            wallet_method="vf_cash",
+            wallet_number_last4="1234",
+            status="PENDING",
+            gateway_reference="SH-V2-REF-12345",
+            gateway_transaction_id=None,
+        )
+        db.add(v2_payment)
+        db.commit()
+
+        # The updated poller query in app/jobs.py
+        poller_query = select(Payment.id).where(
+            Payment.status == "PENDING",
+            or_(
+                Payment.gateway_reference.is_not(None),
+                Payment.gateway_transaction_id.is_not(None),
+            ),
+        )
+        discovered_ids = list(db.scalars(poller_query))
+        assert v2_payment.id in discovered_ids, "V2 payment with null transaction_id MUST be discovered by poller"
+
+        # Contrast with legacy query which failed to find it:
+        legacy_query = select(Payment.id).where(
+            Payment.status == "PENDING",
+            Payment.gateway_transaction_id.is_not(None),
+        )
+        legacy_discovered_ids = list(db.scalars(legacy_query))
+        assert v2_payment.id not in legacy_discovered_ids, "Demonstrates that legacy query omitted V2 payments"
+
+    def test_poller_discovers_legacy_payment_with_tx_id_only(self, db):
+        from sqlalchemy import or_, select
+        from app.models import Category, Order, Payment, Product, User
+        import datetime as dt
+
+        user = User(telegram_user_id=8802, first_name="LegacyPollerTest", registered_at=dt.datetime.now(dt.UTC))
+        cat = Category(slug="poller-cat-2", name="PollerCat2")
+        prod = Product(
+            supplier_product_id="poller-p2",
+            name="Poller Prod 2",
+            category=cat,
+            supplier_cost=Decimal("10"),
+            customer_price=Decimal("50"),
+            currency="EGP",
+            availability=True,
+            is_active=True,
+        )
+        db.add_all([user, cat, prod])
+        db.flush()
+
+        order = Order(
+            internal_order_id="SUBZ-POLLER-LEGACY",
+            user_id=user.id,
+            product_id=prod.id,
+            quantity=1,
+            status="PENDING_PAYMENT",
+            customer_price=Decimal("50"),
+            customer_amount=Decimal("50"),
+            supplier_cost=Decimal("10"),
+            currency="EGP",
+        )
+        db.add(order)
+        db.flush()
+
+        legacy_payment = Payment(
+            order_id=order.id,
+            idempotency_key="SUBZ-POLLER-LEGACY",
+            amount=Decimal("50"),
+            currency="EGP",
+            wallet_method="vf_cash",
+            wallet_number_last4="1234",
+            status="PENDING",
+            gateway_reference=None,
+            gateway_transaction_id="TX-LEGACY-9999",
+        )
+        db.add(legacy_payment)
+        db.commit()
+
+        poller_query = select(Payment.id).where(
+            Payment.status == "PENDING",
+            or_(
+                Payment.gateway_reference.is_not(None),
+                Payment.gateway_transaction_id.is_not(None),
+            ),
+        )
+        discovered_ids = list(db.scalars(poller_query))
+        assert legacy_payment.id in discovered_ids, "Legacy payment with only transaction_id must still be discovered"

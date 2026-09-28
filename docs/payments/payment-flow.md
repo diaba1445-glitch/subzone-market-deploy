@@ -15,11 +15,11 @@ sequenceDiagram
     Bot->>PaySvc: create_payment(order, wallet_method, wallet_number)
     
     PaySvc->>DB: Check Payment idempotency_key
-    PaySvc->>Gate: POST /api/payment/create (Public Key, Amount, Method, Number)
+    PaySvc->>Gate: POST /api/v2/payment/create (order_id, number, amount, method, webhook_url)
     
     alt Gateway Accepts Request
-        Gate-->>PaySvc: HTTP 200: {transaction_id: "TX-998", reference: "REF-441", message: "Instructions"}
-        PaySvc->>DB: Insert Payment row (status="PENDING", gateway_tx_id="TX-998", ref="REF-441")
+        Gate-->>PaySvc: HTTP 200: {reference: "SH-441", transaction_id: "TX-998", number: "010...", ...}
+        PaySvc->>DB: Insert Payment row (status="PENDING", gateway_reference="SH-441", gateway_tx_id="TX-998")
         PaySvc->>DB: Transition Order status to "PAYMENT_CREATED"
         PaySvc-->>Bot: Return PaymentCreateResult
         Bot-->>Customer: Display Transfer Target Number, Amount, Reference, and Expiration Timer

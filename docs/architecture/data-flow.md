@@ -32,10 +32,10 @@ sequenceDiagram
     OrderSvc->>DB: Create Order (status="PENDING_PAYMENT", snapshot financial values)
     OrderSvc->>DB: Create Payment (status="PENDING", idempotency_key)
     
-    OrderSvc->>Gate: POST /api/payment/create (public key, wallet, amount)
-    Gate-->>OrderSvc: Return transaction_id, reference, payment instructions
+    OrderSvc->>Gate: POST /api/v2/payment/create (public key, order_id, wallet, amount)
+    Gate-->>OrderSvc: Return reference, transaction_id, payment instructions
     
-    OrderSvc->>DB: Update Payment with gateway_transaction_id, reference
+    OrderSvc->>DB: Update Payment with gateway_reference, transaction_id
     OrderSvc->>DB: Update Order status to "PAYMENT_CREATED"
     OrderSvc-->>Bot: Render Transfer Instructions & Wallet Target Number
     Bot-->>Customer: Display Payment Details & Confirmation Countdown
@@ -57,18 +57,18 @@ sequenceDiagram
     participant Customer as Customer Telegram Chat
 
     alt Webhook Delivery
-        Gate->>Webhook: POST /webhooks/payment (JSON payload + X-Webhook-Signature)
-        Webhook->>Webhook: Verify HMAC-SHA256 signature (if secret configured)
+        Gate->>Webhook: POST /webhooks/payment (JSON payload + x-sha7nawy-signature-256)
+        Webhook->>Webhook: Verify HMAC-SHA256 signature (PAYMENT_GATEWAY_SECRET_KEY)
         Webhook->>PaySvc: process_webhook(payload, raw_body, headers)
     else Periodic Status Polling Fallback
         participant Job as Periodic Jobs Worker
         Job->>PaySvc: get_payment_status(payment_id)
-        PaySvc->>Gate: GET /api/payment/info/{transaction_id} (secret key)
+        PaySvc->>Gate: GET /api/v2/payment/info/{reference} (secret key)
         Gate-->>PaySvc: Return verified status ("completed" / "failed")
     end
 
-    PaySvc->>DB: Record PaymentEvent (idempotency check on event_id)
-    PaySvc->>Gate: GET /api/payment/info/{tx_id} (Status-verification with secret key)
+    PaySvc->>DB: Record PaymentEvent (idempotency check on event_id / delivery)
+    PaySvc->>Gate: GET /api/v2/payment/info/{reference} (Status-verification with secret key)
     Gate-->>PaySvc: Confirm transaction amount, reference, and "completed" status
 
     PaySvc->>DB: Update Payment status to "COMPLETED"

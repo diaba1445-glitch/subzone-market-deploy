@@ -5,7 +5,7 @@ import logging
 
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, exists, not_, select
+from sqlalchemy import delete, exists, not_, or_, select
 from sqlalchemy.orm import Session
 
 from .config import Settings
@@ -257,7 +257,19 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
         if settings.payment_is_configured():
             db = SessionLocal()
             try:
-                payment_ids = list(db.scalars(select(Payment.id).where(Payment.status == "PENDING", Payment.gateway_transaction_id.is_not(None)).limit(100)))
+                payment_ids = list(
+                    db.scalars(
+                        select(Payment.id)
+                        .where(
+                            Payment.status == "PENDING",
+                            or_(
+                                Payment.gateway_reference.is_not(None),
+                                Payment.gateway_transaction_id.is_not(None),
+                            ),
+                        )
+                        .limit(100)
+                    )
+                )
             finally:
                 db.close()
             logger.info("payment_poll_tick: pending_count=%d", len(payment_ids))
