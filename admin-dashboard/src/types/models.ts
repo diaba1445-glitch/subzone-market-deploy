@@ -55,6 +55,7 @@ export interface AdminProductListItem {
   broadcast_image_url?: string | null;
   is_featured?: boolean;
   stock_override?: number | null;
+  original_price?: string | null;
   pending_approvals_count?: number;
   pending_change_types?: string[];
 }
@@ -80,6 +81,7 @@ export interface AdminProductDetail {
   broadcast_image_url?: string | null;
   is_featured?: boolean;
   stock_override?: number | null;
+  original_price?: string | null;
   product_metadata: Record<string, unknown>;
   pricing_breakdown?: ProductPriceBreakdown | null;
   pending_approvals_count?: number;

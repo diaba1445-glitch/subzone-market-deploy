@@ -105,6 +105,7 @@ export default function ProductsPage() {
   const [createCustomName, setCreateCustomName] = useState("");
   const [createSupplierCost, setCreateSupplierCost] = useState("");
   const [createCustomerPrice, setCreateCustomerPrice] = useState("");
+  const [createOriginalPrice, setCreateOriginalPrice] = useState("");
   const [createCategoryId, setCreateCategoryId] = useState<number | undefined>(undefined);
   const [createProviderId, setCreateProviderId] = useState<number | undefined>(undefined);
   const [createDescription, setCreateDescription] = useState("");
@@ -254,6 +255,7 @@ export default function ProductsPage() {
     setCreateCustomName("");
     setCreateSupplierCost("");
     setCreateCustomerPrice("");
+    setCreateOriginalPrice("");
     setCreateCategoryId(undefined);
     setCreateProviderId(undefined);
     setCreateDescription("");
@@ -276,6 +278,7 @@ export default function ProductsPage() {
     }
     const cost = parseFloat(createSupplierCost);
     const price = parseFloat(createCustomerPrice);
+    const parsedOriginal = createOriginalPrice.trim() !== "" ? parseFloat(createOriginalPrice.trim()) : null;
     if (isNaN(cost) || cost <= 0) {
       setFormError("Valid supplier cost greater than 0 is required.");
       return;
@@ -291,6 +294,7 @@ export default function ProductsPage() {
       custom_name: createCustomName.trim() ? createCustomName.trim() : undefined,
       supplier_cost: createSupplierCost.trim(),
       customer_price: createCustomerPrice.trim(),
+      original_price: parsedOriginal !== null && !isNaN(parsedOriginal) && parsedOriginal > 0 ? parsedOriginal : undefined,
       category_id: createCategoryId ? Number(createCategoryId) : undefined,
       provider_id: createProviderId ? Number(createProviderId) : undefined,
       description: createDescription.trim() ? createDescription.trim() : undefined,
@@ -962,8 +966,17 @@ export default function ProductsPage() {
                         </td>
 
                         {/* Customer Price */}
-                        <td className="px-4 py-4 font-semibold text-indigo-300 font-mono">
-                          {formatMoney(p.customer_price, p.currency)}
+                        <td className="px-4 py-4 font-mono">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-semibold text-indigo-300">
+                              {formatMoney(p.customer_price, p.currency)}
+                            </span>
+                            {p.original_price && parseFloat(p.original_price) > 0 && (
+                              <span className="text-[11px] text-slate-500 line-through">
+                                {formatMoney(p.original_price, p.currency)}
+                              </span>
+                            )}
+                          </div>
                         </td>
 
                         {/* Stock Status Column */}
@@ -1344,6 +1357,17 @@ export default function ProductsPage() {
               onChange={(e) => setCreateCustomerPrice(e.target.value)}
               required
               helperText="Initial selling price in EGP"
+            />
+
+            <Input
+              label="Previous Price (Before Discount) (Optional)"
+              placeholder="e.g., 350.00"
+              type="number"
+              step="any"
+              min="0"
+              value={createOriginalPrice}
+              onChange={(e) => setCreateOriginalPrice(e.target.value)}
+              helperText="Strikethrough comparison price on storefront"
             />
           </div>
 

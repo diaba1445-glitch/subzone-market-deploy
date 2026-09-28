@@ -24,6 +24,7 @@ export interface MarketProduct {
   custom_emoji_id: string | null;
   is_team_invite: boolean;
   is_featured?: boolean;
+  original_price?: string | null;
 }
 
 export interface MarketProductDetail extends MarketProduct {

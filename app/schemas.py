@@ -37,6 +37,7 @@ class ProductResponse(BaseModel):
     description: str | None
     category_id: int | None
     customer_price: Decimal
+    original_price: Decimal | None = None
     currency: str
     availability: bool
     duration: str | None
@@ -221,6 +222,7 @@ class AdminProductListItem(BaseModel):
     broadcast_image_url: str | None = None
     is_featured: bool = False
     stock_override: int | None = None
+    original_price: Decimal | None = None
     pending_approvals_count: int = 0
     pending_change_types: list[str] = Field(default_factory=list)
     created_at: datetime
@@ -268,6 +270,7 @@ class AdminProductCreateRequest(BaseModel):
     broadcast_image_url: str | None = Field(default=None, max_length=500)
     is_featured: bool = False
     stock_override: int | None = None
+    original_price: Decimal | None = None
 
 
 class AdminProductUpdateRequest(BaseModel):
@@ -285,6 +288,8 @@ class AdminProductUpdateRequest(BaseModel):
     broadcast_image_url: str | None = Field(default=None, max_length=500)
     is_featured: bool | None = None
     stock_override: int | None = None
+    original_price: Decimal | None = None
+    clear_original_price: bool = False
 
 
 

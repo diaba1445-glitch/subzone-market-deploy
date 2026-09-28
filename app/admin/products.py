@@ -421,6 +421,7 @@ def create_product(
             **({"broadcast_image_url": body.broadcast_image_url.strip()} if body.broadcast_image_url and body.broadcast_image_url.strip() else {}),
             **({"is_featured": True} if body.is_featured else {}),
             **({"stock_override": body.stock_override} if body.stock_override is not None and body.stock_override >= 0 else {}),
+            **({"original_price": str(body.original_price)} if body.original_price is not None and body.original_price > 0 else {}),
         },
     )
     db.add(product)
@@ -438,6 +439,7 @@ def create_product(
             "supplier_product_id": product.supplier_product_id,
             "provider_id": product.provider_id,
             "customer_price": str(product.customer_price),
+            "original_price": str(product.original_price) if product.original_price else None,
             "supplier_cost": str(product.supplier_cost),
         },
         ip_address=_get_client_ip(request),
@@ -649,6 +651,22 @@ def update_product(
         if old_stock != new_stock:
             product.product_metadata = meta
             changes["stock_override"] = {"from": old_stock, "to": new_stock}
+
+    # Manual Original / Previous Price
+    if body.clear_original_price or (body.original_price is not None and body.original_price <= 0):
+        meta = dict(product.product_metadata or {})
+        old_val = meta.pop("original_price", None)
+        if old_val is not None:
+            product.product_metadata = meta
+            changes["original_price"] = {"from": old_val, "to": None}
+    elif body.original_price is not None and body.original_price > 0:
+        meta = dict(product.product_metadata or {})
+        old_val = meta.get("original_price")
+        new_val = str(body.original_price)
+        if str(old_val) != new_val:
+            meta["original_price"] = new_val
+            product.product_metadata = meta
+            changes["original_price"] = {"from": old_val, "to": new_val}
 
     db.commit()
     db.refresh(product)

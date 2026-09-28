@@ -26,6 +26,13 @@ import {
 import clsx from "clsx";
 import { PaymentGuideModal } from "@/components/market/PaymentGuideModal";
 
+function formatDisplayPrice(val: string | number | null | undefined): string {
+  if (val === null || val === undefined) return "0";
+  const num = parseFloat(String(val));
+  if (isNaN(num)) return "0";
+  return num % 1 === 0 ? num.toFixed(0) : num.toFixed(2);
+}
+
 export default function MarketHomePage() {
   const { t, user, isRTL, haptic, lang, setLang, isReady } = useTelegram();
 
@@ -405,8 +412,15 @@ export default function MarketHomePage() {
                         : "Buy now"}
                     </span>
                     <span>•</span>
-                    <span>
-                      {parseFloat(prod.price).toFixed(0)} {t("currency_egp")}
+                    <span className="flex items-center gap-1.5">
+                      <span>
+                        {formatDisplayPrice(prod.price)} {t("currency_egp")}
+                      </span>
+                      {prod.original_price && parseFloat(prod.original_price) > 0 && (
+                        <span className="line-through text-white/60 text-[10px] font-normal">
+                          {formatDisplayPrice(prod.original_price)} {t("currency_egp")}
+                        </span>
+                      )}
                     </span>
                   </button>
                 </div>
@@ -529,13 +543,21 @@ export default function MarketHomePage() {
 
                   {/* Price & Stock Row */}
                   <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-1.5">
-                    <div className="shrink-0">
+                    <div className="shrink-0 flex items-baseline gap-1.5 flex-wrap">
                       <span className="font-black text-indigo-400 text-sm sm:text-base font-mono">
-                        {parseFloat(p.price).toFixed(0)}{" "}
+                        {formatDisplayPrice(p.price)}{" "}
                         <span className="text-[10px] font-normal text-slate-400">
                           {t("currency_egp")}
                         </span>
                       </span>
+                      {p.original_price && parseFloat(p.original_price) > 0 && (
+                        <span className="text-[11px] sm:text-xs text-slate-500 line-through font-mono">
+                          {formatDisplayPrice(p.original_price)}{" "}
+                          <span className="text-[9px] font-normal text-slate-500">
+                            {t("currency_egp")}
+                          </span>
+                        </span>
+                      )}
                     </div>
 
                     {/* Stock status indicator - professional e-commerce thresholds */}

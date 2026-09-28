@@ -223,6 +223,25 @@ class Product(Base):
                 pass
         return None
 
+    @property
+    def original_price(self) -> Decimal | None:
+        """Manual original/previous price for strikethrough comparison in customer store.
+
+        Stored in product_metadata for zero-migration safety.
+        Returns None if not configured or invalid.
+        """
+        meta = self.product_metadata or {}
+        val = meta.get("original_price")
+        if val is not None:
+            try:
+                dec = Decimal(str(val))
+                if dec > Decimal("0"):
+                    return dec
+            except (ValueError, TypeError, ArithmeticError):
+                pass
+        return None
+
+
 
 
 class ResourceProduct(Base):

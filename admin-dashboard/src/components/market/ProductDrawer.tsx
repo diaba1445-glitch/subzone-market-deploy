@@ -23,6 +23,13 @@ import {
 } from "lucide-react";
 import clsx from "clsx";
 
+function formatDisplayPrice(val: string | number | null | undefined): string {
+  if (val === null || val === undefined) return "0";
+  const num = parseFloat(String(val));
+  if (isNaN(num)) return "0";
+  return num % 1 === 0 ? num.toFixed(0) : num.toFixed(2);
+}
+
 interface ProductDrawerProps {
   product: MarketProduct | null;
   isOpen: boolean;
@@ -192,9 +199,16 @@ export function ProductDrawer({
               <span className="text-[11px] font-mono uppercase tracking-wider text-slate-300 bg-black/60 backdrop-blur-md px-2.5 py-1 rounded-lg border border-white/10">
                 {product.category_name || "Digital Product"}
               </span>
-              <span className="text-xs font-bold text-white bg-indigo-600/90 backdrop-blur-md px-2.5 py-1 rounded-lg shadow-sm">
-                {parseFloat(product.price).toFixed(0)} {t("currency_egp")}
-              </span>
+              <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                <span className="text-xs font-bold text-white bg-indigo-600/90 backdrop-blur-md px-2.5 py-1 rounded-lg shadow-sm">
+                  {formatDisplayPrice(product.price)} {t("currency_egp")}
+                </span>
+                {product.original_price && parseFloat(product.original_price) > 0 && (
+                  <span className="text-xs text-slate-400 line-through bg-black/60 backdrop-blur-md px-2 py-1 rounded-lg border border-white/10 font-mono">
+                    {formatDisplayPrice(product.original_price)} {t("currency_egp")}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
@@ -379,6 +393,14 @@ export function ProductDrawer({
 
           {/* Pricing Summary */}
           <div className="p-3.5 bg-slate-900/80 rounded-xl border border-slate-800/90 space-y-2">
+            {product.original_price && parseFloat(product.original_price) > 0 && (
+              <div className="flex justify-between text-xs text-slate-400">
+                <span>{isRTL ? "السعر قبل الخصم" : "Original Price"}</span>
+                <span className="line-through text-slate-500 font-mono">
+                  {(parseFloat(product.original_price) * quantity).toFixed(2)} {t("currency_egp")}
+                </span>
+              </div>
+            )}
             <div className="flex justify-between text-xs text-slate-400">
               <span>{t("subtotal")}</span>
               <span>

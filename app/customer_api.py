@@ -175,6 +175,7 @@ class MarketProductItemResponse(BaseModel):
     custom_emoji_id: str | None = None
     is_team_invite: bool = False
     is_featured: bool = False
+    original_price: Decimal | None = None
 
 
 class MarketProductDetailResponse(MarketProductItemResponse):
@@ -598,6 +599,7 @@ def get_market_products(
                 custom_emoji_id=custom_emoji_id,
                 is_team_invite=is_team_invite,
                 is_featured=p.is_featured,
+                original_price=p.original_price,
             )
         )
 
@@ -677,6 +679,7 @@ def get_market_product_details(
         custom_emoji_id=get_product_custom_emoji_id(product.display_name),
         is_team_invite=is_team_invite,
         is_featured=product.is_featured,
+        original_price=product.original_price,
         instructions=instructions,
         required_inputs=required_inputs,
     )

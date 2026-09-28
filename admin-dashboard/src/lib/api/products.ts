@@ -48,6 +48,7 @@ export interface CreateProductPayload {
   broadcast_image_url?: string | null;
   is_featured?: boolean;
   stock_override?: number | null;
+  original_price?: string | number | null;
 }
 
 export async function createProduct(payload: CreateProductPayload): Promise<AdminProductDetail> {
@@ -68,6 +69,8 @@ export interface UpdateProductPayload {
   broadcast_image_url?: string | null;
   is_featured?: boolean;
   stock_override?: number | null;
+  original_price?: string | number | null;
+  clear_original_price?: boolean;
 }
 
 export async function updateProduct(id: number, payload: UpdateProductPayload): Promise<AdminProductDetail> {

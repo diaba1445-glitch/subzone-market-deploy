@@ -65,6 +65,13 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
       ? String((product.product_metadata as any)?.stock_override)
       : ""
   );
+  const [originalPrice, setOriginalPrice] = useState<string>(
+    product.original_price !== undefined && product.original_price !== null
+      ? String(product.original_price)
+      : (product.product_metadata as any)?.original_price !== undefined && (product.product_metadata as any)?.original_price !== null
+      ? String((product.product_metadata as any)?.original_price)
+      : ""
+  );
 
   const [formError, setFormError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -77,6 +84,9 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
       setSuccessMessage("Product metadata updated successfully.");
       setResetCustomName(false);
       setCustomName(updated.custom_name || "");
+      if (updated.original_price !== undefined) {
+        setOriginalPrice(updated.original_price ? String(updated.original_price) : "");
+      }
       setTimeout(() => setSuccessMessage(null), 4000);
     },
     onError: (err: ApiError) => {
@@ -89,6 +99,7 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
     e.preventDefault();
     setFormError(null);
     const parsedStock = stockOverride.trim() !== "" ? parseInt(stockOverride.trim(), 10) : -1;
+    const parsedOriginalPrice = originalPrice.trim() !== "" ? parseFloat(originalPrice.trim()) : null;
     const cleanBroadcastUrl = broadcastImageUrl.trim() ? normalizeUploadUrl(broadcastImageUrl.trim()) : null;
     updateMutation.mutate({
       custom_name: resetCustomName ? undefined : customName.trim() ? customName.trim() : undefined,
@@ -101,6 +112,8 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
       is_active: isActive,
       is_featured: isFeatured,
       stock_override: isNaN(parsedStock) ? undefined : parsedStock,
+      original_price: parsedOriginalPrice !== null && !isNaN(parsedOriginalPrice) && parsedOriginalPrice > 0 ? parsedOriginalPrice : undefined,
+      clear_original_price: originalPrice.trim() === "" || (parsedOriginalPrice !== null && parsedOriginalPrice <= 0),
     });
   };
 
@@ -275,6 +288,19 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
                 value={stockOverride}
                 onChange={(e) => setStockOverride(e.target.value)}
                 helperText="Overrides the displayed inventory count in the Mini App (e.g. set to 5 to show '● 5 left'). If blank, uses automated supplier capacity."
+              />
+            </div>
+
+            <div className="space-y-1 sm:col-span-2">
+              <Input
+                label="Previous / Original Price (Before Discount) (Optional)"
+                type="number"
+                step="any"
+                min="0"
+                placeholder="e.g. 99.99 (Leave blank for no strikethrough comparison)"
+                value={originalPrice}
+                onChange={(e) => setOriginalPrice(e.target.value)}
+                helperText="Displays a strikethrough comparison price next to our selling price on customer storefronts (e.g. $1 $99.99). Leave blank to disable."
               />
             </div>
 
@@ -580,6 +606,17 @@ export default function ProductDetailPage() {
                   <span className="text-base font-bold text-emerald-400">
                     {formatMoney(product.customer_price, product.currency)}
                   </span>
+                </div>
+
+                <div className="flex items-center justify-between py-2 border-b border-slate-800/60 text-xs">
+                  <span className="text-slate-400">Previous / Original Price</span>
+                  {product.original_price && parseFloat(product.original_price) > 0 ? (
+                    <span className="font-medium text-slate-400 line-through">
+                      {formatMoney(product.original_price, product.currency)}
+                    </span>
+                  ) : (
+                    <span className="text-slate-500 italic">Not set (no strikethrough)</span>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-between py-2 border-b border-slate-800/60 text-xs">
