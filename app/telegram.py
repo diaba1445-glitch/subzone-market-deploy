@@ -71,8 +71,10 @@ from .i18n import (
     t_referral_welcome_active_gw,
     t_referral_welcome_global_gw,
     t_referral_welcome_lucky_box,
+    t_referral_welcome_wallet,
     t_referrer_notification_gw,
     t_referrer_notification_lucky_box,
+    t_referrer_notification_wallet,
     t_store_header,
     t_tickets_screen,
     t_wallet_dashboard,
@@ -6382,8 +6384,53 @@ class TelegramBot:
                 miniapp_base = self.settings.get_effective_miniapp_url()
                 referee_lang = self._get_user_lang(db, chat_id, user)
                 referrer_lang = resolve_lang(referrer_user.language_code) if referrer_user else "en"
+                is_wallet_mode = getattr(cfg, "tier1_reward_mode", "") == "WALLET"
 
-                if is_giveaway_mode and active_gw:
+                if is_wallet_mode:
+                    wallet_amt = getattr(cfg, "tier1_wallet_amount", Decimal("0.00")) or Decimal("0.00")
+                    friend_amt = getattr(cfg, "tier1_wallet_friend_amount", Decimal("0.00")) or Decimal("0.00")
+                    friend_reward_enabled = getattr(cfg, "tier1_reward_friend", True)
+                    friend_credited = (status == "SUCCESS") and cfg.tier1_enabled and friend_reward_enabled and (friend_amt > Decimal("0.00"))
+
+                    welcome_text = t_referral_welcome_wallet(
+                        referee_lang,
+                        referrer_display_safe,
+                        friend_credited,
+                        friend_amt,
+                    )
+                    referee_btns = []
+                    if miniapp_base:
+                        referee_btns.append([{"text": t_btn("open_store_miniapp", referee_lang), "web_app": {"url": miniapp_base}}])
+                        referee_btns.append([{"text": t_btn("my_wallet", referee_lang), "web_app": {"url": f"{miniapp_base}/wallet"}}])
+                    else:
+                        referee_btns.append([(t_btn("browse_store", referee_lang), "store")])
+                        referee_btns.append([(t_btn("wallet", referee_lang), "wallet")])
+                    self.client.send_message(chat_id, welcome_text, reply_markup=keyboard(referee_btns))
+
+                    try:
+                        friend_tag = f"@{user.get('username')}" if user.get("username") else (user.get("first_name") or ("صديق" if referrer_lang == "ar" else "A friend"))
+                        referrer_credited = (status == "SUCCESS") and cfg.tier1_enabled and (wallet_amt > Decimal("0.00"))
+                        referrer_msg = t_referrer_notification_wallet(
+                            referrer_lang,
+                            friend_tag,
+                            referrer_credited,
+                            wallet_amt,
+                        )
+                        referrer_btns = []
+                        if miniapp_base:
+                            referrer_btns.append([{"text": t_btn("my_wallet", referrer_lang), "web_app": {"url": f"{miniapp_base}/wallet"}}])
+                            referrer_btns.append([{"text": t_btn("referral_hub", referrer_lang), "web_app": {"url": f"{miniapp_base}/account"}}])
+                        else:
+                            referrer_btns.append([(t_btn("wallet", referrer_lang), "wallet")])
+                            referrer_btns.append([(t_btn("referral_hub", referrer_lang), "referral_hub")])
+                        self.client.send_message(
+                            referrer_tg_id,
+                            referrer_msg,
+                            reply_markup=keyboard(referrer_btns),
+                        )
+                    except Exception:
+                        pass
+                elif is_giveaway_mode and active_gw:
                     gw_name_safe = html.escape(active_gw.name)
                     if active_gw.product:
                         prize_details = active_gw.product.name

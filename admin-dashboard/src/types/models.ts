@@ -542,10 +542,12 @@ export interface CatalogApprovalsCountResponse {
 export interface ReferralSettingsResponse {
   is_enabled: boolean;
   tier1_enabled: boolean;
-  tier1_reward_mode: "GIVEAWAY" | "LUCKY_BOX";
+  tier1_reward_mode: "GIVEAWAY" | "LUCKY_BOX" | "WALLET";
   tier1_giveaway_id: number | null;
   tier1_giveaway_name: string | null;
   tier1_reward_friend: boolean;
+  tier1_wallet_amount: number;
+  tier1_wallet_friend_amount: number;
   tier1_win_rate_percent: number;
   tier1_daily_cap: number;
   tier1_prize_text: string;
@@ -563,9 +565,11 @@ export interface ReferralSettingsResponse {
 export interface ReferralSettingsUpdateRequest {
   is_enabled?: boolean;
   tier1_enabled?: boolean;
-  tier1_reward_mode?: "GIVEAWAY" | "LUCKY_BOX";
+  tier1_reward_mode?: "GIVEAWAY" | "LUCKY_BOX" | "WALLET";
   tier1_giveaway_id?: number | null;
   tier1_reward_friend?: boolean;
+  tier1_wallet_amount?: number;
+  tier1_wallet_friend_amount?: number;
   tier1_win_rate_percent?: number;
   tier1_daily_cap?: number;
   tier1_prize_text?: string;

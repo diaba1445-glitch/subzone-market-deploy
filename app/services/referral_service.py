@@ -10,13 +10,15 @@ Manages:
 """
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timezone
 from decimal import Decimal
 import logging
 import secrets
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import Settings
@@ -48,34 +50,52 @@ class ReferralService:
         """Return the singleton ReferralSettings, creating it with defaults if missing."""
         cfg = self.db.get(ReferralSettings, ReferralSettings.SINGLETON_ID)
         if cfg is None:
-            now = utc_now()
-            cfg = ReferralSettings(
-                id=ReferralSettings.SINGLETON_ID,
-                is_enabled=True,
-                tier1_enabled=True,
-                tier1_reward_mode="LUCKY_BOX",
-                tier1_giveaway_id=None,
-                tier1_reward_friend=True,
-                tier1_win_rate_percent=Decimal("15.00"),
-                tier1_daily_cap=3,
-                tier1_prize_text="5% Discount Code: WELCOME5",
-                tier2_enabled=True,
-                tier2_min_order_amount=Decimal("50.00"),
-                tier2_win_rate_percent=Decimal("100.00"),
-                tier2_product_id=None,
-                tier2_reward_friend=True,
-                anti_fraud_same_phone=True,
-                updated_at=now,
-                updated_by="system",
-            )
-            self.db.add(cfg)
-            self.db.commit()
-            self.db.refresh(cfg)
+            try:
+                now = utc_now()
+                cfg = ReferralSettings(
+                    id=ReferralSettings.SINGLETON_ID,
+                    is_enabled=True,
+                    tier1_enabled=True,
+                    tier1_reward_mode="LUCKY_BOX",
+                    tier1_giveaway_id=None,
+                    tier1_reward_friend=True,
+                    tier1_wallet_amount=Decimal("0.00"),
+                    tier1_wallet_friend_amount=Decimal("0.00"),
+                    tier1_win_rate_percent=Decimal("15.00"),
+                    tier1_daily_cap=3,
+                    tier1_prize_text="5% Discount Code: WELCOME5",
+                    tier2_enabled=True,
+                    tier2_min_order_amount=Decimal("50.00"),
+                    tier2_win_rate_percent=Decimal("100.00"),
+                    tier2_product_id=None,
+                    tier2_reward_friend=True,
+                    anti_fraud_same_phone=True,
+                    updated_at=now,
+                    updated_by="system",
+                )
+                self.db.add(cfg)
+                self.db.commit()
+                self.db.refresh(cfg)
+            except IntegrityError:
+                self.db.rollback()
+                cfg = self.db.get(ReferralSettings, ReferralSettings.SINGLETON_ID)
         return cfg
 
     def update_settings(self, **kwargs: Any) -> ReferralSettings:
         """Update referral settings."""
         cfg = self.get_settings()
+
+        target_mode = kwargs.get("tier1_reward_mode", cfg.tier1_reward_mode)
+        if target_mode == "WALLET":
+            target_wallet_amt = kwargs.get("tier1_wallet_amount", cfg.tier1_wallet_amount)
+            if target_wallet_amt is not None and Decimal(str(target_wallet_amt)) <= Decimal("0.00"):
+                raise ValueError("In WALLET mode, tier1_wallet_amount must be greater than 0")
+            target_reward_friend = kwargs.get("tier1_reward_friend", cfg.tier1_reward_friend)
+            if target_reward_friend:
+                target_friend_amt = kwargs.get("tier1_wallet_friend_amount", cfg.tier1_wallet_friend_amount)
+                if target_friend_amt is not None and Decimal(str(target_friend_amt)) <= Decimal("0.00"):
+                    raise ValueError("In WALLET mode with friend reward enabled, tier1_wallet_friend_amount must be greater than 0")
+
         for k, v in kwargs.items():
             if hasattr(cfg, k):
                 setattr(cfg, k, v)
@@ -142,68 +162,171 @@ class ReferralService:
         if existing_order is not None:
             return None, "ALREADY_CUSTOMER"
 
-        # Create referral
-        now = utc_now()
-        referral = Referral(
-            referrer_id=referrer.id,
-            referee_id=referee.id,
-            status="PENDING",
-            created_at=now,
-        )
-        self.db.add(referral)
-        self.db.flush()
-
-        # Check promotional campaigns for referral join rules
         try:
-            from .campaign_service import CampaignService
-            CampaignService(self.db, self.settings).process_referral_registered(referral)
-        except Exception:
-            logger.exception("Failed to process campaign entries for referral registration %s", referral.id)
+            # Create referral
+            now = utc_now()
+            referral = Referral(
+                referrer_id=referrer.id,
+                referee_id=referee.id,
+                status="PENDING",
+                created_at=now,
+            )
+            self.db.add(referral)
+            self.db.flush()
 
-        # Check Tier 1 daily cap for the referrer
-        status_code = "SUCCESS"
-        if cfg.tier1_enabled:
-            today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            today_count = self.db.scalar(
-                select(func.count(ReferralChance.id)).where(
-                    ReferralChance.user_id == referrer.id,
-                    ReferralChance.created_at >= today_start,
-                )
-            ) or 0
+            # Check promotional campaigns for referral join rules
+            try:
+                from .campaign_service import CampaignService
+                CampaignService(self.db, self.settings).process_referral_registered(referral)
+            except Exception:
+                logger.exception("Failed to process campaign entries for referral registration %s", referral.id)
 
-            is_giveaway_mode = getattr(cfg, "tier1_reward_mode", "GIVEAWAY") == "GIVEAWAY"
+            # Check Tier 1 daily cap for the referrer (using Africa/Cairo calendar day)
+            status_code = "SUCCESS"
+            if cfg.tier1_enabled:
+                cairo_tz = ZoneInfo("Africa/Cairo")
+                cairo_now = now.astimezone(cairo_tz)
+                cairo_today_start = cairo_now.replace(hour=0, minute=0, second=0, microsecond=0)
+                today_start_utc = cairo_today_start.astimezone(timezone.utc)
 
-            if today_count < cfg.tier1_daily_cap:
-                tier_label = "GIVEAWAY" if is_giveaway_mode else "SILVER"
-                gw_id = cfg.tier1_giveaway_id if is_giveaway_mode else None
-
-                # 1. Award chance to inviter (the one who sends the link)
-                referrer_chance = ReferralChance(
-                    user_id=referrer.id,
-                    referral_id=referral.id,
-                    tier=tier_label,
-                    giveaway_id=gw_id,
-                    status="AVAILABLE",
-                    created_at=now,
-                )
-                self.db.add(referrer_chance)
-
-                # 2. Award chance to referee (the one who registers through the link) if enabled
-                if getattr(cfg, "tier1_reward_friend", True):
-                    referee_chance = ReferralChance(
-                        user_id=referee.id,
-                        referral_id=referral.id,
-                        tier=tier_label,
-                        giveaway_id=gw_id,
-                        status="AVAILABLE",
-                        created_at=now,
+                today_count = self.db.scalar(
+                    select(func.count(ReferralChance.id)).where(
+                        ReferralChance.user_id == referrer.id,
+                        ReferralChance.created_at >= today_start_utc,
                     )
-                    self.db.add(referee_chance)
-            else:
-                status_code = "SUCCESS_CAPPED"
+                ) or 0
 
-        self.db.commit()
-        return referral, status_code
+                reward_mode = getattr(cfg, "tier1_reward_mode", "GIVEAWAY")
+                if today_count < cfg.tier1_daily_cap:
+                    if reward_mode == "WALLET":
+                        from .wallet_service import WalletService, quantize_money
+                        wallet_amt = quantize_money(getattr(cfg, "tier1_wallet_amount", Decimal("0.00")))
+                        friend_amt = quantize_money(getattr(cfg, "tier1_wallet_friend_amount", Decimal("0.00")))
+                        reward_friend = getattr(cfg, "tier1_reward_friend", True)
+
+                        if wallet_amt <= Decimal("0.00"):
+                            logger.warning("Referral %s: WALLET mode active but tier1_wallet_amount is <= 0", referral.id)
+                            referral.tier1_reward_status = "SKIPPED"
+                        else:
+                            wallet_svc = WalletService(self.db)
+                            referee_display = referee.username or referee.first_name or f"User #{referee.telegram_user_id or referee.id}"
+                            # 1. Credit referrer wallet (Rank 9 row lock inside WalletService.credit)
+                            referrer_wallet = wallet_svc.get_or_create_wallet(customer_id=referrer.id, currency="EGP")
+                            wallet_svc.credit(
+                                wallet_id=referrer_wallet.id,
+                                amount=wallet_amt,
+                                type="REFERRAL_REWARD",
+                                reference_type="REFERRAL",
+                                reference_id=f"{referral.id}:referrer",
+                                idempotency_key=f"ref_reward:{referral.id}:referrer",
+                                description=f"Referral registration reward for inviting @{referee_display}",
+                                metadata={"referral_id": referral.id, "referee_id": referee.id, "role": "referrer"},
+                            )
+                            referrer_chance = ReferralChance(
+                                user_id=referrer.id,
+                                referral_id=referral.id,
+                                tier="WALLET",
+                                status="CLAIMED",
+                                result="WIN",
+                                reward_details=f"{wallet_amt} EGP Wallet Deposit",
+                                created_at=now,
+                                claimed_at=now,
+                            )
+                            self.db.add(referrer_chance)
+
+                            # 2. Credit referee wallet if enabled
+                            if reward_friend and friend_amt > Decimal("0.00"):
+                                referrer_display = referrer.username or referrer.first_name or f"User #{referrer.telegram_user_id or referrer.id}"
+                                referee_wallet = wallet_svc.get_or_create_wallet(customer_id=referee.id, currency="EGP")
+                                wallet_svc.credit(
+                                    wallet_id=referee_wallet.id,
+                                    amount=friend_amt,
+                                    type="REFERRAL_REWARD",
+                                    reference_type="REFERRAL",
+                                    reference_id=f"{referral.id}:referee",
+                                    idempotency_key=f"ref_reward:{referral.id}:referee",
+                                    description=f"Referral welcome bonus for joining via @{referrer_display}",
+                                    metadata={"referral_id": referral.id, "referrer_id": referrer.id, "role": "referee"},
+                                )
+                                referee_chance = ReferralChance(
+                                    user_id=referee.id,
+                                    referral_id=referral.id,
+                                    tier="WALLET",
+                                    status="CLAIMED",
+                                    result="WIN",
+                                    reward_details=f"{friend_amt} EGP Wallet Deposit",
+                                    created_at=now,
+                                    claimed_at=now,
+                                )
+                                self.db.add(referee_chance)
+
+                            referral.tier1_reward_status = "ISSUED"
+                    elif reward_mode == "GIVEAWAY":
+                        tier_label = "GIVEAWAY"
+                        gw_id = cfg.tier1_giveaway_id
+                        referrer_chance = ReferralChance(
+                            user_id=referrer.id,
+                            referral_id=referral.id,
+                            tier=tier_label,
+                            giveaway_id=gw_id,
+                            status="AVAILABLE",
+                            created_at=now,
+                        )
+                        self.db.add(referrer_chance)
+                        if getattr(cfg, "tier1_reward_friend", True):
+                            referee_chance = ReferralChance(
+                                user_id=referee.id,
+                                referral_id=referral.id,
+                                tier=tier_label,
+                                giveaway_id=gw_id,
+                                status="AVAILABLE",
+                                created_at=now,
+                            )
+                            self.db.add(referee_chance)
+                        referral.tier1_reward_status = "ISSUED"
+                    else:
+                        tier_label = "SILVER"
+                        referrer_chance = ReferralChance(
+                            user_id=referrer.id,
+                            referral_id=referral.id,
+                            tier=tier_label,
+                            status="AVAILABLE",
+                            created_at=now,
+                        )
+                        self.db.add(referrer_chance)
+                        if getattr(cfg, "tier1_reward_friend", True):
+                            referee_chance = ReferralChance(
+                                user_id=referee.id,
+                                referral_id=referral.id,
+                                tier=tier_label,
+                                status="AVAILABLE",
+                                created_at=now,
+                            )
+                            self.db.add(referee_chance)
+                        referral.tier1_reward_status = "ISSUED"
+                else:
+                    status_code = "SUCCESS_CAPPED"
+                    referral.tier1_reward_status = "CAPPED"
+            else:
+                referral.tier1_reward_status = "DISABLED"
+
+            self.db.commit()
+            return referral, status_code
+        except IntegrityError as exc:
+            self.db.rollback()
+            # Race condition recovery: concurrent worker already inserted Referral for this referee
+            existing_ref = self.db.scalar(
+                select(Referral).where(Referral.referee_id == referee.id)
+            )
+            if existing_ref is not None:
+                return existing_ref, "ALREADY_REFERRED"
+            err_str = str(exc).lower()
+            if "referee_id" in err_str:
+                return None, "ALREADY_REFERRED"
+            raise
+        except Exception:
+            self.db.rollback()
+            raise
 
     def handle_order_completed(
         self, order: Order, caller_owns_commit: bool = False

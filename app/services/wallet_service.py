@@ -85,7 +85,7 @@ class WalletFrozenError(WalletError):
 # Approved Operation <-> Transaction Type Sign Matrix
 # ---------------------------------------------------------------------------
 
-ALLOWED_CREDIT_TYPES = frozenset({"LUCK_EVENT_WIN", "ORDER_REFUND", "ADMIN_CREDIT", "WALLET_DEPOSIT"})
+ALLOWED_CREDIT_TYPES = frozenset({"LUCK_EVENT_WIN", "ORDER_REFUND", "ADMIN_CREDIT", "WALLET_DEPOSIT", "REFERRAL_REWARD"})
 ALLOWED_DEBIT_TYPES = frozenset({"STORE_PURCHASE", "ADMIN_DEBIT"})
 ALLOWED_LOCK_TYPES = frozenset({"WITHDRAWAL_LOCK"})
 ALLOWED_UNLOCK_TYPES = frozenset({"WITHDRAWAL_UNLOCK"})
@@ -468,7 +468,7 @@ class WalletService:
                 wallet.next_sequence = assigned_sequence + 1
 
                 # Update monotonic lifetime aggregates per sign matrix
-                if type in {"LUCK_EVENT_WIN", "ADMIN_CREDIT"}:
+                if type in {"LUCK_EVENT_WIN", "ADMIN_CREDIT", "REFERRAL_REWARD"}:
                     wallet.total_earned += amount
                 elif type in {"STORE_PURCHASE", "ADMIN_DEBIT"}:
                     wallet.total_spent += amount

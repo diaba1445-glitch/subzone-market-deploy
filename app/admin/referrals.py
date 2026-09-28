@@ -40,6 +40,8 @@ class ReferralSettingsResponse(BaseModel):
     tier1_giveaway_id: int | None = None
     tier1_giveaway_name: str | None = None
     tier1_reward_friend: bool = True
+    tier1_wallet_amount: float = 0.0
+    tier1_wallet_friend_amount: float = 0.0
     tier1_win_rate_percent: float
     tier1_daily_cap: int
     tier1_prize_text: str
@@ -60,6 +62,8 @@ class ReferralSettingsUpdateRequest(BaseModel):
     tier1_reward_mode: str | None = None
     tier1_giveaway_id: int | None = None
     tier1_reward_friend: bool | None = None
+    tier1_wallet_amount: float | None = Field(None, ge=0.0)
+    tier1_wallet_friend_amount: float | None = Field(None, ge=0.0)
     tier1_win_rate_percent: float | None = Field(None, ge=0.0, le=100.0)
     tier1_daily_cap: int | None = Field(None, ge=1, le=100)
     tier1_prize_text: str | None = Field(None, min_length=1, max_length=500)
@@ -136,6 +140,8 @@ def get_referral_settings(
         tier1_giveaway_id=cfg.tier1_giveaway_id,
         tier1_giveaway_name=gw_name,
         tier1_reward_friend=getattr(cfg, "tier1_reward_friend", True),
+        tier1_wallet_amount=float(getattr(cfg, "tier1_wallet_amount", Decimal("0.00")) or Decimal("0.00")),
+        tier1_wallet_friend_amount=float(getattr(cfg, "tier1_wallet_friend_amount", Decimal("0.00")) or Decimal("0.00")),
         tier1_win_rate_percent=float(cfg.tier1_win_rate_percent),
         tier1_daily_cap=cfg.tier1_daily_cap,
         tier1_prize_text=cfg.tier1_prize_text,
@@ -167,7 +173,13 @@ def update_referral_settings(
     if body.tier1_enabled is not None:
         updates["tier1_enabled"] = body.tier1_enabled
     if body.tier1_reward_mode is not None:
+        if body.tier1_reward_mode not in {"GIVEAWAY", "LUCKY_BOX", "WALLET"}:
+            raise HTTPException(status_code=400, detail="Invalid tier1_reward_mode. Must be GIVEAWAY, LUCKY_BOX, or WALLET")
         updates["tier1_reward_mode"] = body.tier1_reward_mode
+    if body.tier1_wallet_amount is not None:
+        updates["tier1_wallet_amount"] = Decimal(str(body.tier1_wallet_amount))
+    if body.tier1_wallet_friend_amount is not None:
+        updates["tier1_wallet_friend_amount"] = Decimal(str(body.tier1_wallet_friend_amount))
     if "tier1_giveaway_id" in body.model_fields_set:
         if body.tier1_giveaway_id is not None and body.tier1_giveaway_id > 0:
             gw = db.get(Giveaway, body.tier1_giveaway_id)
@@ -202,6 +214,17 @@ def update_referral_settings(
         updates["tier2_reward_friend"] = body.tier2_reward_friend
     if body.anti_fraud_same_phone is not None:
         updates["anti_fraud_same_phone"] = body.anti_fraud_same_phone
+
+    effective_mode = updates.get("tier1_reward_mode", getattr(cfg, "tier1_reward_mode", "GIVEAWAY"))
+    effective_wallet_amt = updates.get("tier1_wallet_amount", getattr(cfg, "tier1_wallet_amount", Decimal("0.00")))
+    effective_friend_amt = updates.get("tier1_wallet_friend_amount", getattr(cfg, "tier1_wallet_friend_amount", Decimal("0.00")))
+    effective_reward_friend = updates.get("tier1_reward_friend", getattr(cfg, "tier1_reward_friend", True))
+
+    if effective_mode == "WALLET":
+        if effective_wallet_amt is None or Decimal(str(effective_wallet_amt)) <= Decimal("0.00"):
+            raise HTTPException(status_code=400, detail="In WALLET mode, tier1_wallet_amount must be greater than 0")
+        if effective_reward_friend and (effective_friend_amt is None or Decimal(str(effective_friend_amt)) <= Decimal("0.00")):
+            raise HTTPException(status_code=400, detail="In WALLET mode with friend reward enabled, tier1_wallet_friend_amount must be greater than 0")
 
     updates["updated_by"] = admin.username
 

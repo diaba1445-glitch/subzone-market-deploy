@@ -1118,9 +1118,11 @@ class ReferralSettings(Base):
 
     # Tier 1 (On Friend Join)
     tier1_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    tier1_reward_mode: Mapped[str] = mapped_column(String(20), default="LUCKY_BOX", server_default="LUCKY_BOX", nullable=False)  # "GIVEAWAY" or "LUCKY_BOX"
+    tier1_reward_mode: Mapped[str] = mapped_column(String(20), default="LUCKY_BOX", server_default="LUCKY_BOX", nullable=False)  # "GIVEAWAY", "LUCKY_BOX", or "WALLET"
     tier1_giveaway_id: Mapped[int | None] = mapped_column(ForeignKey("giveaways.id", ondelete="SET NULL"), nullable=True)
     tier1_reward_friend: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
+    tier1_wallet_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2, asdecimal=True), default=Decimal("0.00"), server_default="0.00", nullable=False)
+    tier1_wallet_friend_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2, asdecimal=True), default=Decimal("0.00"), server_default="0.00", nullable=False)
     tier1_win_rate_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal("15.00"), nullable=False)
     tier1_daily_cap: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
     tier1_prize_text: Mapped[str] = mapped_column(Text, default="5% Discount Code: WELCOME5", nullable=False)
@@ -1150,12 +1152,14 @@ class Referral(Base):
         Index("ix_referrals_referrer_id", "referrer_id"),
         Index("ix_referrals_referee_id", "referee_id", unique=True),
         Index("ix_referrals_status", "status"),
+        Index("ix_referrals_tier1_reward_status", "tier1_reward_status"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     referrer_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     referee_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="PENDING", nullable=False)  # PENDING, CONVERTED, REJECTED
+    tier1_reward_status: Mapped[str] = mapped_column(String(30), default="NONE", server_default="NONE", nullable=False)  # NONE, ISSUED, CAPPED, SKIPPED, DISABLED
     qualifying_order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id", ondelete="SET NULL"), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

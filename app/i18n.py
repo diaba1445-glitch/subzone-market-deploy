@@ -8,6 +8,7 @@ and notification templates. Supports strict single-language delivery:
 
 from __future__ import annotations
 
+from decimal import Decimal
 import html
 from typing import Any
 
@@ -108,6 +109,10 @@ BUTTON_LABELS: dict[str, dict[str, str]] = {
     "wallet": {
         "ar": "💼 المحفظة",
         "en": "💼 Wallet",
+    },
+    "my_wallet": {
+        "ar": "💼 محفظتي",
+        "en": "💼 My Wallet",
     },
     "open_wallet": {
         "ar": "💼 فتح المحفظة",
@@ -413,6 +418,78 @@ def t_referrer_notification_lucky_box(
         f"Your friend {friend_safe} just joined SubZone via your invite link!\n\n"
         f"{earned_msg}"
         "Open /referral to check your rewards!"
+    )
+
+
+def t_referral_welcome_wallet(
+    lang: str,
+    referrer_display: str,
+    reward_credited: bool,
+    amount: Decimal | str | float = "0.00",
+) -> str:
+    ref_safe = html.escape(referrer_display)
+    amt_str = f"{Decimal(str(amount)):.2f}"
+    if lang == "ar":
+        bonus_msg = (
+            f"💰 <b>تمت إضافة مكافأة ترحيبية بقيمة {amt_str} ج.م إلى رصيد محفظتك!</b>\n\n"
+            if reward_credited
+            else ""
+        )
+        return (
+            "🎉 <b>مرحباً بك في سب زون ماركت!</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "👋 انضممت عبر دعوة من:\n"
+            f"<b>{ref_safe}</b>\n\n"
+            f"{bonus_msg}"
+            "تصفح منتجاتنا ومحفظتك أدناه للبدء 🚀"
+        )
+
+    bonus_msg = (
+        f"💰 <b>{amt_str} EGP welcome bonus has been credited to your wallet balance.</b>\n\n"
+        if reward_credited
+        else ""
+    )
+    return (
+        "🎉 <b>Welcome to SubZone Market!</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "👋 You joined via an invitation from:\n"
+        f"<b>{ref_safe}</b>\n\n"
+        f"{bonus_msg}"
+        "Browse our store or check your wallet below to get started 🚀"
+    )
+
+
+def t_referrer_notification_wallet(
+    lang: str,
+    friend_display: str,
+    reward_credited: bool,
+    amount: Decimal | str | float = "0.00",
+) -> str:
+    friend_safe = html.escape(friend_display)
+    amt_str = f"{Decimal(str(amount)):.2f}"
+    if lang == "ar":
+        deposit_note = (
+            f"💰 <b>تم إيداع {amt_str} ج.م مباشرة في رصيد محفظتك!</b>\n\n"
+            if reward_credited
+            else ""
+        )
+        return (
+            "🎉 <b>صديق جديد انضم لدعوتك!</b>\n\n"
+            f"انضم صديقك {friend_safe} عبر رابط دعوتك الخاص!\n\n"
+            f"{deposit_note}"
+            "افتح المحفظة للاطلاع على رصيدك أو تصفح المتجر 🚀"
+        )
+
+    deposit_note = (
+        f"💰 <b>{amt_str} EGP has been deposited directly into your wallet balance.</b>\n\n"
+        if reward_credited
+        else ""
+    )
+    return (
+        "🎉 <b>New Referral!</b>\n\n"
+        f"Your friend {friend_safe} just joined SubZone via your invite link!\n\n"
+        f"{deposit_note}"
+        "Open your wallet to view your balance or browse the store 🚀"
     )
 
 
