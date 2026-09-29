@@ -885,3 +885,96 @@ def t_campaign_winner_notification(
         f"🔖 <b>Claim Reference:</b>\n<code>{r_safe}</code>\n\n"
         "Please contact customer support with your claim reference to collect your prize."
     )
+
+
+def format_winner_display_name(first_name: str | None, username: str | None, lang: str = "en") -> str:
+    """Format winner display name with privacy protection.
+
+    Never exposes phone number, email, or internal database ID.
+    If username exists: @username or Firstname (@username)
+    If only first name exists: Firstname
+    Otherwise: fallback to localized neutral placeholder.
+    """
+    full = (first_name or "").strip()
+    u = (username or "").strip().lstrip("@")
+    if u:
+        return html.escape(f"{full} (@{u})" if full else f"@{u}")
+    if full:
+        return html.escape(full)
+    return "مشارك محظوظ" if lang == "ar" else "Lucky Participant"
+
+
+def t_campaign_winner_broadcast(
+    lang: str,
+    campaign_title: str,
+    winners: list[dict[str, Any]],
+) -> str:
+    """Dedicated public announcement template for campaign winners.
+
+    Supports both single winner and multiple winners.
+    Omits private claim reference and sensitive customer details.
+    """
+    c_safe = html.escape(campaign_title)
+    if not winners:
+        if lang == "ar":
+            return (
+                "🎉 <b>اكتملت الحملة!</b> 🏆\n\n"
+                f"تم اختتام سحب حملة \"<b>{c_safe}</b>\"!\n\n"
+                "✨ شكراً لمشاركتكم وترقبوا الحملات القادمة 🚀"
+            )
+        return (
+            "🎉 <b>Campaign Completed!</b> 🏆\n\n"
+            f"The draw for campaign \"<b>{c_safe}</b>\" has concluded!\n\n"
+            "✨ Thank you for participating and stay tuned for upcoming campaigns! 🚀"
+        )
+
+    if len(winners) == 1:
+        w = winners[0]
+        w_name = format_winner_display_name(w.get("first_name"), w.get("username"), lang=lang)
+        p_safe = html.escape(str(w.get("prize_title") or "Prize"))
+        t_num = w.get("winning_ticket_number")
+        ticket_str = f"#{t_num}" if t_num is not None else "—"
+
+        if lang == "ar":
+            return (
+                "🎉 <b>اكتملت الحملة!</b> 🏆\n\n"
+                f"تم إجراء السحب الرسمي لحملة \"<b>{c_safe}</b>\"!\n\n"
+                f"🏆 <b>الفائز:</b> {w_name}\n"
+                f"🎟 <b>التذكرة الفائزة:</b> {ticket_str}\n"
+                f"🎁 <b>الجائزة:</b> <b>{p_safe}</b>\n\n"
+                "👏 <b>تهانينا للفائز! ترقبوا فعالياتنا وجوائزنا القادمة قريباً 🚀</b>"
+            )
+        return (
+            "🎉 <b>Campaign Completed!</b> 🏆\n\n"
+            f"The official draw for campaign \"<b>{c_safe}</b>\" has finished!\n\n"
+            f"🏆 <b>Winner:</b> {w_name}\n"
+            f"🎟 <b>Winning Ticket:</b> {ticket_str}\n"
+            f"🎁 <b>Prize:</b> <b>{p_safe}</b>\n\n"
+            "👏 <b>Congratulations to the winner! Stay tuned for upcoming campaigns and prizes! 🚀</b>"
+        )
+
+    # Multiple winners
+    lines: list[str] = []
+    for idx, w in enumerate(winners, start=1):
+        w_name = format_winner_display_name(w.get("first_name"), w.get("username"), lang=lang)
+        p_safe = html.escape(str(w.get("prize_title") or "Prize"))
+        t_num = w.get("winning_ticket_number")
+        t_str = f"(Ticket #{t_num})" if lang != "ar" else f"(تذكرة #{t_num})"
+        lines.append(f"{idx}. {w_name} — 🎁 <b>{p_safe}</b> {t_str}")
+
+    winners_block = "\n".join(lines)
+    if lang == "ar":
+        return (
+            "🎉 <b>اكتملت الحملة!</b> 🏆\n\n"
+            f"تم إجراء السحب الرسمي لحملة \"<b>{c_safe}</b>\"!\n\n"
+            "🏆 <b>الفائزون:</b>\n"
+            f"{winners_block}\n\n"
+            "👏 <b>تهانينا لجميع الفائزين! ترقبوا فعالياتنا وجوائزنا القادمة قريباً 🚀</b>"
+        )
+    return (
+        "🎉 <b>Campaign Completed!</b> 🏆\n\n"
+        f"The official draw for campaign \"<b>{c_safe}</b>\" has finished!\n\n"
+        "🏆 <b>Winners:</b>\n"
+        f"{winners_block}\n\n"
+        "👏 <b>Congratulations to all winners! Stay tuned for upcoming campaigns and prizes! 🚀</b>"
+    )

@@ -72,6 +72,9 @@ export function CampaignBuilderModal({
   const [autoDrawOnEnd, setAutoDrawOnEnd] = useState(
     initialCampaign?.auto_draw_on_end ?? false
   );
+  const [winnerBroadcastEnabled, setWinnerBroadcastEnabled] = useState(
+    initialCampaign?.winner_broadcast_enabled ?? false
+  );
 
   const [rules, setRules] = useState<RuleFormState[]>(
     initialCampaign?.rules?.map((r) => ({
@@ -235,6 +238,7 @@ export function CampaignBuilderModal({
       ends_at: endDate.toISOString(),
       allow_multiple_wins_per_user: allowMultipleWins,
       auto_draw_on_end: autoDrawOnEnd,
+      winner_broadcast_enabled: winnerBroadcastEnabled,
       rules: rules.map((r) => ({
         rule_type: r.rule_type,
         tickets_awarded: Number(r.tickets_awarded),
@@ -357,6 +361,35 @@ export function CampaignBuilderModal({
               <label htmlFor="autoDraw" className="text-xs text-slate-300 select-none">
                 Automatically execute draw when campaign expires
               </label>
+            </div>
+
+            {/* Notification & Broadcast Settings */}
+            <div className="pt-2 border-t border-slate-800/80 space-y-2">
+              <div className="flex items-start gap-2 bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
+                <span className="text-emerald-400 font-semibold text-xs mt-0.5">✓</span>
+                <div>
+                  <div className="text-xs font-medium text-slate-200">Winner Notification</div>
+                  <div className="text-[11px] text-slate-400">Always sent directly to the winner(s) via private Telegram message.</div>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2.5 bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
+                <input
+                  type="checkbox"
+                  id="winnerBroadcast"
+                  checked={winnerBroadcastEnabled}
+                  onChange={(e) => setWinnerBroadcastEnabled(e.target.checked)}
+                  className="rounded border-slate-700 bg-slate-950 text-indigo-600 focus:ring-indigo-500 mt-0.5"
+                />
+                <div>
+                  <label htmlFor="winnerBroadcast" className="text-xs font-medium text-slate-200 cursor-pointer select-none">
+                    Global Winner Announcement
+                  </label>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    When enabled, the bot will announce the campaign winner to all eligible bot users after the draw is completed.
+                  </p>
+                </div>
+              </div>
             </div>
           </div>
         </div>

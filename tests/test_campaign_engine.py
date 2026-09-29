@@ -829,16 +829,19 @@ def test_11_post_draw_freeze(db, sample_user, sample_user_2, sample_product):
     db.add_all([p1, p2, entry_a])
     db.commit()
 
-    # Execute draw -> Freezes snapshot
-    draw_res = svc.execute_draw(camp.id)
+    # Stage 1: commits Campaign=DRAWING + Snapshot (immutable freeze boundary).
+    stage1_res = svc.execute_draw(camp.id)
+    # Stage 2: winner selection and reveal (needed to complete draw for test integrity).
+    svc.execute_draw_stage2(stage1_res["draw_id"])
     snapshot = db.scalar(select(CampaignDrawSnapshot).where(CampaignDrawSnapshot.campaign_id == camp.id))
     original_snapshot_hash = snapshot.snapshot_hash
     original_snapshot_data = list(snapshot.snapshot_data)
 
-    # Post-draw: order A is refunded
+    # Post-draw: order A is refunded.
+    # Snapshot exists (committed in Stage 1) -> REVERSED (post-snapshot path), NOT silently skipped.
     order_a.status = "REFUNDED"
-    voided = svc.process_order_voided(order_a, void_reason="LATE_REFUND")
-    assert voided == 0  # Blocked by freeze invariant!
+    reversed_count = svc.process_order_voided(order_a, void_reason="LATE_REFUND")
+    assert reversed_count == 1  # Entry is REVERSED (post-snapshot boundary)
 
     # Historical snapshot is unchanged
     db.refresh(snapshot)
@@ -869,7 +872,8 @@ def test_12_snapshot_integrity(db, sample_user, sample_user_2):
     db.add_all([p1, p2])
     db.commit()
 
-    draw_res = svc.execute_draw(camp.id)
+    stage1_res = svc.execute_draw(camp.id)
+    draw_res = svc.execute_draw_stage2(stage1_res["draw_id"])
     snapshot = db.scalar(select(CampaignDrawSnapshot).where(CampaignDrawSnapshot.campaign_id == camp.id))
 
     # Verify cumulative intervals sorted strictly by user_id
@@ -968,7 +972,8 @@ def test_14_multiple_winners(db, sample_user, sample_user_2, sample_user_3):
     db.add_all([p1, p2, p3])
     db.commit()
 
-    draw_res = svc.execute_draw(camp.id)
+    stage1_res = svc.execute_draw(camp.id)
+    draw_res = svc.execute_draw_stage2(stage1_res["draw_id"])
     assert len(draw_res["winners"]) == 3
     assert len(set(w["user_id"] for w in draw_res["winners"])) == 3
 
@@ -1000,7 +1005,8 @@ def test_15_multiple_win_disabled(db, sample_user, sample_user_2):
     db.add_all([p1, p2])
     db.commit()
 
-    draw_res = svc.execute_draw(camp.id)
+    stage1_res = svc.execute_draw(camp.id)
+    draw_res = svc.execute_draw_stage2(stage1_res["draw_id"])
     winner_users = [w["user_id"] for w in draw_res["winners"]]
     assert len(winner_users) == 2
     # Both users must win exactly once: User 1 cannot win both positions!
@@ -1033,7 +1039,8 @@ def test_16_multiple_win_enabled(db, sample_user, sample_user_2):
     db.add(p1)
     db.commit()
 
-    draw_res = svc.execute_draw(camp.id)
+    stage1_res = svc.execute_draw(camp.id)
+    draw_res = svc.execute_draw_stage2(stage1_res["draw_id"])
     winner_users = [w["user_id"] for w in draw_res["winners"]]
     assert len(winner_users) == 2
     # User 1 won both prizes because multiple wins are permitted
@@ -1076,8 +1083,9 @@ def test_17_draw_concurrency_20_requests():
             thread_db = Session()
             try:
                 thread_svc = CampaignService(thread_db)
-                res = thread_svc.execute_draw(camp_id, triggered_by=f"WORKER_{worker_id}")
-                return ("SUCCESS", res["draw_id"])
+                s1 = thread_svc.execute_draw(camp_id, triggered_by=f"WORKER_{worker_id}")
+                thread_svc.execute_draw_stage2(s1["draw_id"])
+                return ("SUCCESS", s1["draw_id"])
             except ConcurrencyError:
                 return ("CONCURRENCY_ERROR", None)
             except Exception as e:
@@ -1130,11 +1138,14 @@ def test_18_draw_uniqueness_db_constraint(db, sample_user):
     db.add(p)
     db.commit()
 
-    # First draw executes
-    res = svc.execute_draw(camp.id)
-    assert res["status"] == "COMPLETED"
+    # First draw: Stage 1 commits Campaign=DRAWING + snapshot + commitment
+    s1 = svc.execute_draw(camp.id)
+    assert s1["status"] == "DRAWING"
+    # Stage 2: winner selection and reveal -> Campaign=DRAWN
+    s2 = svc.execute_draw_stage2(s1["draw_id"])
+    assert s2["status"] == "COMPLETED"
 
-    # Subsequent call fails immediately because campaign is now DRAWN
+    # Subsequent Stage 1 call fails: Campaign is now DRAWN, not ACTIVE/ENDED
     with pytest.raises(ConcurrencyError):
         svc.execute_draw(camp.id)
 
@@ -1166,7 +1177,8 @@ def test_19_commit_reveal_reproducibility(db, sample_user, sample_user_2, sample
     db.add_all([p1, p2, p3])
     db.commit()
 
-    draw_res = svc.execute_draw(camp.id)
+    s1 = svc.execute_draw(camp.id)
+    draw_res = svc.execute_draw_stage2(s1["draw_id"])
 
     commit_hash = draw_res["commit_hash"]
     revealed_secret = draw_res["revealed_secret"]
@@ -1220,7 +1232,8 @@ async def test_20_notification_idempotency(db, sample_user):
     db.add(p)
     db.commit()
 
-    draw_res = svc.execute_draw(camp.id)
+    _s1 = svc.execute_draw(camp.id)
+    draw_res = svc.execute_draw_stage2(_s1["draw_id"])
     winner_id = draw_res["winners"][0]["winner_id"]
 
     sent_messages: list[tuple[int, str]] = []
@@ -1275,7 +1288,8 @@ def test_21_claim_lifecycle_and_claim_reference(db, sample_user):
     db.add(p)
     db.commit()
 
-    draw_res = svc.execute_draw(camp.id)
+    _s1 = svc.execute_draw(camp.id)
+    draw_res = svc.execute_draw_stage2(_s1["draw_id"])
     winner_id = draw_res["winners"][0]["winner_id"]
     winner = db.get(CampaignWinner, winner_id)
 

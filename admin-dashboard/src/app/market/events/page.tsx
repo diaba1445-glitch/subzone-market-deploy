@@ -10,8 +10,6 @@ import {
   ChevronRight,
   ChevronLeft,
   Ticket,
-  Flame,
-  ArrowRight,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useTelegram } from "@/context/TelegramContext";
@@ -19,14 +17,14 @@ import {
   getMarketGiveaways,
   getCustomerTicketBalance,
   getLuckyBoxes,
+  getMarketActiveCampaign,
 } from "@/lib/api/market";
 import { RewardsGuideModal } from "@/components/market/RewardsGuideModal";
-import clsx from "clsx";
 
 export default function MarketEventsPage() {
   const { isRTL, haptic, isReady } = useTelegram();
   const [isGuideOpen, setIsGuideOpen] = useState(false);
-  const [guideTopic, setGuideTopic] = useState<"giveaways" | "luck">("giveaways");
+  const guideTopic: "giveaways" | "luck" = "giveaways";
 
   // Fetch Giveaways list
   const { data: giveaways = [], isLoading: giveawaysLoading } = useQuery({
@@ -48,6 +46,16 @@ export default function MarketEventsPage() {
     queryFn: getLuckyBoxes,
     enabled: isReady,
   });
+
+  // Fetch active campaign data
+  const { data: activeCampaignData, isLoading: campaignLoading } = useQuery({
+    queryKey: ["market", "campaigns", "active"],
+    queryFn: getMarketActiveCampaign,
+    enabled: isReady,
+  });
+
+  const activeCampaign = activeCampaignData?.campaign;
+  const campaignTickets = activeCampaign?.user_tickets ?? 0;
 
   const activeGiveaways = giveaways.filter((g) => g.status === "ACTIVE");
   const activeCount = activeGiveaways.length;
@@ -159,7 +167,83 @@ export default function MarketEventsPage() {
         </Link>
       </div>
 
-      {/* Card 2: Luck Arena (Purple / Indigo) */}
+      {/* Card 2: Campaigns (Emerald / Teal) */}
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-950/40 via-slate-900/90 to-teal-900/20 border border-emerald-500/30 p-5 sm:p-6 shadow-xl group transition-all duration-300 hover:border-emerald-500/50">
+        <div className="pointer-events-none absolute -top-12 -right-12 w-40 h-40 bg-emerald-500/15 rounded-full blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-10 -left-10 w-36 h-36 bg-teal-600/10 rounded-full blur-3xl" />
+
+        {/* Top Badges */}
+        <div className="flex items-center justify-between gap-2 mb-4 relative z-10">
+          <div className="flex items-center gap-2">
+            <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-emerald-500/20 to-teal-500/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center shadow-inner">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-bold text-emerald-400 tracking-wide uppercase">
+                  {isRTL ? "سحوبات كبرى وجوائز" : "Grand Raffles"}
+                </span>
+                {activeCampaign && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                )}
+              </div>
+              <h2 className="text-lg sm:text-xl font-black text-white leading-tight">
+                {isRTL ? "حملات السحوبات" : "Campaign Raffles"}
+              </h2>
+            </div>
+          </div>
+
+          <div className="flex flex-col items-end gap-1">
+            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+              {campaignLoading
+                ? "..."
+                : activeCampaign
+                ? isRTL
+                  ? "حملة نشطة"
+                  : "Active"
+                : isRTL
+                ? "ترقبوا قريباً"
+                : "Upcoming"}
+            </span>
+            {campaignTickets > 0 && (
+              <span className="text-[10px] font-bold text-emerald-200/80 flex items-center gap-1">
+                <Ticket className="w-3 h-3 text-emerald-400" />
+                <span>
+                  {isRTL
+                    ? `${campaignTickets} تذكرة متاحة`
+                    : `${campaignTickets} ticket${campaignTickets > 1 ? "s" : ""}`}
+                </span>
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Description */}
+        <p className="text-xs sm:text-sm text-slate-300 mb-5 relative z-10 leading-relaxed">
+          {activeCampaign?.title
+            ? isRTL
+              ? `شارك في حملة "${activeCampaign.title}" واجمع تذاكرك لربح جوائز كبرى واشتراكات حصرية!`
+              : `Enter the "${activeCampaign.title}" grand raffle. Earn tickets to win top prizes!`
+            : isRTL
+            ? "اجمع التذاكر عبر مشترياتك ودعواتك، وتنافس للفوز بجوائز قيمة واشتراكات مميزة!"
+            : "Earn tickets through purchases & referrals. Compete for exclusive prizes and premium subscriptions!"}
+        </p>
+
+        {/* CTA Button */}
+        <Link
+          href="/market/campaigns"
+          onClick={() => haptic.selection()}
+          className="relative z-10 w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs sm:text-sm shadow-lg shadow-emerald-500/25 flex items-center justify-between transition-all duration-200 active:scale-[0.99]"
+        >
+          <span className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4" />
+            <span>{isRTL ? "دخول الحملات" : "Enter Campaigns"}</span>
+          </span>
+          <ArrowIcon className="w-4 h-4" />
+        </Link>
+      </div>
+
+      {/* Card 3: Luck Arena (Purple / Indigo) */}
       <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-purple-950/40 via-slate-900/90 to-indigo-900/20 border border-purple-500/30 p-5 sm:p-6 shadow-xl group transition-all duration-300 hover:border-purple-500/50">
         <div className="pointer-events-none absolute -top-12 -right-12 w-40 h-40 bg-purple-500/15 rounded-full blur-3xl" />
         <div className="pointer-events-none absolute -bottom-10 -left-10 w-36 h-36 bg-indigo-600/10 rounded-full blur-3xl" />

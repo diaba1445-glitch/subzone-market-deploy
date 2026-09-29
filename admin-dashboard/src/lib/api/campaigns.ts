@@ -50,6 +50,7 @@ export interface CampaignItem {
   ends_at: string;
   allow_multiple_wins_per_user: boolean;
   auto_draw_on_end: boolean;
+  winner_broadcast_enabled?: boolean;
   created_at: string;
   updated_at: string;
   stats?: CampaignStats;
@@ -114,6 +115,7 @@ export interface CreateCampaignPayload {
   ends_at: string;
   allow_multiple_wins_per_user?: boolean;
   auto_draw_on_end?: boolean;
+  winner_broadcast_enabled?: boolean;
   rules: {
     rule_type: string;
     tickets_awarded: number;

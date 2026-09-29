@@ -462,6 +462,17 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
             finally:
                 db.close()
 
+        # ---- Campaign Winner Global Broadcast Delivery Worker ----
+        if sender:
+            db = SessionLocal()
+            try:
+                from .services.campaign_broadcast import deliver_pending_campaign_broadcasts
+                await deliver_pending_campaign_broadcasts(db, sender, settings)
+            except Exception:
+                logger.exception("campaign_winner_broadcast_worker_failed")
+            finally:
+                db.close()
+
         # ---- Purchase notification delivery worker ----
         # Delivers any PENDING/FAILED/stale-SENDING purchase notifications to the
         # SubZone Support Telegram group.  Runs in its own session so it is fully

@@ -26,7 +26,8 @@ function MarketBottomNav() {
       active:
         pathname.startsWith("/market/events") ||
         pathname.startsWith("/market/luck") ||
-        pathname.startsWith("/market/giveaways"),
+        pathname.startsWith("/market/giveaways") ||
+        pathname.startsWith("/market/campaigns"),
     },
     {
       href: "/market/orders",

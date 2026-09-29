@@ -31,6 +31,10 @@ import {
   CustomerDepositItem,
   CustomerDepositsResponse,
   LuckAttemptHistoryResponse,
+  CustomerActiveCampaignResponse,
+  CustomerCampaignHistoryResponse,
+  CustomerCampaignDetail,
+  CustomerCampaignHistoryItem,
 } from "@/types/market";
 
 // In the browser, relative paths route through the Next.js BFF proxy at /api/v1/...
@@ -471,4 +475,29 @@ export async function getLuckAttemptHistory(
     {},
     { page, page_size: pageSize }
   );
+}
+
+// ---------------------------------------------------------------------------
+// Customer Promotional Campaigns (Events Hub -> Campaigns)
+// ---------------------------------------------------------------------------
+
+export async function getMarketActiveCampaign(): Promise<CustomerActiveCampaignResponse> {
+  return request<CustomerActiveCampaignResponse>("/campaigns/active");
+}
+
+export async function getMarketCampaignHistory(
+  page: number = 1,
+  pageSize: number = 10
+): Promise<CustomerCampaignHistoryResponse> {
+  return request<CustomerCampaignHistoryResponse>(
+    "/campaigns/history",
+    {},
+    { page, page_size: pageSize }
+  );
+}
+
+export async function getMarketCampaignDetail(
+  campaignId: number
+): Promise<CustomerCampaignDetail> {
+  return request<CustomerCampaignDetail>(`/campaigns/${campaignId}`);
 }

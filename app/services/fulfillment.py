@@ -684,9 +684,17 @@ class FulfillmentService:
 
             try:
                 from .campaign_service import CampaignService
-                CampaignService(self.db, self.settings).process_order_voided(order, void_reason=f"ORDER_{target.value}")
+                # caller_owns_commit=True: participates in the atomic fulfilment pipeline.
+                # Order status, ticket clawback, wallet refund, and raffle reversal are
+                # all committed or rolled back together by the caller's transaction.
+                CampaignService(self.db, self.settings).process_order_voided(
+                    order,
+                    void_reason=f"ORDER_{target.value}",
+                    caller_owns_commit=True,
+                )
             except Exception:
                 logger.warning("Failed to void campaign tickets for order %s", order.id, exc_info=True)
+
 
     def _process_wallet_refund_if_eligible(self, order: Order, target: OrderStatus) -> None:
         """Process monetary refund for eligible subzone_wallet purchases.

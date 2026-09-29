@@ -1355,6 +1355,7 @@ class Campaign(Base):
     ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     auto_draw_on_end: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
     allow_multiple_wins_per_user: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    winner_broadcast_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
@@ -1503,7 +1504,29 @@ class CampaignDraw(Base):
     status: Mapped[str] = mapped_column(String(20), default="DRAWING", server_default="DRAWING", nullable=False)  # DRAWING | COMPLETED | FAILED
     algorithm_version: Mapped[str] = mapped_column(String(30), default="CSPRNG-SHA256-V1", server_default="CSPRNG-SHA256-V1", nullable=False)
     commit_hash: Mapped[str] = mapped_column(String(64), nullable=False)  # SHA-256 of draw parameters before reveal
+    pending_secret: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        doc=(
+            "Cryptographic draw secret bridging Stage 1 (commitment) and Stage 2 (reveal). "
+            "NULL before Stage 1. Populated after Stage 1 COMMIT. "
+            "Cleared atomically in Stage 2 COMMIT when revealed_secret is written. "
+            "MUST NEVER appear in any API response, log entry, exception message, or draw_metadata JSON."
+        ),
+    )
     revealed_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)  # Revealed secret post-draw
+    # Phase 2: Stage 2 reliability tracking (NOT included in any API response or draw_metadata)
+    stage2_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    stage2_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        doc="UTC timestamp when Stage 2 was last claimed for execution. Used by watchdog to detect stale DRAWING rows.",
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        doc="UTC timestamp when Stage 2 completed successfully (status → COMPLETED).",
+    )
     executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     triggered_by: Mapped[str] = mapped_column(String(100), default="SYSTEM", server_default="SYSTEM", nullable=False)
     draw_metadata: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)

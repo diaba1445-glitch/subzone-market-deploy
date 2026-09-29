@@ -57,6 +57,17 @@ NOTIFICATION_TYPE_CAMPAIGN_WINNER = "CAMPAIGN_WINNER_NOTIFICATION"
 ALGORITHM_VERSION = "CSPRNG-SHA256-V1"
 CLAIM_REF_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 
+# Phase 2: Stage 2 watchdog constants
+# Grace period (in seconds) before a DRAWING draw is considered abandoned.
+# Applies to both draws where Stage 2 never started (stage2_started_at IS NULL)
+# and draws where a prior Stage 2 attempt was registered but did not complete.
+CAMPAIGN_DRAW_STAGE2_STALE_SECONDS: int = 60
+
+# Maximum Stage 2 execution attempts before the draw is permanently marked FAILED
+# and the parent campaign is transitioned from DRAWING → ENDED.
+CAMPAIGN_DRAW_STAGE2_MAX_ATTEMPTS: int = 3
+
+
 
 def _ensure_utc(dt: datetime | None) -> datetime | None:
     """Normalize datetime to timezone-aware UTC for safe comparisons across DB dialects."""
@@ -175,6 +186,7 @@ class CampaignService:
         banner_image_url: str | None = None,
         auto_draw_on_end: bool = True,
         allow_multiple_wins_per_user: bool = False,
+        winner_broadcast_enabled: bool = False,
         rules: list[dict[str, Any]] | None = None,
         prizes: list[dict[str, Any]] | None = None,
     ) -> Campaign:
@@ -192,6 +204,7 @@ class CampaignService:
             ends_at=ends_at,
             auto_draw_on_end=auto_draw_on_end,
             allow_multiple_wins_per_user=allow_multiple_wins_per_user,
+            winner_broadcast_enabled=winner_broadcast_enabled,
             created_at=now,
             updated_at=now,
         )
@@ -258,6 +271,129 @@ class CampaignService:
                 self.db.add(c_prize)
 
         self.db.commit()
+        return campaign
+
+    def update_campaign(
+        self,
+        campaign_id: int,
+        title: str | None = None,
+        starts_at: datetime | None = None,
+        ends_at: datetime | None = None,
+        description: str | None = None,
+        banner_image_url: str | None = None,
+        auto_draw_on_end: bool | None = None,
+        allow_multiple_wins_per_user: bool | None = None,
+        winner_broadcast_enabled: bool | None = None,
+        rules: list[dict[str, Any]] | None = None,
+        prizes: list[dict[str, Any]] | None = None,
+    ) -> Campaign:
+        """Update an existing campaign in DRAFT or SCHEDULED state.
+
+        Strict Lifecycle Invariant:
+        Only campaigns in DRAFT or SCHEDULED state can be updated.
+        Mutations on ACTIVE, ENDED, DRAWING, DRAWN, or CANCELLED campaigns are strictly rejected.
+        """
+        campaign = self.db.get(Campaign, campaign_id)
+        if not campaign:
+            raise CampaignServiceError(f"Campaign {campaign_id} not found.")
+
+        if campaign.status not in {CampaignStatus.DRAFT.value, CampaignStatus.SCHEDULED.value}:
+            raise CampaignServiceError(
+                f"Cannot update campaign in {campaign.status} state. "
+                "Only DRAFT and SCHEDULED campaigns can be modified."
+            )
+
+        new_starts = starts_at if starts_at is not None else campaign.starts_at
+        new_ends = ends_at if ends_at is not None else campaign.ends_at
+        if new_starts >= new_ends:
+            raise CampaignServiceError("Campaign start time must be before end time.")
+
+        now = utc_now()
+        if title is not None:
+            campaign.title = title.strip()
+        if description is not None:
+            campaign.description = description.strip() if description else None
+        if banner_image_url is not None:
+            campaign.banner_image_url = banner_image_url.strip() if banner_image_url else None
+        if starts_at is not None:
+            campaign.starts_at = starts_at
+        if ends_at is not None:
+            campaign.ends_at = ends_at
+        if auto_draw_on_end is not None:
+            campaign.auto_draw_on_end = auto_draw_on_end
+        if allow_multiple_wins_per_user is not None:
+            campaign.allow_multiple_wins_per_user = allow_multiple_wins_per_user
+        if winner_broadcast_enabled is not None:
+            campaign.winner_broadcast_enabled = winner_broadcast_enabled
+
+        campaign.updated_at = now
+
+        # Update rules if explicitly provided
+        if rules is not None:
+            campaign.rules.clear()
+            self.db.flush()
+
+            for r in rules:
+                rule_type = r.get("rule_type")
+                if not rule_type:
+                    continue
+                min_spend = Decimal(str(r["min_order_amount"])) if r.get("min_order_amount") is not None else None
+                tickets_awarded = int(r.get("tickets_awarded", 1))
+                if tickets_awarded < 1:
+                    tickets_awarded = 1
+                max_tickets = int(r["max_tickets_per_user"]) if r.get("max_tickets_per_user") else None
+
+                c_rule = CampaignRule(
+                    campaign_id=campaign.id,
+                    rule_type=rule_type,
+                    min_order_amount=min_spend,
+                    tickets_awarded=tickets_awarded,
+                    max_tickets_per_user=max_tickets,
+                    is_active=r.get("is_active", True),
+                    created_at=now,
+                )
+                campaign.rules.append(c_rule)
+
+        # Update prizes if explicitly provided
+        if prizes is not None:
+            campaign.prizes.clear()
+            self.db.flush()
+
+            for idx, p in enumerate(prizes):
+                prize_type = p.get("prize_type", PrizeType.PRODUCT.value)
+                product_id = p.get("product_id")
+                winner_count = max(1, int(p.get("winner_count", 1)))
+                rank = int(p.get("rank", idx + 1))
+
+                prize_title = p.get("prize_title", "").strip() if p.get("prize_title") else ""
+                prize_desc = p.get("prize_description")
+                prize_img = p.get("prize_image_url")
+
+                if prize_type == PrizeType.PRODUCT.value and product_id:
+                    prod = self.db.get(Product, product_id)
+                    if prod:
+                        prize_title = prize_title or prod.display_name or prod.name
+                        prize_img = prize_img or prod.broadcast_image_url
+                        prize_desc = prize_desc or prod.description
+
+                if not prize_title:
+                    prize_title = f"Prize Tier #{rank}"
+
+                c_prize = CampaignPrize(
+                    campaign_id=campaign.id,
+                    rank=rank,
+                    prize_type=prize_type,
+                    product_id=product_id,
+                    prize_title=prize_title,
+                    prize_description=prize_desc,
+                    prize_image_url=prize_img,
+                    winner_count=winner_count,
+                    created_at=now,
+                )
+                campaign.prizes.append(c_prize)
+
+        self.db.commit()
+        self.db.refresh(campaign)
         return campaign
 
     def activate_campaign(self, campaign_id: int) -> Campaign:
@@ -426,9 +562,61 @@ class CampaignService:
 
         return created_entries
 
-    def process_order_voided(self, order: Order, void_reason: str = "ORDER_REFUNDED") -> int:
-        """Void entries awarded by an order if refunded or cancelled before the draw."""
-        entries = list(
+    def process_order_voided(
+        self,
+        order: Order,
+        void_reason: str = "ORDER_REFUNDED",
+        caller_owns_commit: bool = False,
+    ) -> int:
+        """Void or reverse campaign entries triggered by an order refund or cancellation.
+
+        Handles two entry categories atomically:
+
+        1. DIRECT ORDER entries:
+           source_type='ORDER', source_id=str(order.id)
+
+        2. REFERRAL PURCHASE entries (referral ticket symmetry):
+           Only when this order is the qualifying purchase for a Referral
+           (Referral.qualifying_order_id == order.id).
+           Reverses entries with source_id=f"purchase_{referral.id}_{order.id}".
+           DOES NOT touch registration tickets (source_id=f"join_{referral.id}") —
+           those are earned for a user-registration event, which is irreversible.
+
+        Snapshot freeze boundary:
+           The authoritative boundary is the physical existence of a CampaignDrawSnapshot
+           row — NOT Campaign.status alone. This prevents the race between snapshot
+           creation (Worker A acquiring the Campaign row lock) and an incoming refund.
+
+           Pre-snapshot  → entry.status = VOIDED   (excluded from any future snapshot)
+           Post-snapshot → entry.status = REVERSED  (snapshot immutable; disqualification
+                           candidate if the entry's ticket is a winning ticket in Stage 2)
+
+        Row-lock serialisation:
+           Each campaign's row is locked with SELECT ... FOR UPDATE before checking
+           the snapshot boundary. This serialises against concurrent execute_draw()
+           calls that hold the same lock. After Worker B acquires the lock:
+             - If Stage 1 committed  → snapshot exists → REVERSED path
+             - If Stage 1 rolled back → campaign back to ENDED, no snapshot → VOIDED path
+           Either outcome is deterministic; no ambiguous state is possible.
+
+        Transaction ownership:
+           caller_owns_commit=True  → flushes only; caller is responsible for commit/rollback.
+                                      Use this when process_order_voided participates in a
+                                      larger atomic pipeline (e.g. fulfilment refund pipeline).
+           caller_owns_commit=False → self-commits on success; self-rollbacks and re-raises
+                                      on exception.
+
+        Returns:
+            Number of entries whose status was changed (VOIDED + REVERSED combined).
+        """
+        now = utc_now()
+
+        # ------------------------------------------------------------------
+        # 1. Collect target entries
+        # ------------------------------------------------------------------
+
+        # Direct order entries: source_type=ORDER, source_id=str(order.id)
+        order_entries = list(
             self.db.scalars(
                 select(CampaignEntry).where(
                     CampaignEntry.source_type == "ORDER",
@@ -437,23 +625,66 @@ class CampaignService:
                 )
             )
         )
-        if not entries:
+
+        # Referral purchase entries: ONLY when this order is the qualifying purchase.
+        # The sole authoritative join is Referral.qualifying_order_id == order.id.
+        referral_entries: list[CampaignEntry] = []
+        referral = self.db.scalar(
+            select(Referral).where(Referral.qualifying_order_id == order.id)
+        )
+        if referral is not None:
+            ref_source_id = f"purchase_{referral.id}_{order.id}"
+            referral_entries = list(
+                self.db.scalars(
+                    select(CampaignEntry).where(
+                        CampaignEntry.source_type == "REFERRAL",
+                        CampaignEntry.source_id == ref_source_id,
+                        CampaignEntry.status == CampaignEntryStatus.ACTIVE.value,
+                    )
+                )
+            )
+
+        all_entries = order_entries + referral_entries
+        if not all_entries:
             return 0
 
-        voided_count = 0
-        now = utc_now()
+        # ------------------------------------------------------------------
+        # 2. Process each entry with per-campaign freeze check + row lock
+        # ------------------------------------------------------------------
+        changed_count = 0
 
-        for entry in entries:
-            camp = self.db.get(Campaign, entry.campaign_id)
-            if not camp or camp.status in {CampaignStatus.DRAWING.value, CampaignStatus.DRAWN.value}:
-                # Freeze invariant: Once the draw has started or finished, historical entries cannot be voided
+        for entry in all_entries:
+            # Acquire Campaign row lock — serialises against concurrent execute_draw()
+            # which holds the same lock during its Stage 1 transaction.
+            camp = self.db.scalar(
+                select(Campaign)
+                .where(Campaign.id == entry.campaign_id)
+                .with_for_update()
+            )
+            if not camp:
                 continue
 
-            entry.status = CampaignEntryStatus.VOIDED.value
-            entry.voided_at = now
-            entry.void_reason = void_reason
+            # Authoritative freeze boundary: physical existence of snapshot row.
+            # Do NOT use Campaign.status alone — there is a real transaction window
+            # between Campaign=DRAWING being committed and the snapshot being committed.
+            snapshot_exists = self.db.scalar(
+                select(CampaignDrawSnapshot.id)
+                .where(CampaignDrawSnapshot.campaign_id == entry.campaign_id)
+            ) is not None
 
-            # Atomically decrement participant aggregate
+            if snapshot_exists:
+                # Post-snapshot: the frozen ticket pool cannot be mutated.
+                # Mark REVERSED so Stage 2 can detect and disqualify if this ticket wins.
+                entry.status = CampaignEntryStatus.REVERSED.value
+                entry.voided_at = now
+                entry.void_reason = f"{void_reason}_POST_SNAPSHOT"
+            else:
+                # Pre-snapshot: ticket is eliminated before the snapshot can include it.
+                entry.status = CampaignEntryStatus.VOIDED.value
+                entry.voided_at = now
+                entry.void_reason = void_reason
+
+            # Decrement live participant aggregate (floored at 0 for safety).
             part = self.db.scalar(
                 select(CampaignParticipant)
                 .where(
@@ -465,10 +696,23 @@ class CampaignService:
             if part:
                 part.total_tickets = max(0, part.total_tickets - entry.tickets_count)
 
-            voided_count += 1
+            changed_count += 1
 
-        self.db.commit()
-        return voided_count
+        # ------------------------------------------------------------------
+        # 3. Commit or flush according to transaction ownership contract
+        # ------------------------------------------------------------------
+        if caller_owns_commit:
+            self.db.flush()
+        else:
+            try:
+                self.db.commit()
+            except Exception:
+                self.db.rollback()
+                raise
+
+        return changed_count
+
+
 
     def process_referral_registered(self, referral: Referral) -> list[CampaignEntry]:
         """Award tickets to referrer when a new referee joins through their referral link."""
@@ -708,8 +952,11 @@ class CampaignService:
     # 4. Simulation Sandbox (Requirement 26)
     # ---------------------------------------------------------------------------
 
-    def simulate_draw(self, campaign_id: int) -> dict[str, Any]:
-        """Run an in-memory simulation of the draw without persisting winners or altering state."""
+    def simulate_draw(self, campaign_id: int, iterations: int = 1) -> dict[str, Any]:
+        """Run an in-memory simulation of the draw without persisting winners or altering state.
+
+        Supports single simulation (iterations=1) or Monte Carlo frequency distribution (iterations > 1).
+        """
         campaign = self.db.get(Campaign, campaign_id)
         if not campaign:
             raise CampaignServiceError(f"Campaign {campaign_id} not found.")
@@ -717,7 +964,14 @@ class CampaignService:
         # Build in-memory intervals
         intervals, total_tickets = self._build_cumulative_intervals(campaign_id)
         if total_tickets == 0 or not intervals:
-            return {"simulated_winners": [], "total_tickets": 0, "total_participants": 0}
+            return {
+                "simulation": True,
+                "total_tickets": 0,
+                "total_participants": 0,
+                "iterations": iterations,
+                "simulated_winners": [],
+                "win_distribution": [],
+            }
 
         prizes = list(
             self.db.scalars(
@@ -726,22 +980,61 @@ class CampaignService:
                 .order_by(CampaignPrize.rank.asc())
             )
         )
+        if not prizes:
+            return {
+                "simulation": True,
+                "total_tickets": total_tickets,
+                "total_participants": len(intervals),
+                "iterations": iterations,
+                "simulated_winners": [],
+                "win_distribution": [],
+            }
 
-        sim_secret = secrets.token_hex(32)
-        winners_list = self._select_winners_in_memory(
-            intervals=intervals,
-            total_tickets=total_tickets,
-            prizes=prizes,
-            draw_secret=sim_secret,
-            snapshot_hash="SIMULATION_SNAPSHOT_HASH",
-            allow_multiple_wins=campaign.allow_multiple_wins_per_user,
-        )
+        num_runs = max(1, min(iterations, 10000))
+        win_counts: dict[int, int] = {}
+        sample_winners: list[dict[str, Any]] = []
+
+        for run_idx in range(num_runs):
+            sim_secret = secrets.token_hex(32)
+            winners_list = self._select_winners_in_memory(
+                intervals=intervals,
+                total_tickets=total_tickets,
+                prizes=prizes,
+                draw_secret=sim_secret,
+                snapshot_hash=f"SIMULATION_HASH_{run_idx}",
+                allow_multiple_wins=campaign.allow_multiple_wins_per_user,
+            )
+            if run_idx == 0:
+                sample_winners = winners_list
+
+            for w in winners_list:
+                uid = w["user_id"]
+                win_counts[uid] = win_counts.get(uid, 0) + 1
+
+        distribution: list[dict[str, Any]] = []
+        for item in intervals:
+            uid = item["user_id"]
+            wins = win_counts.get(uid, 0)
+            u = self.db.get(User, uid)
+            prob_percent = round((wins / num_runs) * 100.0, 2)
+            distribution.append({
+                "user_id": uid,
+                "username": u.username if u else None,
+                "first_name": u.first_name if u else None,
+                "total_tickets": item["tickets"],
+                "simulated_wins": wins,
+                "win_probability_percent": prob_percent,
+            })
+
+        distribution.sort(key=lambda x: x["simulated_wins"], reverse=True)
 
         return {
             "simulation": True,
             "total_tickets": total_tickets,
             "total_participants": len(intervals),
-            "simulated_winners": winners_list,
+            "iterations": num_runs,
+            "simulated_winners": sample_winners,
+            "win_distribution": distribution,
         }
 
     # ---------------------------------------------------------------------------
@@ -852,38 +1145,62 @@ class CampaignService:
         return winners
 
     def execute_draw(self, campaign_id: int, triggered_by: str = "SYSTEM") -> dict[str, Any]:
-        """Execute the auditable weighted draw with concurrency lock and commit/reveal mechanism.
+        """Stage 1 of the two-phase auditable draw: commitment and snapshot freeze.
 
-        1. Concurrency Lock: Atomically transitions campaign to DRAWING.
-        2. Freeze Snapshot: Creates campaign_draw_snapshots row with SHA-256 hash.
-        3. Cryptographic Commit: Stores commit_hash with revealed_secret=NULL.
-        4. Selection: Weighted binary search.
-        5. Atomic Finalization & Reveal: Persists winners, reveals secret, and queues notifications.
+        Atomically in a SINGLE transaction:
+          1. Acquires a Campaign row-level lock (SELECT ... FOR UPDATE).
+          2. Validates the campaign is in ACTIVE or ENDED state.
+          3. Builds the effective cumulative ticket intervals from CampaignParticipant.
+          4. Creates an immutable CampaignDrawSnapshot (snapshot_hash, snapshot_data).
+          5. Generates a cryptographically secure 256-bit draw secret.
+          6. Computes commit_hash = SHA-256(campaign_id:snapshot_hash:secret:algorithm).
+          7. Persists CampaignDraw with:
+               status          = 'DRAWING'
+               pending_secret  = <secret>   (NOT yet revealed)
+               revealed_secret = NULL
+               commit_hash     = <hash>
+          8. Transitions Campaign.status = DRAWING.
+          9. COMMITs — making the triplet (DRAWING + Snapshot + Commitment) durable.
+
+        Crash-safety:
+          - If any step fails before COMMIT, the full rollback restores Campaign to
+            its pre-draw state (ACTIVE or ENDED). No Snapshot and no CampaignDraw row
+            will exist.
+          - There is NO committed state where Campaign=DRAWING without a CampaignDrawSnapshot.
+
+        Returns Stage 1 metadata only (no winners, no revealed_secret).
+        Call execute_draw_stage2() with the returned draw_id to complete the draw.
+
+        Raises:
+            ConcurrencyError: if the campaign is already in DRAWING/DRAWN/CANCELLED state
+                              or another worker acquired the lock first.
+            CampaignServiceError: on domain violations (no tickets, no prizes, etc.)
         """
         now = utc_now()
 
-        # Step 1: Concurrency Protection via Atomic Row Transition
-        stmt = (
-            update(Campaign)
-            .where(
-                Campaign.id == campaign_id,
-                Campaign.status.in_([CampaignStatus.ACTIVE.value, CampaignStatus.ENDED.value]),
-            )
-            .values(status=CampaignStatus.DRAWING.value, updated_at=now)
-        )
-        res = self.db.execute(stmt)
-        if res.rowcount == 0:
-            raise ConcurrencyError(
-                f"Cannot execute draw for campaign {campaign_id}: Campaign is already drawing or not in a drawable state."
-            )
-        self.db.commit()  # Lock acquired successfully
-
         try:
-            campaign = self.db.get(Campaign, campaign_id)
+            # ---------------------------------------------------------------
+            # STAGE 1 TRANSACTION — single atomic commit covers ALL of the below
+            # ---------------------------------------------------------------
+
+            # Step 1: Acquire Campaign row lock — serialises concurrent draw attempts
+            # and concurrent refund/snapshot races.
+            campaign = self.db.scalar(
+                select(Campaign)
+                .where(Campaign.id == campaign_id)
+                .with_for_update()
+            )
             if not campaign:
                 raise CampaignServiceError(f"Campaign {campaign_id} not found.")
 
-            # Step 2: Build intervals and freeze immutable snapshot
+            if campaign.status not in {CampaignStatus.ACTIVE.value, CampaignStatus.ENDED.value}:
+                raise ConcurrencyError(
+                    f"Cannot execute draw for campaign {campaign_id}: "
+                    f"status is '{campaign.status}', must be ACTIVE or ENDED."
+                )
+
+            # Step 2: Build effective ticket intervals from live participant aggregates.
+            # This snapshot population is immutable once committed below.
             intervals, total_tickets = self._build_cumulative_intervals(campaign_id)
             if total_tickets == 0 or not intervals:
                 raise CampaignServiceError("Cannot execute draw: no eligible tickets found in campaign.")
@@ -898,7 +1215,7 @@ class CampaignService:
             if not prizes:
                 raise CampaignServiceError("Cannot execute draw: campaign has no configured prizes.")
 
-            # Canonical snapshot data & hash
+            # Step 3: Build immutable canonical snapshot and hash.
             canonical_json = json.dumps(intervals, sort_keys=True)
             snapshot_hash = hashlib.sha256(canonical_json.encode()).hexdigest()
 
@@ -911,20 +1228,24 @@ class CampaignService:
                 created_at=now,
             )
             self.db.add(snapshot)
-            self.db.flush()
+            self.db.flush()  # Assign snapshot.id without committing
 
-            # Step 3: Cryptographic Commitment Phase
-            draw_secret = secrets.token_hex(32)  # 256-bit cryptographically secure secret
+            # Step 4: Generate cryptographic commitment.
+            # The secret is 256-bit random; never derived from public values.
+            draw_secret = secrets.token_hex(32)
             commit_payload = f"{campaign_id}:{snapshot_hash}:{draw_secret}:{ALGORITHM_VERSION}".encode()
             commit_hash = hashlib.sha256(commit_payload).hexdigest()
 
+            # Step 5: Persist CampaignDraw with pending_secret (unrevealed).
+            # revealed_secret stays NULL until Stage 2 atomically swaps them.
             draw_record = CampaignDraw(
                 campaign_id=campaign_id,
                 snapshot_id=snapshot.id,
                 status="DRAWING",
                 algorithm_version=ALGORITHM_VERSION,
                 commit_hash=commit_hash,
-                revealed_secret=None,  # Unrevealed until winners are determined
+                pending_secret=draw_secret,   # Held here until Stage 2 reveal
+                revealed_secret=None,          # NULL until Stage 2
                 executed_at=now,
                 triggered_by=triggered_by,
                 draw_metadata={
@@ -936,19 +1257,263 @@ class CampaignService:
                 created_at=now,
             )
             self.db.add(draw_record)
-            self.db.flush()
 
-            # Step 4: Execute Weighted Selection
+            # Step 6: Transition Campaign to DRAWING (unflushed — part of same commit).
+            campaign.status = CampaignStatus.DRAWING.value
+            campaign.updated_at = now
+
+            # === SINGLE STAGE 1 COMMIT ===
+            # After this commit the following state is durable and observable:
+            #   Campaign.status  = 'DRAWING'
+            #   CampaignDrawSnapshot  EXISTS  (immutable)
+            #   CampaignDraw.status   = 'DRAWING'
+            #   CampaignDraw.pending_secret   IS NOT NULL
+            #   CampaignDraw.revealed_secret  IS NULL
+            #   CampaignDraw.commit_hash      IS NOT NULL
+            #
+            # Stage 2 (execute_draw_stage2) must be called separately to select winners,
+            # reveal the secret, and transition Campaign -> DRAWN.
+            self.db.commit()
+
+            return {
+                "draw_id": draw_record.id,
+                "campaign_id": campaign_id,
+                "status": "DRAWING",
+                "commit_hash": commit_hash,
+                "snapshot_hash": snapshot_hash,
+                "total_tickets": total_tickets,
+                "total_participants": len(intervals),
+                "algorithm_version": ALGORITHM_VERSION,
+            }
+
+        except ConcurrencyError:
+            self.db.rollback()
+            raise
+        except IntegrityError as exc:
+            self.db.rollback()
+            raise ConcurrencyError(
+                f"Concurrent draw collision for campaign {campaign_id}: {exc}"
+            ) from exc
+        except Exception as exc:
+            # ROLLBACK restores Campaign to its pre-draw status.
+            # No CampaignDrawSnapshot and no CampaignDraw are durably created.
+            self.db.rollback()
+            logger.exception("Stage 1 draw (commitment) failed for campaign %s.", campaign_id)
+            raise exc
+
+    def execute_draw_stage2(self, draw_id: int) -> dict[str, Any]:
+        """Stage 2 of the two-phase auditable draw: winner selection and secret reveal.
+
+        Prerequisite: execute_draw() (Stage 1) must have been called and committed
+        successfully, leaving:
+            Campaign.status         = 'DRAWING'
+            CampaignDraw.status     = 'DRAWING'
+            CampaignDraw.pending_secret IS NOT NULL
+            CampaignDraw.revealed_secret IS NULL
+
+        Phase 2 reliability: implements a TWO-TRANSACTION boundary pattern.
+
+        Transaction A — Attempt Registration (committed BEFORE execution begins):
+            - Acquires a row-level lock on CampaignDraw (SELECT … FOR UPDATE).
+            - Idempotency check: if status == COMPLETED, returns existing results
+              immediately without touching the DB further.
+            - Increments stage2_attempts and sets stage2_started_at = now.
+            - Commits. This record survives a crash of Transaction B.
+
+        Transaction B — Execution (winner selection and reveal):
+            - Re-acquires the row-level lock.
+            - Verifies commit_hash integrity.
+            - Selects winners, persists CampaignWinner rows and outbox notifications.
+            - Atomic swap: pending_secret → revealed_secret; pending_secret → NULL.
+            - Sets status = COMPLETED, completed_at = now.
+            - Commits atomically.
+
+        Raises:
+            CampaignServiceError: if the draw record is not found, if commit_hash
+                                  verification fails, or on other domain errors.
+        """
+        now = utc_now()
+
+        # ------------------------------------------------------------------
+        # Transaction A: Attempt Registration
+        # Lock the row, check idempotency, increment counter, commit durably.
+        # This survives a crash of Transaction B.
+        # ------------------------------------------------------------------
+        try:
+            draw_record = self.db.scalar(
+                select(CampaignDraw)
+                .where(CampaignDraw.id == draw_id)
+                .with_for_update()
+            )
+            if not draw_record:
+                raise CampaignServiceError(f"CampaignDraw {draw_id} not found.")
+
+            # Idempotency: if already COMPLETED, return the existing results without
+            # re-executing any business logic.
+            if draw_record.status == "COMPLETED":
+                logger.info(
+                    "stage2_idempotent_return: draw_id=%d already COMPLETED (stage2_attempts=%d)",
+                    draw_id,
+                    draw_record.stage2_attempts,
+                )
+                campaign_id = draw_record.campaign_id
+                snapshot = self.db.get(CampaignDrawSnapshot, draw_record.snapshot_id)
+                existing_winners = list(
+                    self.db.scalars(
+                        select(CampaignWinner)
+                        .where(CampaignWinner.draw_id == draw_id)
+                        .order_by(CampaignWinner.id.asc())
+                    )
+                )
+                winners_data = [
+                    {
+                        "user_id": w.user_id,
+                        "prize_id": w.prize_id,
+                        "winning_ticket_number": w.winning_ticket_number,
+                        "claim_reference": w.claim_reference,
+                        "winner_id": w.id,
+                    }
+                    for w in existing_winners
+                ]
+                self.db.rollback()  # Release the lock cleanly
+                return {
+                    "draw_id": draw_record.id,
+                    "campaign_id": campaign_id,
+                    "status": "COMPLETED",
+                    "total_tickets": snapshot.total_active_tickets if snapshot else 0,
+                    "total_participants": len(snapshot.snapshot_data) if snapshot else 0,
+                    "commit_hash": draw_record.commit_hash,
+                    "revealed_secret": draw_record.revealed_secret,
+                    "snapshot_hash": snapshot.snapshot_hash if snapshot else None,
+                    "algorithm_version": draw_record.algorithm_version,
+                    "winners": winners_data,
+                }
+
+            if draw_record.status != "DRAWING":
+                raise CampaignServiceError(
+                    f"CampaignDraw {draw_id} is in status '{draw_record.status}', expected 'DRAWING'."
+                )
+            if not draw_record.pending_secret:
+                raise CampaignServiceError(
+                    f"CampaignDraw {draw_id} has no pending_secret. Stage 1 may not have committed."
+                )
+
+            # Register the attempt durably before execution begins.
+            draw_record.stage2_attempts += 1
+            draw_record.stage2_started_at = now
+            self.db.commit()
+            logger.info(
+                "stage2_attempt_registered: draw_id=%d attempt=%d",
+                draw_id,
+                draw_record.stage2_attempts,
+            )
+
+        except CampaignServiceError:
+            self.db.rollback()
+            raise
+        except Exception as exc:
+            self.db.rollback()
+            logger.exception("Stage 2 attempt registration failed for draw %s.", draw_id)
+            raise exc
+
+        # ------------------------------------------------------------------
+        # Transaction B: Execution (winner selection and secret reveal)
+        # ------------------------------------------------------------------
+        try:
+            # Re-lock the row after Transaction A committed.
+            draw_record = self.db.scalar(
+                select(CampaignDraw)
+                .where(CampaignDraw.id == draw_id)
+                .with_for_update()
+            )
+            if not draw_record:
+                raise CampaignServiceError(f"CampaignDraw {draw_id} not found (Transaction B).")
+
+            # Double-check idempotency: another process may have completed between A and B.
+            if draw_record.status == "COMPLETED":
+                logger.info(
+                    "stage2_race_completed_concurrently: draw_id=%d returning existing results",
+                    draw_id,
+                )
+                campaign_id = draw_record.campaign_id
+                snapshot = self.db.get(CampaignDrawSnapshot, draw_record.snapshot_id)
+                existing_winners = list(
+                    self.db.scalars(
+                        select(CampaignWinner)
+                        .where(CampaignWinner.draw_id == draw_id)
+                        .order_by(CampaignWinner.id.asc())
+                    )
+                )
+                winners_data = [
+                    {
+                        "user_id": w.user_id,
+                        "prize_id": w.prize_id,
+                        "winning_ticket_number": w.winning_ticket_number,
+                        "claim_reference": w.claim_reference,
+                        "winner_id": w.id,
+                    }
+                    for w in existing_winners
+                ]
+                self.db.rollback()
+                return {
+                    "draw_id": draw_record.id,
+                    "campaign_id": campaign_id,
+                    "status": "COMPLETED",
+                    "total_tickets": snapshot.total_active_tickets if snapshot else 0,
+                    "total_participants": len(snapshot.snapshot_data) if snapshot else 0,
+                    "commit_hash": draw_record.commit_hash,
+                    "revealed_secret": draw_record.revealed_secret,
+                    "snapshot_hash": snapshot.snapshot_hash if snapshot else None,
+                    "algorithm_version": draw_record.algorithm_version,
+                    "winners": winners_data,
+                }
+
+            campaign = self.db.get(Campaign, draw_record.campaign_id)
+            if not campaign:
+                raise CampaignServiceError(f"Campaign {draw_record.campaign_id} not found.")
+
+            snapshot = self.db.get(CampaignDrawSnapshot, draw_record.snapshot_id)
+            if not snapshot:
+                raise CampaignServiceError(f"CampaignDrawSnapshot {draw_record.snapshot_id} not found.")
+
+            # Retrieve the secret from the durable Stage 1 bridge.
+            draw_secret = draw_record.pending_secret
+            campaign_id = draw_record.campaign_id
+
+            # Integrity verification: re-derive commit_hash and assert it matches.
+            expected_commit = hashlib.sha256(
+                f"{campaign_id}:{snapshot.snapshot_hash}:{draw_secret}:{draw_record.algorithm_version}".encode()
+            ).hexdigest()
+            if expected_commit != draw_record.commit_hash:
+                raise CampaignServiceError(
+                    "Stage 2 commitment verification failed: commit_hash mismatch. "
+                    "The pending_secret does not match the committed hash."
+                )
+
+            intervals = snapshot.snapshot_data
+            total_tickets = snapshot.total_active_tickets
+
+            prizes = list(
+                self.db.scalars(
+                    select(CampaignPrize)
+                    .where(CampaignPrize.campaign_id == campaign_id)
+                    .order_by(CampaignPrize.rank.asc())
+                )
+            )
+            if not prizes:
+                raise CampaignServiceError("Cannot complete draw: campaign has no configured prizes.")
+
+            # Winner selection — business logic unchanged.
             winners_data = self._select_winners_in_memory(
                 intervals=intervals,
                 total_tickets=total_tickets,
                 prizes=prizes,
                 draw_secret=draw_secret,
-                snapshot_hash=snapshot_hash,
+                snapshot_hash=snapshot.snapshot_hash,
                 allow_multiple_wins=campaign.allow_multiple_wins_per_user,
             )
 
-            # Step 5: Atomic Winner Persistence & Secret Reveal
+            # Persist winners and queue winner notifications.
             created_winners: list[CampaignWinner] = []
             for w in winners_data:
                 claim_ref = self._generate_unique_claim_reference()
@@ -970,7 +1535,7 @@ class CampaignService:
                 w["winner_id"] = winner.id
                 created_winners.append(winner)
 
-                # Outbox notification for winner
+                # Outbox notification for winner (idempotency_key prevents duplicates)
                 user_record = self.db.get(User, w["user_id"])
                 if user_record:
                     idempotency_key = f"campaign:{campaign_id}:winner:{winner.id}"
@@ -995,13 +1560,42 @@ class CampaignService:
                     )
                     self.db.add(notif)
 
-            # Reveal Secret and Mark Draw Complete
-            draw_record.status = "COMPLETED"
+            # Atomic swap: reveal pending_secret → revealed_secret, clear pending_secret.
+            # This MUST happen in the same transaction as winner persistence.
             draw_record.revealed_secret = draw_secret
+            draw_record.pending_secret = None    # Cleared — secret is now public
+            draw_record.status = "COMPLETED"
+            draw_record.completed_at = now
             campaign.status = CampaignStatus.DRAWN.value
             campaign.updated_at = now
 
             self.db.commit()
+
+            # Post-commit: Enqueue global winner broadcast if enabled for this campaign.
+            # Independent from the draw commit; a broadcast failure never invalidates the draw.
+            if getattr(campaign, "winner_broadcast_enabled", False):
+                try:
+                    from .campaign_broadcast import enqueue_campaign_winner_broadcast
+                    enqueue_campaign_winner_broadcast(
+                        db=self.db,
+                        campaign_id=campaign_id,
+                        draw_id=draw_record.id,
+                        winners_data=winners_data,
+                    )
+                except Exception:
+                    logger.exception(
+                        "campaign_winner_broadcast_enqueue_failed: campaign_id=%d draw_id=%d",
+                        campaign_id,
+                        draw_record.id,
+                    )
+
+            logger.info(
+                "stage2_completed: draw_id=%d campaign_id=%d winners=%d attempt=%d",
+                draw_record.id,
+                campaign_id,
+                len(created_winners),
+                draw_record.stage2_attempts,
+            )
 
             return {
                 "draw_id": draw_record.id,
@@ -1009,31 +1603,200 @@ class CampaignService:
                 "status": "COMPLETED",
                 "total_tickets": total_tickets,
                 "total_participants": len(intervals),
-                "commit_hash": commit_hash,
+                "commit_hash": draw_record.commit_hash,
                 "revealed_secret": draw_secret,
-                "snapshot_hash": snapshot_hash,
-                "algorithm_version": ALGORITHM_VERSION,
+                "snapshot_hash": snapshot.snapshot_hash,
+                "algorithm_version": draw_record.algorithm_version,
                 "winners": winners_data,
             }
 
+        except CampaignServiceError:
+            self.db.rollback()
+            # pending_secret is retained in DB (rollback preserves it) — Stage 2 can be retried.
+            raise
         except Exception as exc:
             self.db.rollback()
-            # If draw failed, return campaign to ENDED state so it can be re-evaluated
-            logger.exception("Failed to execute campaign draw for campaign %s: %s", campaign_id, exc)
-            try:
-                self.db.execute(
-                    update(Campaign)
-                    .where(Campaign.id == campaign_id)
-                    .values(status=CampaignStatus.ENDED.value, updated_at=utc_now())
-                )
-                self.db.commit()
-            except Exception:
-                pass
+            logger.exception("Stage 2 draw (reveal) failed for draw %s.", draw_id)
+            # pending_secret is retained in DB (rollback preserves it) so Stage 2 can be retried.
             raise exc
+
+    # ---------------------------------------------------------------------------
+    # Phase 2: Watchdog — abandoned DRAWING draw recovery
+    # ---------------------------------------------------------------------------
+
+    def recover_abandoned_draws(self, max_draws: int = 5) -> int:
+        """Watchdog: recover DRAWING draws whose Stage 2 execution crashed or never started.
+
+        A draw is considered stale (eligible for recovery) if:
+
+            CampaignDraw.status == 'DRAWING'
+            AND (
+                CampaignDraw.stage2_started_at IS NULL          -- Stage 2 never attempted
+                OR CampaignDraw.stage2_started_at <= stale_cutoff  -- Stage 2 attempted but abandoned
+            )
+
+        The stale_cutoff is:
+            utc_now() - CAMPAIGN_DRAW_STAGE2_STALE_SECONDS  (default 60 s)
+
+        This correctly handles the critical crash scenario where Stage 1 committed
+        (CampaignDraw.status = DRAWING, pending_secret intact) but the process crashed
+        before Stage 2 Transaction A even started (stage2_started_at IS NULL).
+
+        MAX_ATTEMPTS behaviour:
+            If stage2_attempts >= CAMPAIGN_DRAW_STAGE2_MAX_ATTEMPTS the draw is
+            permanently marked FAILED and the parent campaign is transitioned from
+            DRAWING → ENDED (the only valid non-DRAWN terminal transition from DRAWING
+            according to the existing state machine).
+
+        Concurrency safety:
+            - Uses with_for_update(skip_locked=True) so concurrent watchdog ticks
+              skip rows that another process is already working on.
+            - Each recovery attempt calls execute_draw_stage2() which itself acquires
+              row-level locks (Transaction A + Transaction B pattern).
+
+        Returns:
+            The number of draws where recovery was attempted (including those that
+            reached max attempts and were marked FAILED).
+        """
+        stale_cutoff = utc_now() - timedelta(seconds=CAMPAIGN_DRAW_STAGE2_STALE_SECONDS)
+
+        stale_draws = list(
+            self.db.scalars(
+                select(CampaignDraw)
+                .where(
+                    CampaignDraw.status == "DRAWING",
+                    or_(
+                        CampaignDraw.stage2_started_at.is_(None),
+                        CampaignDraw.stage2_started_at <= stale_cutoff,
+                    ),
+                )
+                .with_for_update(skip_locked=True)
+                .limit(max_draws)
+            )
+        )
+
+        if not stale_draws:
+            self.db.rollback()  # Release lock cleanly
+            return 0
+
+        # Collect IDs and attempt counts before releasing the selection lock.
+        stale_draw_ids = [(d.id, d.stage2_attempts) for d in stale_draws]
+        self.db.rollback()  # Release the SELECT … FOR UPDATE selection lock
+
+        processed = 0
+        for draw_id, current_attempts in stale_draw_ids:
+            # Permanent failure path: max attempts exhausted.
+            if current_attempts >= CAMPAIGN_DRAW_STAGE2_MAX_ATTEMPTS:
+                try:
+                    self._mark_draw_permanently_failed(draw_id, current_attempts)
+                    processed += 1
+                    logger.error(
+                        "stage2_watchdog_permanent_failure: draw_id=%d attempts=%d "
+                        "marking FAILED and campaign ENDED",
+                        draw_id,
+                        current_attempts,
+                    )
+                except Exception:
+                    logger.exception(
+                        "stage2_watchdog_permanent_failure_mark_failed: draw_id=%d", draw_id
+                    )
+                continue
+
+            # Normal recovery path: attempt Stage 2 execution.
+            try:
+                logger.warning(
+                    "stage2_watchdog_recovery_attempt: draw_id=%d prior_attempts=%d stale_cutoff=%s",
+                    draw_id,
+                    current_attempts,
+                    stale_cutoff.isoformat(),
+                )
+                self.execute_draw_stage2(draw_id)
+                processed += 1
+                logger.info("stage2_watchdog_recovered: draw_id=%d", draw_id)
+            except CampaignServiceError as exc:
+                # CampaignServiceError from idempotent-COMPLETED path is benign.
+                logger.info(
+                    "stage2_watchdog_skip: draw_id=%d reason=%s",
+                    draw_id,
+                    str(exc)[:200],
+                )
+            except Exception:
+                logger.exception("stage2_watchdog_recovery_failed: draw_id=%d", draw_id)
+
+        return processed
+
+    def _mark_draw_permanently_failed(self, draw_id: int, attempts: int) -> None:
+        """Permanently mark a draw FAILED and return its campaign to ENDED.
+
+        Called by the watchdog when stage2_attempts >= CAMPAIGN_DRAW_STAGE2_MAX_ATTEMPTS.
+        Uses a separate transaction so the failure record is committed atomically.
+
+        Post-conditions:
+            CampaignDraw.status       = 'FAILED'
+            CampaignDraw.draw_metadata contains failure_reason and failed_at
+            Campaign.status           = 'ENDED'   (DRAWING → ENDED is a valid transition)
+        """
+        now = utc_now()
+        try:
+            draw_record = self.db.scalar(
+                select(CampaignDraw)
+                .where(CampaignDraw.id == draw_id)
+                .with_for_update()
+            )
+            if not draw_record:
+                logger.error("stage2_permanent_fail_draw_not_found: draw_id=%d", draw_id)
+                self.db.rollback()
+                return
+
+            # Idempotency: already resolved (e.g. completed by another worker).
+            if draw_record.status != "DRAWING":
+                logger.info(
+                    "stage2_permanent_fail_already_resolved: draw_id=%d status=%s",
+                    draw_id,
+                    draw_record.status,
+                )
+                self.db.rollback()
+                return
+
+            campaign = self.db.get(Campaign, draw_record.campaign_id)
+            if not campaign:
+                logger.error(
+                    "stage2_permanent_fail_campaign_not_found: draw_id=%d campaign_id=%d",
+                    draw_id,
+                    draw_record.campaign_id,
+                )
+                self.db.rollback()
+                return
+
+            failure_reason = (
+                f"Stage 2 permanently failed after {attempts} attempts "
+                f"(max={CAMPAIGN_DRAW_STAGE2_MAX_ATTEMPTS}). "
+                "Manual intervention required."
+            )
+            # Persist failure metadata using the existing draw_metadata convention.
+            existing_meta: dict = dict(draw_record.draw_metadata or {})
+            existing_meta["failure_reason"] = failure_reason
+            existing_meta["failed_at"] = now.isoformat()
+            existing_meta["failed_after_attempts"] = attempts
+            draw_record.draw_metadata = existing_meta
+            draw_record.status = "FAILED"
+            # pending_secret is intentionally cleared to prevent future accidental reveal.
+            draw_record.pending_secret = None
+
+            # Transition campaign DRAWING → ENDED (valid per CAMPAIGN_ALLOWED_TRANSITIONS).
+            campaign.status = CampaignStatus.ENDED.value
+            campaign.updated_at = now
+
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
 
     # ---------------------------------------------------------------------------
     # 6. Winner Claim Management (Manual Support Flow)
     # ---------------------------------------------------------------------------
+
+
 
     def update_winner_claim(
         self,
@@ -1257,10 +2020,35 @@ class CampaignService:
             try:
                 # Check if draw already exists
                 if not c.draw:
-                    logger.info("Triggering automatic draw for campaign %s...", c.id)
-                    self.execute_draw(c.id, triggered_by="AUTO_WORKER")
+                    logger.info("Triggering automatic Stage 1 draw for campaign %s...", c.id)
+                    stage1 = self.execute_draw(c.id, triggered_by="AUTO_WORKER")
+                    logger.info("Triggering automatic Stage 2 draw for campaign %s (draw %s)...", c.id, stage1["draw_id"])
+                    self.execute_draw_stage2(stage1["draw_id"])
             except Exception:
                 logger.exception("Failed auto-draw for campaign %s", c.id)
+
+        # 4. Watchdog: recover abandoned DRAWING draws.
+        # Recovers draws where stage2_started_at IS NULL (Stage 2 never attempted)
+        # OR stage2_started_at <= now - CAMPAIGN_DRAW_STAGE2_STALE_SECONDS (60 s).
+        # Draws that have exceeded CAMPAIGN_DRAW_STAGE2_MAX_ATTEMPTS are marked FAILED
+        # and their campaigns are returned to ENDED.
+        try:
+            processed = self.recover_abandoned_draws(max_draws=5)
+            if processed:
+                logger.info("stage2_watchdog_tick: processed=%d", processed)
+        except Exception:
+            logger.exception("stage2_watchdog_tick_failed")
+
+        # 5. Watchdog: recover any missing winner broadcasts for DRAWN campaigns
+        try:
+            from .campaign_broadcast import recover_missing_campaign_broadcasts
+            recovered_bcasts = recover_missing_campaign_broadcasts(self.db)
+            if recovered_bcasts:
+                logger.info("stage2_broadcast_recovery_tick: recovered=%d", recovered_bcasts)
+        except Exception:
+            logger.exception("stage2_broadcast_recovery_tick_failed")
+
+
 
 
 async def deliver_pending_campaign_winner_notifications(

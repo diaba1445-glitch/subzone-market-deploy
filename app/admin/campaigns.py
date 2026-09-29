@@ -85,6 +85,7 @@ class CampaignCreateRequest(BaseModel):
     ends_at: datetime
     allow_multiple_wins_per_user: bool = False
     auto_draw_on_end: bool = False
+    winner_broadcast_enabled: bool = False
     rules: list[CampaignRuleIn] = Field(..., min_length=1)
     prizes: list[CampaignPrizeIn] = Field(..., min_length=1)
 
@@ -97,12 +98,13 @@ class CampaignUpdateRequest(BaseModel):
     ends_at: datetime | None = None
     allow_multiple_wins_per_user: bool | None = None
     auto_draw_on_end: bool | None = None
+    winner_broadcast_enabled: bool | None = None
     rules: list[CampaignRuleIn] | None = None
     prizes: list[CampaignPrizeIn] | None = None
 
 
 class CampaignDrawRequest(BaseModel):
-    draw_seed: str | None = None
+    model_config = {"extra": "forbid"}
 
 
 class CampaignSimulateRequest(BaseModel):
@@ -143,6 +145,7 @@ def list_campaigns(
             "ends_at": c.ends_at,
             "allow_multiple_wins_per_user": c.allow_multiple_wins_per_user,
             "auto_draw_on_end": c.auto_draw_on_end,
+            "winner_broadcast_enabled": c.winner_broadcast_enabled,
             "created_at": c.created_at,
             "updated_at": c.updated_at,
             "stats": stats,
@@ -177,17 +180,21 @@ def create_campaign(
             ends_at=body.ends_at,
             allow_multiple_wins_per_user=body.allow_multiple_wins_per_user,
             auto_draw_on_end=body.auto_draw_on_end,
+            winner_broadcast_enabled=body.winner_broadcast_enabled,
             rules=[r.model_dump() for r in body.rules],
             prizes=[p.model_dump() for p in body.prizes],
-            created_by_admin_id=admin.id,
         )
         log_admin_audit(
             db,
-            admin_id=admin.id,
             action="CREATE_CAMPAIGN",
-            entity="campaign",
-            entity_id=str(campaign.id),
-            details={"title": campaign.title, "status": campaign.status},
+            admin_user_id=admin.id,
+            resource_type="campaign",
+            resource_id=str(campaign.id),
+            details={
+                "title": campaign.title,
+                "status": campaign.status,
+                "winner_broadcast_enabled": campaign.winner_broadcast_enabled,
+            },
             ip_address=_get_client_ip(request),
         )
         return {"ok": True, "campaign_id": campaign.id, "status": campaign.status}
@@ -259,6 +266,7 @@ def get_campaign(
         "ends_at": camp.ends_at,
         "allow_multiple_wins_per_user": camp.allow_multiple_wins_per_user,
         "auto_draw_on_end": camp.auto_draw_on_end,
+        "winner_broadcast_enabled": camp.winner_broadcast_enabled,
         "created_at": camp.created_at,
         "updated_at": camp.updated_at,
         "rules": rules_data,
@@ -289,16 +297,21 @@ def update_campaign(
             ends_at=body.ends_at,
             allow_multiple_wins_per_user=body.allow_multiple_wins_per_user,
             auto_draw_on_end=body.auto_draw_on_end,
+            winner_broadcast_enabled=body.winner_broadcast_enabled,
             rules=[r.model_dump() for r in body.rules] if body.rules is not None else None,
             prizes=[p.model_dump() for p in body.prizes] if body.prizes is not None else None,
         )
         log_admin_audit(
             db,
-            admin_id=admin.id,
             action="UPDATE_CAMPAIGN",
-            entity="campaign",
-            entity_id=str(campaign_id),
-            details={"title": camp.title, "status": camp.status},
+            admin_user_id=admin.id,
+            resource_type="campaign",
+            resource_id=str(campaign_id),
+            details={
+                "title": camp.title,
+                "status": camp.status,
+                "winner_broadcast_enabled": camp.winner_broadcast_enabled,
+            },
             ip_address=_get_client_ip(request),
         )
         return {"ok": True, "campaign_id": camp.id, "status": camp.status}
@@ -319,10 +332,10 @@ def activate_campaign(
         camp = camp_svc.activate_campaign(campaign_id)
         log_admin_audit(
             db,
-            admin_id=admin.id,
             action="ACTIVATE_CAMPAIGN",
-            entity="campaign",
-            entity_id=str(campaign_id),
+            admin_user_id=admin.id,
+            resource_type="campaign",
+            resource_id=str(campaign_id),
             details={"status": camp.status},
             ip_address=_get_client_ip(request),
         )
@@ -344,10 +357,10 @@ def cancel_campaign(
         camp = camp_svc.cancel_campaign(campaign_id)
         log_admin_audit(
             db,
-            admin_id=admin.id,
             action="CANCEL_CAMPAIGN",
-            entity="campaign",
-            entity_id=str(campaign_id),
+            admin_user_id=admin.id,
+            resource_type="campaign",
+            resource_id=str(campaign_id),
             details={"status": camp.status},
             ip_address=_get_client_ip(request),
         )
@@ -470,8 +483,8 @@ def simulate_campaign_draw(
 @router.post("/{campaign_id}/draw")
 def execute_campaign_draw(
     campaign_id: int,
-    body: CampaignDrawRequest,
     request: Request,
+    body: CampaignDrawRequest | None = None,
     db: Session = Depends(get_db),
     admin: AdminUser = Depends(get_current_admin),
     settings: Settings = Depends(get_settings),
@@ -480,20 +493,56 @@ def execute_campaign_draw(
 
     Determines winners on the backend before returning results.
     Frontend Draw Arena uses the returned result for visual reveal suspense.
+
+    Idempotency / crash-recovery behaviour:
+    - If the campaign is in DRAWN state (already completed), returns 400.
+    - If the campaign is in DRAWING state (Stage 1 committed, Stage 2 not yet done),
+      skips Stage 1 and resumes Stage 2 using the existing CampaignDraw row.
+    - Otherwise (ENDED/ACTIVE), runs the full Stage 1 + Stage 2 sequence.
     """
     camp_svc = CampaignService(db, settings)
     try:
-        draw_result = camp_svc.execute_draw(
+        campaign = db.get(Campaign, campaign_id)
+        if not campaign:
+            raise HTTPException(status_code=404, detail=f"Campaign {campaign_id} not found.")
+
+        # Resume path: Stage 1 has already committed but Stage 2 has not completed.
+        if campaign.status == CampaignStatus.DRAWING.value:
+            existing_draw = db.scalar(
+                select(CampaignDraw).where(CampaignDraw.campaign_id == campaign_id)
+            )
+            if existing_draw and existing_draw.status == "DRAWING":
+                draw_result = camp_svc.execute_draw_stage2(existing_draw.id)
+                log_admin_audit(
+                    db,
+                    action="EXECUTE_CAMPAIGN_DRAW_STAGE2_RETRY",
+                    admin_user_id=admin.id,
+                    resource_type="campaign_draw",
+                    resource_id=str(draw_result["draw_id"]),
+                    details={
+                        "campaign_id": campaign_id,
+                        "commit_hash": draw_result["commit_hash"],
+                        "total_winners": len(draw_result["winners"]),
+                        "resumed": True,
+                    },
+                    ip_address=_get_client_ip(request),
+                )
+                return draw_result
+
+        # Normal path: Stage 1 + Stage 2
+        stage1_result = camp_svc.execute_draw(
             campaign_id=campaign_id,
-            draw_seed=body.draw_seed,
             triggered_by=f"ADMIN:{admin.id}",
         )
+        # Stage 2: winner selection and secret reveal
+        draw_result = camp_svc.execute_draw_stage2(stage1_result["draw_id"])
+
         log_admin_audit(
             db,
-            admin_id=admin.id,
             action="EXECUTE_CAMPAIGN_DRAW",
-            entity="campaign_draw",
-            entity_id=str(draw_result["draw_id"]),
+            admin_user_id=admin.id,
+            resource_type="campaign_draw",
+            resource_id=str(draw_result["draw_id"]),
             details={
                 "campaign_id": campaign_id,
                 "commit_hash": draw_result["commit_hash"],
@@ -504,6 +553,8 @@ def execute_campaign_draw(
         return draw_result
     except (CampaignServiceError, InvalidTransition) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
 
 
 @router.get("/{campaign_id}/winners")
@@ -577,10 +628,10 @@ def update_winner_claim_status(
         )
         log_admin_audit(
             db,
-            admin_id=admin.id,
             action="UPDATE_WINNER_CLAIM",
-            entity="campaign_winner",
-            entity_id=str(winner_id),
+            admin_user_id=admin.id,
+            resource_type="campaign_winner",
+            resource_id=str(winner_id),
             details={"status": updated.fulfillment_status, "admin_notes": updated.admin_notes},
             ip_address=_get_client_ip(request),
         )

@@ -427,3 +427,90 @@ export interface LuckAttemptHistoryResponse {
   page_size: number;
   total_pages: number;
 }
+
+// ---------------------------------------------------------------------------
+// Customer Promotional Campaigns (Events Hub -> Campaigns)
+// ---------------------------------------------------------------------------
+
+export interface CustomerCampaignPrize {
+  rank: number;
+  prize_type?: string;
+  prize_title: string;
+  prize_description?: string | null;
+  prize_image_url?: string | null;
+  winner_count: number;
+}
+
+export interface CustomerCampaignRule {
+  rule_type: string;
+  tickets_awarded: number;
+  min_order_amount?: number | null;
+}
+
+export interface CustomerCampaignWonPrize {
+  prize_title: string;
+  prize_image_url?: string | null;
+  winning_ticket_number: number;
+  claim_reference: string;
+  fulfillment_status: string;
+  claimed_at?: string | null;
+}
+
+export interface CustomerCampaignDetail {
+  id: number;
+  campaign_id?: number;
+  title: string;
+  description: string | null;
+  banner_image_url: string | null;
+  status: string;
+  starts_at: string;
+  ends_at: string;
+  remaining_seconds: number;
+  user_tickets: number;
+  ticket_share_percent: number;
+  total_campaign_tickets: number;
+  draw_status?: string | null;
+  result?: "WON" | "NOT_WINNER" | "NOT_DRAWN_NO_RESULT" | string;
+  prizes: CustomerCampaignPrize[];
+  rules: CustomerCampaignRule[];
+  won_prize?: CustomerCampaignWonPrize | null;
+}
+
+export interface CustomerCampaignWonPrizeSummary {
+  winner_id: number;
+  campaign_id: number;
+  prize_title: string;
+  prize_image_url?: string | null;
+  claim_reference: string;
+  fulfillment_status: string;
+  claimed_at?: string | null;
+}
+
+export interface CustomerActiveCampaignResponse {
+  campaign: CustomerCampaignDetail | null;
+  won_prizes: CustomerCampaignWonPrizeSummary[];
+}
+
+export interface CustomerCampaignHistoryItem {
+  campaign_id: number;
+  title: string;
+  description: string | null;
+  banner_image_url: string | null;
+  status: string;
+  starts_at: string;
+  ends_at: string;
+  user_tickets: number;
+  total_campaign_tickets: number;
+  draw_status: string | null;
+  result: "WON" | "NOT_WINNER" | "NOT_DRAWN_NO_RESULT";
+  prizes: CustomerCampaignPrize[];
+  won_prize: CustomerCampaignWonPrize | null;
+}
+
+export interface CustomerCampaignHistoryResponse {
+  items: CustomerCampaignHistoryItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  has_more: boolean;
+}

@@ -1275,6 +1275,325 @@ def get_active_campaign(
     }
 
 
+@router.get("/campaigns/history")
+def get_customer_campaign_history(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=50),
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """Retrieve paginated historical campaigns for the authenticated customer.
+
+    Returns completed/ended campaigns (DRAWN, ENDED) with user-specific
+    ticket counts and draw results (WON, NOT_WINNER, NOT_DRAWN_NO_RESULT).
+    Active/Draft/Scheduled/Drawing/Cancelled campaigns are excluded to avoid duplication and leakage.
+    Uses batch loading to prevent N+1 queries.
+    """
+    from collections import defaultdict
+    from .models import (
+        Campaign,
+        CampaignDraw,
+        CampaignParticipant,
+        CampaignPrize,
+        CampaignWinner,
+    )
+    from .state_machine import CampaignStatus
+
+    historical_statuses = [
+        CampaignStatus.DRAWN.value,
+        CampaignStatus.ENDED.value,
+    ]
+
+    total_count = (
+        db.scalar(
+            select(func.count(Campaign.id)).where(
+                Campaign.status.in_(historical_statuses)
+            )
+        )
+        or 0
+    )
+
+    offset = (page - 1) * page_size
+    stmt = (
+        select(Campaign)
+        .where(Campaign.status.in_(historical_statuses))
+        .order_by(Campaign.ends_at.desc(), Campaign.id.desc())
+        .offset(offset)
+        .limit(page_size)
+    )
+    campaigns = list(db.scalars(stmt))
+
+    if not campaigns:
+        return {
+            "items": [],
+            "total": total_count,
+            "page": page,
+            "page_size": page_size,
+            "has_more": False,
+        }
+
+    cids = [c.id for c in campaigns]
+
+    # Batch load customer participant records for these campaigns
+    parts = list(
+        db.scalars(
+            select(CampaignParticipant).where(
+                CampaignParticipant.campaign_id.in_(cids),
+                CampaignParticipant.user_id == customer.id,
+            )
+        )
+    )
+    part_map = {p.campaign_id: p.total_tickets for p in parts}
+
+    # Batch load completed draws for these campaigns
+    draws = list(
+        db.scalars(
+            select(CampaignDraw).where(CampaignDraw.campaign_id.in_(cids))
+        )
+    )
+    draw_map = {d.campaign_id: d for d in draws}
+
+    # Batch load customer winner records for these campaigns
+    wins = list(
+        db.scalars(
+            select(CampaignWinner).where(
+                CampaignWinner.campaign_id.in_(cids),
+                CampaignWinner.user_id == customer.id,
+            )
+        )
+    )
+    win_map = {w.campaign_id: w for w in wins}
+
+    # Batch load prizes for these campaigns
+    prizes = list(
+        db.scalars(
+            select(CampaignPrize)
+            .where(CampaignPrize.campaign_id.in_(cids))
+            .order_by(CampaignPrize.rank.asc())
+        )
+    )
+    prizes_map: dict[int, list[CampaignPrize]] = defaultdict(list)
+    for p in prizes:
+        prizes_map[p.campaign_id].append(p)
+
+    # Batch load total campaign tickets for each campaign
+    ticket_counts = list(
+        db.execute(
+            select(
+                CampaignParticipant.campaign_id,
+                func.coalesce(func.sum(CampaignParticipant.total_tickets), 0),
+            )
+            .where(CampaignParticipant.campaign_id.in_(cids))
+            .group_by(CampaignParticipant.campaign_id)
+        )
+    )
+    total_tickets_map = {cid: int(cnt) for cid, cnt in ticket_counts}
+
+    items: list[dict[str, Any]] = []
+    for c in campaigns:
+        user_tickets = part_map.get(c.id, 0)
+        draw = draw_map.get(c.id)
+        winner = win_map.get(c.id)
+        camp_prizes = prizes_map.get(c.id, [])
+
+        # Determine authoritative result
+        if c.status == CampaignStatus.DRAWN.value and draw and draw.status == "COMPLETED":
+            result = "WON" if winner is not None else "NOT_WINNER"
+        else:
+            result = "NOT_DRAWN_NO_RESULT"
+
+        won_prize_data = None
+        if winner:
+            prize = next((p for p in camp_prizes if p.id == winner.prize_id), None)
+            if not prize and winner.prize_id:
+                prize = db.get(CampaignPrize, winner.prize_id)
+            won_prize_data = {
+                "prize_title": prize.prize_title if prize else "Special Prize",
+                "prize_image_url": prize.prize_image_url if prize else None,
+                "winning_ticket_number": winner.winning_ticket_number,
+                "claim_reference": winner.claim_reference,
+                "fulfillment_status": winner.fulfillment_status,
+                "claimed_at": winner.claimed_at,
+            }
+
+        items.append({
+            "campaign_id": c.id,
+            "title": c.title,
+            "description": c.description,
+            "banner_image_url": c.banner_image_url,
+            "status": c.status,
+            "starts_at": c.starts_at,
+            "ends_at": c.ends_at,
+            "user_tickets": user_tickets,
+            "total_campaign_tickets": total_tickets_map.get(c.id, 0),
+            "draw_status": draw.status if draw else None,
+            "result": result,
+            "prizes": [
+                {
+                    "rank": p.rank,
+                    "prize_title": p.prize_title,
+                    "prize_description": p.prize_description,
+                    "prize_image_url": p.prize_image_url,
+                    "winner_count": p.winner_count,
+                }
+                for p in camp_prizes
+            ],
+            "won_prize": won_prize_data,
+        })
+
+    return {
+        "items": items,
+        "total": total_count,
+        "page": page,
+        "page_size": page_size,
+        "has_more": offset + len(items) < total_count,
+    }
+
+
+@router.get("/campaigns/{campaign_id}")
+def get_customer_campaign_detail(
+    campaign_id: int,
+    customer: User | None = Depends(get_optional_customer),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """Retrieve customer-safe details for a specific campaign (active or historical).
+
+    Does NOT create a CampaignParticipant row merely from viewing details.
+    Does NOT leak internal draw secrets, commit hashes, or other participants' data.
+    """
+    from .models import (
+        Campaign,
+        CampaignDraw,
+        CampaignParticipant,
+        CampaignPrize,
+        CampaignRule,
+        CampaignWinner,
+    )
+    from .state_machine import CampaignStatus
+
+    campaign = db.get(Campaign, campaign_id)
+    if not campaign or campaign.status in {
+        CampaignStatus.DRAFT.value,
+        CampaignStatus.SCHEDULED.value,
+    }:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+
+    user_tickets = 0
+    ticket_share = 0.0
+    winner_record = None
+
+    total_tickets = (
+        db.scalar(
+            select(func.coalesce(func.sum(CampaignParticipant.total_tickets), 0)).where(
+                CampaignParticipant.campaign_id == campaign_id
+            )
+        )
+        or 0
+    )
+
+    if customer:
+        part = db.scalar(
+            select(CampaignParticipant).where(
+                CampaignParticipant.campaign_id == campaign_id,
+                CampaignParticipant.user_id == customer.id,
+            )
+        )
+        if part:
+            user_tickets = part.total_tickets
+            if total_tickets > 0:
+                ticket_share = round((user_tickets / total_tickets) * 100.0, 1)
+
+        winner_record = db.scalar(
+            select(CampaignWinner).where(
+                CampaignWinner.campaign_id == campaign_id,
+                CampaignWinner.user_id == customer.id,
+            )
+        )
+
+    draw = db.scalar(select(CampaignDraw).where(CampaignDraw.campaign_id == campaign_id))
+
+    # Determine customer result
+    if campaign.status == CampaignStatus.DRAWN.value and draw and draw.status == "COMPLETED":
+        result = "WON" if winner_record is not None else "NOT_WINNER"
+    else:
+        result = "NOT_DRAWN_NO_RESULT"
+
+    prizes = list(
+        db.scalars(
+            select(CampaignPrize)
+            .where(CampaignPrize.campaign_id == campaign_id)
+            .order_by(CampaignPrize.rank.asc())
+        )
+    )
+
+    rules = list(
+        db.scalars(
+            select(CampaignRule).where(
+                CampaignRule.campaign_id == campaign_id,
+                CampaignRule.is_active == True,
+            )
+        )
+    )
+
+    won_prize_data = None
+    if winner_record:
+        prize = db.get(CampaignPrize, winner_record.prize_id) if winner_record.prize_id else None
+        won_prize_data = {
+            "prize_title": prize.prize_title if prize else "Special Prize",
+            "prize_image_url": prize.prize_image_url if prize else None,
+            "winning_ticket_number": winner_record.winning_ticket_number,
+            "claim_reference": winner_record.claim_reference,
+            "fulfillment_status": winner_record.fulfillment_status,
+            "claimed_at": winner_record.claimed_at,
+        }
+
+    from .services.campaign_service import utc_now
+    now = utc_now()
+    remaining_seconds = (
+        max(0, int((campaign.ends_at - now).total_seconds()))
+        if campaign.status == CampaignStatus.ACTIVE.value
+        else 0
+    )
+
+    return {
+        "campaign_id": campaign.id,
+        "title": campaign.title,
+        "description": campaign.description,
+        "banner_image_url": campaign.banner_image_url,
+        "status": campaign.status,
+        "starts_at": campaign.starts_at,
+        "ends_at": campaign.ends_at,
+        "remaining_seconds": remaining_seconds,
+        "user_tickets": user_tickets,
+        "ticket_share_percent": ticket_share,
+        "total_campaign_tickets": int(total_tickets),
+        "draw_status": draw.status if draw else None,
+        "result": result,
+        "prizes": [
+            {
+                "rank": p.rank,
+                "prize_type": p.prize_type,
+                "prize_title": p.prize_title,
+                "prize_description": p.prize_description,
+                "prize_image_url": p.prize_image_url,
+                "winner_count": p.winner_count,
+            }
+            for p in prizes
+        ],
+        "rules": [
+            {
+                "rule_type": r.rule_type,
+                "tickets_awarded": r.tickets_awarded,
+                "min_order_amount": float(r.min_order_amount) if r.min_order_amount else None,
+            }
+            for r in rules
+        ],
+        "won_prize": won_prize_data,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Luck Events & Wallet Economy v2.7 — Phase 4
 # ---------------------------------------------------------------------------
