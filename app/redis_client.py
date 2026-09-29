@@ -9,7 +9,16 @@ from collections.abc import Iterator, MutableMapping
 from decimal import Decimal
 from typing import Any
 
-import redis
+try:
+    import redis
+    from redis.exceptions import RedisError
+    REDIS_AVAILABLE = True
+except ImportError:
+    class _DummyRedis:
+        Redis = Any
+    redis = _DummyRedis()  # type: ignore[assignment]
+    RedisError = OSError  # type: ignore[misc, assignment]
+    REDIS_AVAILABLE = False
 
 from .config import get_settings
 
@@ -23,8 +32,12 @@ _redis_init_lock = threading.Lock()
 def get_redis_client(redis_url: str | None = None) -> redis.Redis | None:
     """Return a shared Redis client instance if configured and reachable.
 
-    Falls back to None gracefully if redis_url is empty, unconfigured, or unreachable.
+    Falls back to None gracefully if redis is uninstalled, or if redis_url
+    is empty, unconfigured, or unreachable.
     """
+    if not REDIS_AVAILABLE:
+        return None
+
     global _redis_client_instance
     if _redis_client_instance is not None:
         return _redis_client_instance
@@ -48,7 +61,7 @@ def get_redis_client(redis_url: str | None = None) -> redis.Redis | None:
             _redis_client_instance = client
             logger.info("Connected to Redis at %s", target_url.split("@")[-1])
             return _redis_client_instance
-        except (redis.RedisError, OSError) as exc:
+        except (RedisError, OSError) as exc:
             logger.warning("Failed to connect to Redis (%s); running with in-memory fallback", exc)
             return None
 
@@ -192,7 +205,7 @@ class TelegramStateManager(MutableMapping):
             try:
                 serialized = serialize_state(state)
                 client.set(self._make_key(user_id), serialized, ex=effective_ttl)
-            except (redis.RedisError, OSError) as exc:
+            except (RedisError, OSError) as exc:
                 logger.warning("Redis set_state failed for key %s: %s; using local fallback", self._make_key(user_id), exc)
 
     def get_state(self, user_id: int) -> SyncStateDict | None:
@@ -218,7 +231,7 @@ class TelegramStateManager(MutableMapping):
                     with self._lock:
                         self._local_cache.pop(user_id, None)
                     return None
-            except (redis.RedisError, OSError) as exc:
+            except (RedisError, OSError) as exc:
                 logger.warning("Redis get_state failed for key %s: %s; falling back to local cache", self._make_key(user_id), exc)
 
         # Fallback to local cache
@@ -237,7 +250,7 @@ class TelegramStateManager(MutableMapping):
         if client is not None:
             try:
                 client.delete(self._make_key(user_id))
-            except (redis.RedisError, OSError) as exc:
+            except (RedisError, OSError) as exc:
                 logger.warning("Redis delete_state failed for key %s: %s", self._make_key(user_id), exc)
 
     # --- MutableMapping Interface ---
@@ -341,7 +354,7 @@ class GiveawayPromoCooldownManager:
                         self._local_cooldowns[user_id] = time.time()
                     return True
                 return False
-            except (redis.RedisError, OSError) as exc:
+            except (RedisError, OSError) as exc:
                 logger.warning("Redis cooldown check failed: %s; falling back to in-memory", exc)
 
         # Fallback to local in-memory lock
@@ -365,7 +378,7 @@ class GiveawayPromoCooldownManager:
                     return self.cooldown_seconds
                 if ttl == -2:
                     return 0
-            except (redis.RedisError, OSError) as exc:
+            except (RedisError, OSError) as exc:
                 logger.warning("Redis ttl check failed: %s; falling back to local remaining calculation", exc)
 
         with self._lock:
@@ -384,7 +397,7 @@ class GiveawayPromoCooldownManager:
         if client is not None:
             try:
                 client.delete(self._make_key(user_id))
-            except (redis.RedisError, OSError) as exc:
+            except (RedisError, OSError) as exc:
                 logger.warning("Redis delete cooldown failed for user %s: %s", user_id, exc)
 
     def set_cooldown(self, user_id: int, ttl: int | None = None) -> None:
@@ -397,7 +410,7 @@ class GiveawayPromoCooldownManager:
         if client is not None:
             try:
                 client.set(self._make_key(user_id), "1", ex=eff_ttl)
-            except (redis.RedisError, OSError) as exc:
+            except (RedisError, OSError) as exc:
                 logger.warning("Redis set_cooldown failed for user %s: %s", user_id, exc)
 
     # --- Backward compatibility with dict-like usages ---
