@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./subzone.db"
     auto_create_tables: bool = False
     log_level: str = "INFO"
+    redis_url: str = Field(
+        default="",
+        validation_alias=AliasChoices("redis_url", "REDIS_URL"),
+    )
 
     # ---- Wallet Economy v2.7 — Phase 6 (Ticket Earning & Store Events) ----
     ticket_earning_enabled: bool = Field(default=True)

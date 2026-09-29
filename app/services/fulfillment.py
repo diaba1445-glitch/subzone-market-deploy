@@ -682,6 +682,16 @@ class FulfillmentService:
             # Do NOT catch/swallow: wallet credit failure must abort transaction
             self._process_wallet_refund_if_eligible(order, target)
 
+            # Restore / void promo code usage if applied (idempotent, caller_owns_commit=True)
+            if getattr(order, "promocode_id", None):
+                try:
+                    from .promocode_service import PromoCodeService
+                    PromoCodeService(self.db, self.settings).void_order_usage(
+                        order.id, caller_owns_commit=True
+                    )
+                except Exception:
+                    logger.warning("Failed to void promocode usage for order %s", order.id, exc_info=True)
+
             try:
                 from .campaign_service import CampaignService
                 # caller_owns_commit=True: participates in the atomic fulfilment pipeline.

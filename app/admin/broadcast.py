@@ -11,6 +11,7 @@ Supports:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -282,21 +283,21 @@ async def preview_broadcast(
 
     try:
         if image_bytes:
-            tg_client.send_photo(target_tg_id, photo=image_bytes, caption=message, reply_markup=reply_markup)
+            await asyncio.to_thread(tg_client.send_photo, target_tg_id, photo=image_bytes, caption=message, reply_markup=reply_markup)
         elif image_url:
             try:
-                tg_client.send_photo(target_tg_id, photo=image_url.strip(), caption=message, reply_markup=reply_markup)
+                await asyncio.to_thread(tg_client.send_photo, target_tg_id, photo=image_url.strip(), caption=message, reply_markup=reply_markup)
             except Exception as photo_exc:
                 err_text = str(photo_exc)
                 if "failed to get HTTP URL content" in err_text or "404" in err_text or "not found" in err_text.lower():
                     logger.warning("Broadcast preview photo failed (%s), falling back to text preview", photo_exc)
                     warning = "Attached image could not be loaded (HTTP 404 / unreachable). Sent text-only preview to your Telegram bot. Please check or re-upload the image."
                     has_image = False
-                    tg_client.send_message(target_tg_id, text=message, reply_markup=reply_markup)
+                    await asyncio.to_thread(tg_client.send_message, target_tg_id, text=message, reply_markup=reply_markup)
                 else:
                     raise
         else:
-            tg_client.send_message(target_tg_id, text=message, reply_markup=reply_markup)
+            await asyncio.to_thread(tg_client.send_message, target_tg_id, text=message, reply_markup=reply_markup)
     except Exception as exc:
         logger.error("Failed to send broadcast preview to %s: %s", target_tg_id, exc, exc_info=True)
         raise HTTPException(
@@ -310,6 +311,75 @@ async def preview_broadcast(
         has_image=has_image,
         warning=warning,
     )
+
+
+async def _deliver_broadcast_paced(
+    user_ids: list[int],
+    message: str,
+    photo_payload: bytes | str | None,
+    reply_markup: dict | None,
+    tg_client: TelegramClient,
+    pacing_seconds: float = 0.04,
+) -> tuple[int, int]:
+    """Execute broadcast delivery across target recipients without blocking the asyncio event loop.
+
+    Key Invariants:
+      1. Offloads blocking synchronous Telegram socket calls to thread pool via asyncio.to_thread.
+      2. Uses non-blocking asyncio.sleep for rate-limit pacing (~25 msgs/sec).
+      3. Sequential pacing prevents unbounded concurrent task explosions against Telegram API.
+      4. Tracks sent_count and fail_count accurately, catching TelegramApiError per recipient.
+    """
+    sent_count = 0
+    fail_count = 0
+    photo_fallback_text = False
+
+    for target_id in user_ids:
+        try:
+            if photo_payload and not photo_fallback_text:
+                try:
+                    await asyncio.to_thread(
+                        tg_client.send_photo,
+                        target_id,
+                        photo=photo_payload,
+                        caption=message,
+                        reply_markup=reply_markup,
+                    )
+                except Exception as photo_err:
+                    err_str = str(photo_err)
+                    if "failed to get HTTP URL content" in err_str or "404" in err_str or "not found" in err_str.lower():
+                        logger.warning(
+                            "Broadcast photo delivery failed for target %s, falling back to text: %s",
+                            target_id,
+                            photo_err,
+                        )
+                        photo_fallback_text = True
+                        await asyncio.to_thread(
+                            tg_client.send_message,
+                            target_id,
+                            text=message,
+                            reply_markup=reply_markup,
+                        )
+                    else:
+                        raise
+            else:
+                await asyncio.to_thread(
+                    tg_client.send_message,
+                    target_id,
+                    text=message,
+                    reply_markup=reply_markup,
+                )
+            sent_count += 1
+        except TelegramApiError as exc:
+            logger.warning("broadcast_delivery_failed target_id=%s exc=%s", target_id, exc)
+            fail_count += 1
+        except Exception as exc:
+            logger.error("broadcast_unexpected_error target_id=%s exc=%s", target_id, exc, exc_info=True)
+            fail_count += 1
+
+        # Non-blocking rate-limiting pacing (~25 msgs/sec)
+        await asyncio.sleep(pacing_seconds)
+
+    return sent_count, fail_count
 
 
 @router.post("", response_model=BroadcastResponse, summary="Broadcast message/photo to all registered users")
@@ -341,36 +411,15 @@ async def send_broadcast(
     reply_markup = _build_reply_markup(button_text, button_url, settings=settings)
 
     tg_client = TelegramClient(settings)
-    sent_count = 0
-    fail_count = 0
     photo_payload = image_bytes or (image_url.strip() if image_url else None)
-    photo_fallback_text = False
 
-    for target_id in user_ids:
-        try:
-            if photo_payload and not photo_fallback_text:
-                try:
-                    tg_client.send_photo(target_id, photo=photo_payload, caption=message, reply_markup=reply_markup)
-                except Exception as photo_err:
-                    err_str = str(photo_err)
-                    if "failed to get HTTP URL content" in err_str or "404" in err_str or "not found" in err_str.lower():
-                        logger.warning("Broadcast photo delivery failed for target %s, falling back to text: %s", target_id, photo_err)
-                        photo_fallback_text = True
-                        tg_client.send_message(target_id, text=message, reply_markup=reply_markup)
-                    else:
-                        raise
-            else:
-                tg_client.send_message(target_id, text=message, reply_markup=reply_markup)
-            sent_count += 1
-        except TelegramApiError as exc:
-            logger.warning("broadcast_delivery_failed target_id=%s exc=%s", target_id, exc)
-            fail_count += 1
-        except Exception as exc:
-            logger.error("broadcast_unexpected_error target_id=%s exc=%s", target_id, exc, exc_info=True)
-            fail_count += 1
-
-        # Rate limiting pacing (~25 msgs/sec)
-        time.sleep(0.04)
+    sent_count, fail_count = await _deliver_broadcast_paced(
+        user_ids=user_ids,
+        message=message,
+        photo_payload=photo_payload,
+        reply_markup=reply_markup,
+        tg_client=tg_client,
+    )
 
     # Log to admin audit trail
     log_admin_audit(

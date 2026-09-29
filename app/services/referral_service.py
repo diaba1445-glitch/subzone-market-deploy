@@ -142,10 +142,30 @@ class ReferralService:
             self.db.add(referee)
             self.db.flush()
 
+        # Acquire row-level locks on both users in deterministic order to prevent race conditions
+        u1_id, u2_id = min(referrer.id, referee.id), max(referrer.id, referee.id)
+        if self.db.bind and self.db.bind.dialect.name == "postgresql":
+            self.db.execute(
+                select(User.id)
+                .where(User.id.in_([u1_id, u2_id]))
+                .order_by(User.id)
+                .with_for_update()
+            )
+
         # Check if referee already has an existing referral
         existing_ref = self.db.scalar(select(Referral).where(Referral.referee_id == referee.id))
         if existing_ref is not None:
             return existing_ref, "ALREADY_REFERRED"
+
+        # Check for mutual referral cycle: Has referee already referred referrer?
+        reverse_ref = self.db.scalar(
+            select(Referral).where(
+                Referral.referrer_id == referee.id,
+                Referral.referee_id == referrer.id,
+            )
+        )
+        if reverse_ref is not None:
+            return None, "MUTUAL_REFERRAL"
 
         # Check if referee already has existing orders (not a new customer)
         existing_order = self.db.scalar(

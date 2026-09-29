@@ -250,6 +250,43 @@ class PromoCodeService:
         self.db.flush()
         return usage
 
+    def void_order_usage(self, order_id: int, caller_owns_commit: bool = False) -> bool:
+        """Atomically void promo code usage and decrement used_count when an order is cancelled or refunded.
+
+        Guarantees:
+          - Idempotent: If called multiple times, subsequent calls find no active usage and safely return False.
+          - Decrements PromoCode.used_count exactly once with row-level lock.
+          - Removes PromoCodeUsage record so customer's per-user limit is restored.
+          - Safely joins caller's transaction when caller_owns_commit=True.
+        """
+        usage = self.db.scalar(
+            select(PromoCodeUsage).where(PromoCodeUsage.order_id == order_id)
+        )
+        if usage is None:
+            return False
+
+        promocode = self.db.scalar(
+            select(PromoCode).where(PromoCode.id == usage.promocode_id).with_for_update()
+        )
+        if promocode is not None:
+            if promocode.used_count > 0:
+                promocode.used_count -= 1
+            promocode.updated_at = utc_now()
+
+        self.db.delete(usage)
+        self.db.flush()
+
+        if not caller_owns_commit:
+            self.db.commit()
+
+        logger.info(
+            "voided_promocode_usage order_id=%s promocode_id=%s user_id=%s",
+            order_id,
+            usage.promocode_id,
+            usage.user_id,
+        )
+        return True
+
     def redeem_promo_code(self, code: str, user_id: int) -> tuple[bool, str, dict[str, Any]]:
         """Directly redeem a promo code for non-checkout rewards (e.g. Giveaway chances).
 

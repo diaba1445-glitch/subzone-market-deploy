@@ -796,6 +796,36 @@ export default function MarketAccountPage() {
             </Link>
           )}
 
+          {/* Lucky Tickets Ledger Shortcut */}
+          <button
+            onClick={() => {
+              haptic.selection();
+              setIsTicketDrawerOpen(true);
+            }}
+            className="w-full p-3.5 rounded-2xl bg-gradient-to-r from-purple-950/40 via-slate-900 to-slate-900 border border-purple-500/20 hover:border-purple-500/40 text-start flex items-center justify-between gap-3 transition-all active:scale-[0.99] group shadow-sm"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400 shrink-0 group-hover:scale-105 transition-transform">
+                <Ticket className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <span className="font-bold text-xs text-white block">
+                  {isRTL ? "سجل تذاكر الحظ والجوائز" : "Lucky Tickets Ledger"}
+                </span>
+                <span className="text-[11px] text-slate-400 block truncate">
+                  {isRTL
+                    ? "عرض رصيد وسجل حركات التذاكر المكتسبة والمستهلكة"
+                    : "View earned & spent ticket transaction history"}
+                </span>
+              </div>
+            </div>
+
+            <div className="px-2.5 py-1 rounded-lg bg-purple-500/10 border border-purple-500/20 text-purple-300 text-xs font-semibold flex items-center gap-1 shrink-0 group-hover:bg-purple-500/20 transition-colors">
+              <span>{isRTL ? "عرض السجل" : "View"}</span>
+              <ChevronIcon className="w-3.5 h-3.5" />
+            </div>
+          </button>
+
           {/* Referral Hub Card (Invite Friends & Earn) */}
           <div className="p-4 rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900/90 to-slate-950 border border-indigo-500/30 shadow-xl space-y-3.5">
             <div className="flex items-center justify-between">

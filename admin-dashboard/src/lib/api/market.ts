@@ -40,20 +40,25 @@ import {
 // In the browser, relative paths route through the Next.js BFF proxy at /api/v1/...
 const API_BASE = "/api/v1/market";
 
+const CUSTOMER_TOKEN_KEY = "subzone_customer_token";
 let cachedCustomerToken: string | null = null;
 let cachedInitData: string | null = null;
 
 export function setCustomerAuth(token: string | null, initData: string | null = null) {
-  cachedCustomerToken = token;
+  cachedCustomerToken = token || null;
   if (initData) cachedInitData = initData;
-  if (typeof window !== "undefined" && token) {
-    localStorage.setItem("subzone_customer_token", token);
+  if (typeof window !== "undefined") {
+    if (token) {
+      localStorage.setItem(CUSTOMER_TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(CUSTOMER_TOKEN_KEY);
+    }
   }
 }
 
 export function getCustomerToken(): string | null {
   if (typeof window !== "undefined") {
-    const token = localStorage.getItem("subzone_customer_token");
+    const token = localStorage.getItem(CUSTOMER_TOKEN_KEY);
     if (token) return token;
   }
   return cachedCustomerToken;

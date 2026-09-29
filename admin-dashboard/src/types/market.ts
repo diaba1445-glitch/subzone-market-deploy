@@ -304,13 +304,11 @@ export interface CustomerTicketBalanceResponse {
 }
 
 export interface CustomerTicketLedgerEntry {
-  id: number;
-  ticket_sequence: number;
+  sequence: number;
   delta: number;
   balance_after: number;
-  reason: string;
   source_type: string;
-  source_id: string;
+  description?: string | null;
   created_at: string;
 }
 

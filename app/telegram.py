@@ -47,6 +47,7 @@ from .services.input_collector import InputCollectorService, InputSchemaError
 from .services.notifications import NotificationService
 from .services.orders import CheckoutError, OrderService
 from .services.promocode_service import PromoCodeService
+from .redis_client import GiveawayPromoCooldownManager, TelegramStateManager, get_redis_client
 
 from .services.giveaway_service import AttemptResultType, GiveawayService, utc_now
 from .services.pricing_settings_service import PricingSettingsService
@@ -540,11 +541,22 @@ class TelegramBot:
         self.settings = settings
         self.client = client
         self.db_factory = db_factory or SessionLocal
-        self._admin_states: dict[int, dict[str, Any]] = {}
-        self._user_states: dict[int, dict[str, Any]] = {}
-        # Tracks timestamp of last successful GIVEAWAY_CHANCE promo code redemption per user.
-        # Used to enforce PROMO_GIVEAWAY_COOLDOWN_SECONDS between back-to-back redemptions.
-        self._giveaway_promo_cooldowns: dict[int, float] = {}
+        self._admin_states = TelegramStateManager(
+            "telegram:state:admin",
+            default_ttl=ADMIN_STATE_TTL_SECONDS,
+            redis_client=get_redis_client(self.settings.redis_url),
+        )
+        self._user_states = TelegramStateManager(
+            "telegram:state:user",
+            default_ttl=300,
+            redis_client=get_redis_client(self.settings.redis_url),
+        )
+        # Authoritative Redis-backed cooldown guard with graceful in-memory fallback.
+        # Enforces PROMO_GIVEAWAY_COOLDOWN_SECONDS between back-to-back redemptions.
+        self._giveaway_promo_cooldowns = GiveawayPromoCooldownManager(
+            cooldown_seconds=PROMO_GIVEAWAY_COOLDOWN_SECONDS,
+            redis_client=get_redis_client(self.settings.redis_url),
+        )
 
     def handle_update(self, update: dict[str, Any]) -> None:
         if update.get("callback_query"):
@@ -2855,11 +2867,9 @@ class TelegramBot:
 
         # Per-user cooldown guard for giveaway-chance promo codes (anti-spam).
         # We check BEFORE calling the service so we don't waste a DB round-trip.
-        # The service's own max_uses_per_user check remains as the definitive DB-level guard.
-        last_gw_redeem = self._giveaway_promo_cooldowns.get(uid, 0)
-        elapsed = time.time() - last_gw_redeem
-        if elapsed < PROMO_GIVEAWAY_COOLDOWN_SECONDS:
-            remaining = math.ceil(PROMO_GIVEAWAY_COOLDOWN_SECONDS - elapsed)
+        # Atomic test-and-set: prevents race conditions between concurrent requests.
+        if not self._giveaway_promo_cooldowns.acquire(uid):
+            remaining = self._giveaway_promo_cooldowns.get_remaining(uid)
             self.client.send_message(
                 chat_id,
                 f"⏱ <b>Please wait before redeeming another giveaway ticket code.</b>\n\n"
@@ -2886,6 +2896,7 @@ class TelegramBot:
                 rew_msg_block = f"\n\n💬 <b>Message:</b>\n{html.escape(rew_msg)}"
 
             if rew_type == "PRODUCT":
+                self._giveaway_promo_cooldowns.release(uid)
                 prod_name = html.escape(details.get("product_name") or "Product")
                 order_internal_id = html.escape(details.get("internal_order_id") or "")
                 text = (
@@ -2903,6 +2914,7 @@ class TelegramBot:
                 ]
                 self.client.send_message(chat_id, text, keyboard(buttons))
             elif rew_type == "MESSAGE":
+                self._giveaway_promo_cooldowns.release(uid)
                 text = (
                     "🎉 <b>Promo Code Redeemed!</b>\n"
                     "━━━━━━━━━━━━━━━━━━━━\n\n"
@@ -2942,11 +2954,13 @@ class TelegramBot:
                         buttons.append([(f"🎁 Play {gw_name_safe}", f"giveaway:{gw_id}")])
                     buttons.append([('🎁 All Giveaways', 'giveaways')])
                     buttons.append([('🛍️ Store', 'store')])
-                # Stamp cooldown AFTER successful redemption so the in-memory guard
-                # is only triggered on the next attempt, not the current one.
-                self._giveaway_promo_cooldowns[uid] = time.time()
+                # Stamp/refresh cooldown AFTER successful giveaway redemption so the
+                # guard is enforced for the full window on subsequent attempts.
+                self._giveaway_promo_cooldowns.set_cooldown(uid, PROMO_GIVEAWAY_COOLDOWN_SECONDS)
                 self.client.send_message(chat_id, text, keyboard(buttons))
         else:
+            # Redemption failed: release the acquired cooldown so user is not penalized for typos
+            self._giveaway_promo_cooldowns.release(uid)
             if details.get("is_discount_code"):
                 text = (
                     "🏷️ <b>Order Discount Code</b>\n"
