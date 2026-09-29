@@ -121,6 +121,9 @@ class OrderService:
             user.last_name = last_name
             user.language_code = language_code
             user.last_activity_at = now
+            if user.is_bot_blocked:
+                user.is_bot_blocked = False
+                user.blocked_at = None
         self.db.commit()
         return user
 

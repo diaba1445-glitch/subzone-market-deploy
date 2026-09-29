@@ -54,6 +54,8 @@ class User(Base):
     language_code: Mapped[str | None] = mapped_column(String(20))
     registered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    is_bot_blocked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    blocked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     orders: Mapped[list["Order"]] = relationship(back_populates="user")
     deposits: Mapped[list["WalletDeposit"]] = relationship(

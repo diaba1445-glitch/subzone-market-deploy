@@ -241,6 +241,8 @@ export interface AdminCustomerListItem {
   language_code: string | null;
   registered_at: string;
   last_activity_at: string;
+  is_bot_blocked: boolean;
+  blocked_at: string | null;
   order_count: number;
   total_spent: string;
   last_order_at: string | null;
@@ -296,6 +298,8 @@ export interface AdminCustomerDetail {
   language_code: string | null;
   registered_at: string;
   last_activity_at: string;
+  is_bot_blocked: boolean;
+  blocked_at: string | null;
   order_count: number;
   total_spent: string;
   last_order_at: string | null;

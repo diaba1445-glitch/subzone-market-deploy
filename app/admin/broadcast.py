@@ -20,7 +20,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from ..admin_dependencies import get_current_admin
@@ -320,6 +320,7 @@ async def _deliver_broadcast_paced(
     reply_markup: dict | None,
     tg_client: TelegramClient,
     pacing_seconds: float = 0.04,
+    db: Session | None = None,
 ) -> tuple[int, int]:
     """Execute broadcast delivery across target recipients without blocking the asyncio event loop.
 
@@ -370,6 +371,18 @@ async def _deliver_broadcast_paced(
                 )
             sent_count += 1
         except TelegramApiError as exc:
+            err_str = str(exc).lower()
+            if db is not None and ("blocked" in err_str or "deactivated" in err_str):
+                try:
+                    db.execute(
+                        update(User)
+                        .where(User.telegram_user_id == target_id)
+                        .values(is_bot_blocked=True, blocked_at=datetime.now(UTC))
+                    )
+                    db.commit()
+                except Exception as db_exc:
+                    logger.warning("broadcast_update_blocked_user_failed target_id=%s exc=%s", target_id, db_exc)
+                    db.rollback()
             logger.warning("broadcast_delivery_failed target_id=%s exc=%s", target_id, exc)
             fail_count += 1
         except Exception as exc:
@@ -419,6 +432,7 @@ async def send_broadcast(
         photo_payload=photo_payload,
         reply_markup=reply_markup,
         tg_client=tg_client,
+        db=db,
     )
 
     # Log to admin audit trail

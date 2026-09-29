@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/context/AuthContext";
-import { getCustomer, getCustomerWallet, adminAdjustWallet, WalletAdjustmentRequest } from "@/lib/api/customers";
+import { getCustomer, getCustomerWallet, adminAdjustWallet, sendCustomerDirectMessage, WalletAdjustmentRequest } from "@/lib/api/customers";
 import { AdminCustomerDetail, AdminCustomerOrderSummary, AdminCustomerWalletDetail } from "@/types/models";
 import { formatMoney, formatDate } from "@/lib/utils";
 import { getOrderStatusBadgeVariant } from "@/components/orders/OrderTransitionDialog";
@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
 import { Alert } from "@/components/ui/Alert";
+import { Dialog } from "@/components/ui/Dialog";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import {
@@ -31,6 +32,10 @@ import {
   ArrowUpRight,
   PlusCircle,
   MinusCircle,
+  MessageSquare,
+  Send,
+  CheckCircle2,
+  ShieldAlert,
 } from "lucide-react";
 
 export default function CustomerDetailPage() {
@@ -39,6 +44,13 @@ export default function CustomerDetailPage() {
   const { user } = useAuth();
   const isSuperadmin = user?.role === "superadmin";
   const queryClient = useQueryClient();
+
+  // Direct message modal state
+  const [showMessageModal, setShowMessageModal] = useState(false);
+  const [directMessageText, setDirectMessageText] = useState("");
+  const [messageSending, setMessageSending] = useState(false);
+  const [messageError, setMessageError] = useState<string | null>(null);
+  const [messageSuccess, setMessageSuccess] = useState<string | null>(null);
 
   // GAP-07: Wallet adjustment form state
   const [showAdjust, setShowAdjust] = useState(false);
@@ -173,6 +185,32 @@ export default function CustomerDetailPage() {
     }
   };
 
+  // Direct message submit handler
+  const handleSendMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!directMessageText.trim()) {
+      setMessageError("Message content cannot be empty.");
+      return;
+    }
+    setMessageSending(true);
+    setMessageError(null);
+    setMessageSuccess(null);
+    try {
+      await sendCustomerDirectMessage(customerId, directMessageText.trim());
+      setMessageSuccess("Message successfully delivered to customer via Telegram bot!");
+      setDirectMessageText("");
+      queryClient.invalidateQueries({ queryKey: ["customer", customerId] });
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : "Failed to send message.";
+      setMessageError(errMsg);
+      if (errMsg.toLowerCase().includes("blocked") || errMsg.toLowerCase().includes("deactivated")) {
+        queryClient.invalidateQueries({ queryKey: ["customer", customerId] });
+      }
+    } finally {
+      setMessageSending(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Top Breadcrumbs & Actions */}
@@ -185,19 +223,35 @@ export default function CustomerDetailPage() {
           <span>Back to Customers List</span>
         </Link>
 
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            refetch();
-            refetchWallet();
-          }}
-          disabled={isFetching || isWalletLoading}
-          className="h-8 px-2.5 text-slate-300 hover:text-white text-xs self-start sm:self-auto"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${isFetching || isWalletLoading ? "animate-spin text-emerald-400" : ""}`} />
-          <span>Refresh</span>
-        </Button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => {
+              setMessageError(null);
+              setMessageSuccess(null);
+              setShowMessageModal(true);
+            }}
+            className="h-8 px-3 text-xs bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm flex items-center gap-1.5"
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span>Send Direct Message</span>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              refetch();
+              refetchWallet();
+            }}
+            disabled={isFetching || isWalletLoading}
+            className="h-8 px-2.5 text-slate-300 hover:text-white text-xs"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${isFetching || isWalletLoading ? "animate-spin text-emerald-400" : ""}`} />
+            <span>Refresh</span>
+          </Button>
+        </div>
       </div>
 
       {/* Profile Header Card */}
@@ -213,6 +267,23 @@ export default function CustomerDetailPage() {
                 <Badge variant="neutral" className="font-mono text-xs">
                   TG: {customer.telegram_user_id}
                 </Badge>
+                {customer.is_bot_blocked ? (
+                  <span
+                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-950/70 text-rose-300 border border-rose-800/70 shadow-sm"
+                    title={customer.blocked_at ? `Bot blocked on ${formatDate(customer.blocked_at)}` : "Customer blocked or stopped the bot"}
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
+                    <span>Bot Blocked</span>
+                  </span>
+                ) : (
+                  <span
+                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-950/60 text-emerald-300 border border-emerald-800/50 shadow-sm"
+                    title="Bot is active and reachable"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Bot Active</span>
+                  </span>
+                )}
                 {customer.language_code && (
                   <Badge variant="neutral" className="text-[10px] font-mono uppercase">
                     {customer.language_code}
@@ -241,8 +312,18 @@ export default function CustomerDetailPage() {
           </div>
         </div>
 
+        {/* Bot Blocked Warning Alert */}
+        {customer.is_bot_blocked && (
+          <div className="mt-4">
+            <Alert variant="error" title="Bot Blocked by Customer">
+              This customer stopped or blocked the Subzone Telegram storefront bot{customer.blocked_at ? ` on ${formatDate(customer.blocked_at)}` : ""}.
+              Automated notifications, announcement broadcasts, and direct messages cannot be delivered until the customer restarts the bot.
+            </Alert>
+          </div>
+        )}
+
         {/* Read-Only Governance Banner */}
-        <div className="mt-5">
+        <div className="mt-4">
           <Alert variant="info" title="Read-Only Telegram Profile">
             Customer authentication, wallet accounts, and identity credentials are governed exclusively via Telegram.
             No admin moderation actions (ban, block, suspend, balance adjustments, or profile edits) are supported by the domain.
@@ -696,6 +777,106 @@ export default function CustomerDetailPage() {
           </table>
         </div>
       </Card>
+
+      {/* Direct Message Dialog */}
+      <Dialog
+        isOpen={showMessageModal}
+        onClose={() => {
+          if (!messageSending) {
+            setShowMessageModal(false);
+            setMessageError(null);
+            setMessageSuccess(null);
+          }
+        }}
+        title="Send Direct Message"
+        description={`Send a direct Telegram message to ${displayName} from the Subzone bot.`}
+        size="md"
+      >
+        <form onSubmit={handleSendMessage} className="space-y-4 pt-2">
+          {messageSuccess && (
+            <Alert variant="success" title="Message Delivered">
+              {messageSuccess}
+            </Alert>
+          )}
+
+          {messageError && (
+            <Alert variant="error" title="Delivery Error">
+              {messageError}
+            </Alert>
+          )}
+
+          {customer.is_bot_blocked ? (
+            <div className="space-y-4">
+              <Alert variant="error" title="Cannot Send to Blocked Account">
+                This customer has blocked the bot. Messages will fail with a 403 Forbidden error from Telegram until the customer starts or unblocks the bot.
+              </Alert>
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowMessageModal(false)}
+                >
+                  Close
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Message Content (HTML formatting supported)
+                </label>
+                <textarea
+                  rows={5}
+                  value={directMessageText}
+                  onChange={(e) => setDirectMessageText(e.target.value)}
+                  placeholder="Write your announcement, support response, or message here..."
+                  disabled={messageSending}
+                  maxLength={4000}
+                  className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-colors resize-y"
+                />
+                <div className="flex justify-between items-center text-[11px] text-slate-500 mt-1">
+                  <span>Supports &lt;b&gt;, &lt;i&gt;, &lt;code&gt; tags</span>
+                  <span>{directMessageText.length} / 4000</span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-800">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={messageSending}
+                  onClick={() => setShowMessageModal(false)}
+                  className="text-xs"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={messageSending || !directMessageText.trim()}
+                  className="text-xs bg-emerald-600 hover:bg-emerald-500 text-white flex items-center gap-1.5"
+                >
+                  {messageSending ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>Sending...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Send Message</span>
+                    </>
+                  )}
+                </Button>
+              </div>
+            </>
+          )}
+        </form>
+      </Dialog>
     </div>
   );
 }

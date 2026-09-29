@@ -16,6 +16,7 @@ export interface ListCustomersParams {
   date_to?: string;
   sort_by?: string;
   sort_dir?: string;
+  is_blocked?: boolean;
 }
 
 export async function getCustomers(params: ListCustomersParams = {}): Promise<PaginatedResponse<AdminCustomerListItem>> {
@@ -173,3 +174,24 @@ export async function syncCustomerNotificationTopic(): Promise<CustomerNotificat
     }
   );
 }
+
+export interface SendCustomerMessageResponse {
+  success: boolean;
+  customer_id: number;
+  telegram_user_id: number;
+  sent_at: string;
+}
+
+export async function sendCustomerDirectMessage(
+  customerId: number,
+  message: string
+): Promise<SendCustomerMessageResponse> {
+  return apiClient<SendCustomerMessageResponse>(
+    `/api/v1/admin/customers/${customerId}/message`,
+    {
+      method: "POST",
+      body: { message },
+    }
+  );
+}
+

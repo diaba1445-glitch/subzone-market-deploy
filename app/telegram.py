@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from .config import Settings
 from .db import SessionLocal
@@ -358,7 +358,10 @@ class TelegramClient:
         the polling loop continues normally without logging a failure.
         """
         poll_timeout = self.settings.telegram_poll_timeout_seconds
-        data: dict[str, Any] = {"timeout": poll_timeout, "allowed_updates": ["message", "callback_query"]}
+        data: dict[str, Any] = {
+            "timeout": poll_timeout,
+            "allowed_updates": ["message", "callback_query", "my_chat_member"],
+        }
         if offset is not None:
             data["offset"] = offset
         # Per-call timeout: short connect/write/pool, generous read.
@@ -559,6 +562,9 @@ class TelegramBot:
         )
 
     def handle_update(self, update: dict[str, Any]) -> None:
+        if update.get("my_chat_member"):
+            self._handle_my_chat_member(update["my_chat_member"])
+            return
         if update.get("callback_query"):
             self._handle_callback(update["callback_query"])
             return
@@ -588,6 +594,38 @@ class TelegramBot:
                 exc_info=True,
             )
             self.client.send_message(chat_id, "⚠️ Something went wrong. Please try again or contact Support.", keyboard([[self._support_button('📞 Support')]]))
+        finally:
+            if should_close:
+                db.close()
+
+    def _handle_my_chat_member(self, chat_member_updated: dict[str, Any]) -> None:
+        """Handle real-time status changes when a user blocks/stops or unblocks the bot."""
+        chat = chat_member_updated.get("chat") or {}
+        if chat.get("type") != "private":
+            return
+        tg_user_id = chat.get("id") or (chat_member_updated.get("from") or {}).get("id")
+        if not tg_user_id:
+            return
+
+        new_status = (chat_member_updated.get("new_chat_member") or {}).get("status")
+        db = self.db_factory()
+        should_close = (self.db_factory is SessionLocal)
+        try:
+            user = db.scalar(select(User).where(User.telegram_user_id == tg_user_id))
+            if user:
+                if new_status == "kicked":
+                    user.is_bot_blocked = True
+                    user.blocked_at = utc_now()
+                    db.commit()
+                    logger.info("user_bot_blocked: user_id=%s tg_id=%s", user.id, tg_user_id)
+                elif new_status in ("member", "administrator", "creator"):
+                    user.is_bot_blocked = False
+                    user.blocked_at = None
+                    db.commit()
+                    logger.info("user_bot_unblocked: user_id=%s tg_id=%s", user.id, tg_user_id)
+        except Exception as exc:
+            logger.error("handle_my_chat_member_failed: tg_user_id=%s exc=%s", tg_user_id, exc, exc_info=True)
+            db.rollback()
         finally:
             if should_close:
                 db.close()
@@ -1878,12 +1916,16 @@ class TelegramBot:
         total = len(user_ids)
         sent_count = 0
         fail_count = 0
+        blocked_user_ids: list[int] = []
 
         for target_id in user_ids:
             try:
                 self.client.send_message(target_id, text)
                 sent_count += 1
             except TelegramApiError as exc:
+                err_str = str(exc).lower()
+                if "blocked" in err_str or "deactivated" in err_str:
+                    blocked_user_ids.append(target_id)
                 logger.warning(
                     "broadcast_delivery_failed target_id=%s exc=%s", target_id, exc
                 )
@@ -1897,6 +1939,12 @@ class TelegramBot:
 
         db = self.db_factory()
         try:
+            if blocked_user_ids:
+                db.execute(
+                    update(User)
+                    .where(User.telegram_user_id.in_(blocked_user_ids))
+                    .values(is_bot_blocked=True, blocked_at=utc_now())
+                )
             log_entry = AuditLog(
                 actor_type="admin",
                 actor_id=str(admin_uid),

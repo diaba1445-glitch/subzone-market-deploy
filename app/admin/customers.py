@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -22,9 +22,18 @@ from ..models import (
     UserWallet,
     WalletTransaction,
 )
+from ..services.admin_audit import log_admin_audit
 from ..state_machine import OrderStatus
+from ..telegram import TelegramApiError, TelegramClient
 
 router = APIRouter(prefix="/api/v1/admin/customers", tags=["Admin Customers"])
+
+
+def _get_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
 
 # Safe sort allowlist
 _CUSTOMER_SORT_FIELDS: dict[str, object] = {
@@ -63,6 +72,8 @@ class AdminCustomerListItem(BaseModel):
     language_code: str | None
     registered_at: datetime
     last_activity_at: datetime
+    is_bot_blocked: bool = False
+    blocked_at: datetime | None = None
     order_count: int
     total_spent: Decimal
     last_order_at: datetime | None
@@ -124,6 +135,8 @@ class AdminCustomerDetailResponse(BaseModel):
     language_code: str | None
     registered_at: datetime
     last_activity_at: datetime
+    is_bot_blocked: bool = False
+    blocked_at: datetime | None = None
     order_count: int
     total_spent: Decimal
     last_order_at: datetime | None
@@ -194,6 +207,7 @@ def list_customers(
     date_to: datetime | None = Query(default=None, description="registered_at <= date_to"),
     sort_by: str = Query(default="registered_at"),
     sort_dir: str = Query(default="desc"),
+    is_blocked: bool | None = Query(default=None, description="Filter by bot blocked status: true/false"),
     db: Session = Depends(get_db),
     admin: AdminUser = Depends(get_current_admin),
 ) -> AdminCustomerListResponse:
@@ -201,6 +215,11 @@ def list_customers(
     order_expr = sort_col.desc() if sort_dir == "desc" else sort_col.asc()
 
     q = select(User)
+    if is_blocked is True:
+        q = q.where(User.is_bot_blocked.is_(True))
+    elif is_blocked is False:
+        q = q.where(User.is_bot_blocked.is_(False))
+
     if search:
         pattern = f"%{search}%"
         try:
@@ -245,6 +264,8 @@ def list_customers(
             language_code=u.language_code,
             registered_at=u.registered_at,
             last_activity_at=u.last_activity_at,
+            is_bot_blocked=u.is_bot_blocked,
+            blocked_at=u.blocked_at,
             order_count=stats["order_count"],
             total_spent=stats["total_spent"],
             last_order_at=stats["last_order_at"],
@@ -426,6 +447,8 @@ def get_customer(
         language_code=user.language_code,
         registered_at=user.registered_at,
         last_activity_at=user.last_activity_at,
+        is_bot_blocked=user.is_bot_blocked,
+        blocked_at=user.blocked_at,
         order_count=stats["order_count"],
         total_spent=stats["total_spent"],
         last_order_at=stats["last_order_at"],
@@ -559,4 +582,83 @@ def get_customer_wallet_admin(
         wallet=wallet_summary,
         recent_transactions=recent_txs,
     )
+
+
+# ---------------------------------------------------------------------------
+# Direct Customer Messaging via Bot
+# ---------------------------------------------------------------------------
+
+class AdminSendCustomerMessageRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=4000, description="Message text (supports HTML tags)")
+
+
+class AdminSendCustomerMessageResponse(BaseModel):
+    success: bool
+    customer_id: int
+    telegram_user_id: int
+    sent_at: datetime
+
+
+@router.post(
+    "/{customer_id}/message",
+    response_model=AdminSendCustomerMessageResponse,
+    summary="Send direct message to a customer via the Telegram bot",
+)
+def send_customer_message(
+    customer_id: int,
+    body: AdminSendCustomerMessageRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> AdminSendCustomerMessageResponse:
+    user = db.get(User, customer_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found")
+
+    if user.is_bot_blocked:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot send message: Customer has blocked the bot or deleted the chat.",
+        )
+
+    client = TelegramClient(settings)
+    now = datetime.now(UTC)
+    try:
+        client.send_message(user.telegram_user_id, body.message)
+    except TelegramApiError as exc:
+        err_str = str(exc).lower()
+        if "blocked" in err_str or "deactivated" in err_str:
+            user.is_bot_blocked = True
+            user.blocked_at = now
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Delivery failed: Customer has blocked the bot or deactivated account. Status updated to Blocked.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Telegram delivery failed: {exc}",
+        )
+
+    log_admin_audit(
+        db,
+        admin_user_id=admin.id,
+        action="ADMIN_SEND_CUSTOMER_MESSAGE",
+        resource_type="customer",
+        resource_id=str(customer_id),
+        details={
+            "telegram_user_id": user.telegram_user_id,
+            "message_preview": body.message[:200],
+        },
+        ip_address=_get_client_ip(request),
+    )
+
+    return AdminSendCustomerMessageResponse(
+        success=True,
+        customer_id=user.id,
+        telegram_user_id=user.telegram_user_id,
+        sent_at=now,
+    )
+
 
