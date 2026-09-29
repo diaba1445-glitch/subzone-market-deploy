@@ -144,11 +144,17 @@ export default function CustomerDetailPage() {
     setAdjustError(null);
     setAdjustSuccess(null);
     try {
-      const result = await adminAdjustWallet(customerId, {
-        adjustment_type: adjustType,
-        amount: amt,
-        reason: adjustReason.trim(),
-      } as WalletAdjustmentRequest);
+      const targetWalletId = walletDetail?.wallet?.id || customer?.wallet?.id;
+      const result = await adminAdjustWallet(
+        customerId,
+        {
+          adjustment_type: adjustType,
+          amount: amt,
+          reason: adjustReason.trim(),
+          idempotency_key: `adj_${customerId}_${Date.now()}`,
+        },
+        targetWalletId
+      );
       setAdjustSuccess(
         `${adjustType === "credit" ? "Credited" : "Debited"} ${result.amount.toFixed(2)} EGP. ` +
           `New balance: ${result.balance_after.toFixed(2)} EGP.`
@@ -157,6 +163,7 @@ export default function CustomerDetailPage() {
       setAdjustReason("");
       setShowAdjust(false);
       queryClient.invalidateQueries({ queryKey: ["customer-wallet", customerId] });
+      queryClient.invalidateQueries({ queryKey: ["customer", customerId] });
     } catch (err: unknown) {
       setAdjustError(
         err instanceof Error ? err.message : "Wallet adjustment failed. Please retry."

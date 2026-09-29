@@ -9,8 +9,8 @@ import {
   openLuckyBox,
   getCustomerWallet,
   getCustomerWalletHistory,
+  getMarketActiveCampaign,
 } from "@/lib/api/market";
-import { getCustomerActiveCampaign } from "@/lib/api/campaigns";
 import { safeCopyToClipboard } from "@/lib/clipboard";
 import {
   MarketAccountInfo,
@@ -19,6 +19,8 @@ import {
   OpenLuckyBoxResult,
   CustomerWalletInfo,
   CustomerWalletHistoryResponse,
+  CustomerCampaignDetail,
+  CustomerCampaignWonPrizeSummary,
 } from "@/types/market";
 import { useTelegram } from "@/context/TelegramContext";
 import {
@@ -63,8 +65,8 @@ export default function MarketAccountPage() {
   const [account, setAccount] = useState<MarketAccountInfo | null>(null);
   const [config, setConfig] = useState<MarketConfig | null>(null);
   const [luckyBoxes, setLuckyBoxes] = useState<LuckyBoxesInfo | null>(null);
-  const [activeCampaign, setActiveCampaign] = useState<any | null>(null);
-  const [wonPrizes, setWonPrizes] = useState<any[]>([]);
+  const [activeCampaign, setActiveCampaign] = useState<CustomerCampaignDetail | null>(null);
+  const [wonPrizes, setWonPrizes] = useState<CustomerCampaignWonPrizeSummary[]>([]);
   const [wallet, setWallet] = useState<CustomerWalletInfo | null>(null);
   const [walletHistory, setWalletHistory] = useState<CustomerWalletHistoryResponse | null>(null);
   const [walletHistoryLoading, setWalletHistoryLoading] = useState(false);
@@ -93,7 +95,7 @@ export default function MarketAccountPage() {
         getCustomerAccount().catch(() => null),
         getMarketConfig().catch(() => null),
         getLuckyBoxes().catch(() => null),
-        getCustomerActiveCampaign().catch(() => null),
+        getMarketActiveCampaign().catch(() => null),
         getCustomerWallet().catch(() => null),
       ]);
       if (acc) setAccount(acc);

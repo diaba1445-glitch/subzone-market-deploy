@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
 from ..admin_dependencies import get_current_admin, require_superadmin
@@ -69,6 +69,14 @@ class WalletAdjustmentRequest(BaseModel):
         max_length=64,
         description="Optional client idempotency key to prevent duplicate mutations",
     )
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason_non_empty(cls, v: str) -> str:
+        stripped = v.strip()
+        if not stripped:
+            raise ValueError("Reason cannot be empty or whitespace only")
+        return stripped
 
 
 class WalletAdjustmentResponse(BaseModel):

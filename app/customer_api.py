@@ -1549,15 +1549,17 @@ def get_customer_campaign_detail(
             "claimed_at": winner_record.claimed_at,
         }
 
-    from .services.campaign_service import utc_now
+    from .services.campaign_service import _ensure_utc, utc_now
     now = utc_now()
+    ends_at_utc = _ensure_utc(campaign.ends_at)
     remaining_seconds = (
-        max(0, int((campaign.ends_at - now).total_seconds()))
-        if campaign.status == CampaignStatus.ACTIVE.value
+        max(0, int((ends_at_utc - now).total_seconds()))
+        if campaign.status == CampaignStatus.ACTIVE.value and ends_at_utc
         else 0
     )
 
     return {
+        "id": campaign.id,
         "campaign_id": campaign.id,
         "title": campaign.title,
         "description": campaign.description,

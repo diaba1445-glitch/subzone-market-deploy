@@ -1942,7 +1942,11 @@ class CampaignService:
             "banner_image_url": campaign.banner_image_url,
             "starts_at": campaign.starts_at,
             "ends_at": campaign.ends_at,
-            "remaining_seconds": max(0, int((campaign.ends_at - now).total_seconds())),
+            "remaining_seconds": (
+                max(0, int((_ensure_utc(campaign.ends_at) - now).total_seconds()))
+                if campaign.ends_at
+                else 0
+            ),
             "user_tickets": user_tickets,
             "ticket_share_percent": ticket_share,
             "total_campaign_tickets": int(total_tickets),

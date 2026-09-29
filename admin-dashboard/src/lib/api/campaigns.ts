@@ -233,11 +233,4 @@ export async function updateWinnerClaimStatus(
   });
 }
 
-export async function getCustomerActiveCampaign(): Promise<{
-  campaign: any;
-  won_prizes: any[];
-}> {
-  return apiClient("/api/v1/market/campaigns/active", {
-    method: "GET",
-  });
-}
+export { getMarketActiveCampaign as getCustomerActiveCampaign } from "./market";

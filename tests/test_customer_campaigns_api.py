@@ -758,3 +758,122 @@ def test_20_drawn_vs_ended_result_semantics_and_real_claim_reference(client: Tes
     assert items["Ended Undrawn Campaign"]["result"] == "NOT_DRAWN_NO_RESULT"
     assert items["Ended Undrawn Campaign"]["user_tickets"] == 10
     assert items["Ended Undrawn Campaign"]["won_prize"] is None
+
+
+def test_24_campaign_detail_contract_id_and_campaign_id_parity(client: TestClient, db: Session, customers: dict, settings: Settings):
+    """Gap 4 Regression: GET /api/v1/market/campaigns/{id} must return both 'id' and 'campaign_id' with id == campaign_id."""
+    now = datetime.now(timezone.utc)
+    camp = Campaign(
+        title="Detail Contract Test Campaign",
+        status=CampaignStatus.ACTIVE.value,
+        starts_at=now - timedelta(days=2),
+        ends_at=now + timedelta(days=5),
+        description="Testing contract consistency",
+    )
+    db.add(camp)
+    db.commit()
+    db.refresh(camp)
+
+    resp = client.get(f"/api/v1/market/campaigns/{camp.id}", headers=_auth_header(customers["a"], settings))
+    assert resp.status_code == 200
+    data = resp.json()
+
+    # Both id and campaign_id must be present, equal, and match the camp.id
+    assert "id" in data, "Contract gap: 'id' missing from campaign detail response"
+    assert "campaign_id" in data, "'campaign_id' missing from campaign detail response"
+    assert data["id"] == camp.id
+    assert data["campaign_id"] == camp.id
+    assert data["id"] == data["campaign_id"]
+
+
+def test_25_active_campaign_customer_context_authenticated_vs_unauthenticated(client: TestClient, db: Session, customers: dict, settings: Settings):
+    """Gap 2 Regression: GET /api/v1/market/campaigns/active must reflect user context when authenticated."""
+    for c in list(db.scalars(select(Campaign))):
+        db.delete(c)
+    db.commit()
+
+    now = datetime.now(timezone.utc)
+    camp = Campaign(
+        title="Active User Context Campaign",
+        status=CampaignStatus.ACTIVE.value,
+        starts_at=now - timedelta(days=1),
+        ends_at=now + timedelta(days=5),
+    )
+    db.add(camp)
+    db.commit()
+    db.refresh(camp)
+
+    # Award tickets to customer A
+    db.add(CampaignParticipant(campaign_id=camp.id, user_id=customers["a"].id, total_tickets=15))
+    db.commit()
+
+    # 1. Unauthenticated request (no Bearer token) -> customer is None
+    unauth_resp = client.get("/api/v1/market/campaigns/active")
+    assert unauth_resp.status_code == 200
+    unauth_data = unauth_resp.json()
+    assert unauth_data["campaign"] is not None
+    assert unauth_data["campaign"]["user_tickets"] == 0
+    assert unauth_data["won_prizes"] == []
+
+    # 2. Authenticated request (with Bearer token) -> customer context present
+    auth_resp = client.get("/api/v1/market/campaigns/active", headers=_auth_header(customers["a"], settings))
+    assert auth_resp.status_code == 200
+    auth_data = auth_resp.json()
+    assert auth_data["campaign"] is not None
+    assert auth_data["campaign"]["user_tickets"] == 15
+    assert auth_data["campaign"]["id"] == camp.id
+
+
+def test_26_campaign_ends_at_timezone_and_expiration_behavior(client: TestClient, db: Session, customers: dict, settings: Settings):
+    """Verify timezone behavior for aware/naive ends_at, active campaigns, and expired campaigns."""
+    now_utc = datetime.now(timezone.utc)
+
+    # 1. Active campaign with timezone-aware ends_at
+    camp_aware = Campaign(
+        title="Aware Ends At Active",
+        status=CampaignStatus.ACTIVE.value,
+        starts_at=now_utc - timedelta(days=1),
+        ends_at=now_utc + timedelta(hours=2),
+    )
+    db.add(camp_aware)
+
+    # 2. Active campaign with timezone-naive ends_at (simulating naive DB driver representation)
+    now_naive = now_utc.replace(tzinfo=None)
+    camp_naive = Campaign(
+        title="Naive Ends At Active",
+        status=CampaignStatus.ACTIVE.value,
+        starts_at=now_naive - timedelta(days=1),
+        ends_at=now_naive + timedelta(hours=2),
+    )
+    db.add(camp_naive)
+
+    # 3. Expired campaign (ends_at in past)
+    camp_expired = Campaign(
+        title="Expired Campaign",
+        status=CampaignStatus.ENDED.value,
+        starts_at=now_utc - timedelta(days=10),
+        ends_at=now_utc - timedelta(days=1),
+    )
+    db.add(camp_expired)
+
+    db.commit()
+    db.refresh(camp_aware)
+    db.refresh(camp_naive)
+    db.refresh(camp_expired)
+
+    headers = _auth_header(customers["a"], settings)
+
+    # Test aware active campaign
+    resp_aware = client.get(f"/api/v1/market/campaigns/{camp_aware.id}", headers=headers)
+    assert resp_aware.status_code == 200
+    assert resp_aware.json()["remaining_seconds"] > 0
+
+    # Test naive active campaign (must not crash with TypeError)
+    resp_naive = client.get(f"/api/v1/market/campaigns/{camp_naive.id}", headers=headers)
+    assert resp_naive.status_code == 200
+    assert resp_naive.json()["remaining_seconds"] > 0
+
+    # Test expired campaign (must return 0 remaining_seconds)
+    resp_expired = client.get(f"/api/v1/market/campaigns/{camp_expired.id}", headers=headers)
+    assert resp_expired.status_code == 200
+    assert resp_expired.json()["remaining_seconds"] == 0

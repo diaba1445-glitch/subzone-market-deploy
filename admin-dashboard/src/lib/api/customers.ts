@@ -45,6 +45,7 @@ export interface WalletAdjustmentRequest {
   adjustment_type: "credit" | "debit";
   amount: number;
   reason: string;
+  idempotency_key?: string | null;
   reference?: string | null;
 }
 
@@ -60,17 +61,89 @@ export interface WalletAdjustmentResult {
   created_at: string;
 }
 
+export interface BackendWalletAdjustmentResponse {
+  wallet_id: number;
+  customer_id: number;
+  transaction_id: number;
+  amount: string | number;
+  new_balance: string | number;
+  currency: string;
+  adjustment_type: string;
+  reason: string;
+  adjusted_at: string;
+}
+
+export async function creditCustomerWallet(
+  walletId: number,
+  payload: { amount: number; reason: string; idempotency_key?: string | null }
+): Promise<BackendWalletAdjustmentResponse> {
+  return apiClient<BackendWalletAdjustmentResponse>(`/api/v1/admin/wallets/${walletId}/credit`, {
+    method: "POST",
+    body: {
+      amount: payload.amount,
+      reason: payload.reason.trim(),
+      ...(payload.idempotency_key ? { idempotency_key: payload.idempotency_key } : {}),
+    },
+  });
+}
+
+export async function debitCustomerWallet(
+  walletId: number,
+  payload: { amount: number; reason: string; idempotency_key?: string | null }
+): Promise<BackendWalletAdjustmentResponse> {
+  return apiClient<BackendWalletAdjustmentResponse>(`/api/v1/admin/wallets/${walletId}/debit`, {
+    method: "POST",
+    body: {
+      amount: payload.amount,
+      reason: payload.reason.trim(),
+      ...(payload.idempotency_key ? { idempotency_key: payload.idempotency_key } : {}),
+    },
+  });
+}
+
 export async function adminAdjustWallet(
   customerId: number,
-  payload: WalletAdjustmentRequest
+  payload: WalletAdjustmentRequest,
+  walletId?: number
 ): Promise<WalletAdjustmentResult> {
-  return apiClient<WalletAdjustmentResult>(
-    `/api/v1/admin/customers/${customerId}/wallet/adjust`,
-    {
-      method: "POST",
-      body: payload,
-    }
-  );
+  let targetWalletId = walletId;
+  if (!targetWalletId) {
+    const walletDetail = await getCustomerWallet(customerId);
+    targetWalletId = walletDetail?.wallet?.id;
+  }
+
+  if (!targetWalletId) {
+    throw new Error("Customer does not have an active wallet to adjust.");
+  }
+
+  const endpointAction = payload.adjustment_type === "credit" ? "credit" : "debit";
+  const body = {
+    amount: payload.amount,
+    reason: payload.reason.trim(),
+    ...(payload.idempotency_key ? { idempotency_key: payload.idempotency_key } : {}),
+  };
+
+  const res = endpointAction === "credit"
+    ? await creditCustomerWallet(targetWalletId, body)
+    : await debitCustomerWallet(targetWalletId, body);
+
+  const numAmount = Number(res.amount);
+  const numNewBalance = Number(res.new_balance);
+  const numBefore = payload.adjustment_type === "credit"
+    ? numNewBalance - numAmount
+    : numNewBalance + numAmount;
+
+  return {
+    wallet_id: res.wallet_id,
+    customer_id: res.customer_id,
+    adjustment_type: payload.adjustment_type,
+    amount: numAmount,
+    balance_before: numBefore,
+    balance_after: numNewBalance,
+    reason: res.reason,
+    reference: String(res.transaction_id),
+    created_at: res.adjusted_at,
+  };
 }
 
 export async function getCustomerNotificationSettings(): Promise<CustomerNotificationSettings> {
