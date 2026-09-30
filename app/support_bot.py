@@ -28,12 +28,13 @@ import logging
 from typing import Any
 
 import httpx
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.exc import DBAPIError  # exposes orig for pgcode
 
 from .config import Settings
 from .db import SessionLocal
-from .models import SupportConversation
+from .models import SupportConversation, SupportMessage
 from .services.support import SupportService
 
 logger = logging.getLogger(__name__)
@@ -494,19 +495,20 @@ class SupportBot:
         message_id: int = message.get("message_id", 0)
         reply_to = message.get("reply_to_message") or {}
         replied_msg_id: int | None = reply_to.get("message_id")
+        thread_id: int | None = message.get("message_thread_id")
 
         if text.lower() == "/close":
             if not self._is_support_admin(user_id):
                 logger.info("support_close_unauthorized: user_id=%s", user_id)
                 return
-            self._handle_admin_close(message, user, chat_id)
-            return
-
-        if replied_msg_id is not None and self._is_support_admin(user_id):
-            self._handle_admin_reply(message, user, chat_id, replied_msg_id, message_id)
+            self._handle_admin_close(message, user, chat_id, thread_id)
             return
 
         if not self._is_support_admin(user_id):
+            return
+
+        if replied_msg_id is not None or thread_id is not None:
+            self._handle_admin_reply(message, user, chat_id, replied_msg_id, message_id, thread_id)
             return
 
     def _handle_admin_reply(
@@ -514,14 +516,18 @@ class SupportBot:
         message: dict[str, Any],
         user: dict[str, Any],
         support_chat_id: int,
-        replied_msg_id: int,
+        replied_msg_id: int | None,
         admin_msg_id: int,
+        thread_id: int | None = None,
     ) -> None:
         """Relay an admin reply to the correct customer.
 
-        Routing uses the (support_chat_id, support_message_id) DB mapping.
-        Topic ID is NOT used for customer identification — only for sending
-        error messages back into the correct topic.
+        Routing strategy:
+        1. Exact message mapping: looks up (support_chat_id, support_message_id) in SupportMessage.
+           Supports replies to both inbound customer messages and outbound admin messages.
+        2. Forum Topic thread fallback: if replying within a forum topic (thread_id is set) and
+           the replied-to message is not mapped (e.g. topic header, root topic creation message,
+           or direct topic message), resolves the conversation linked to that topic.
         """
         admin_id: int = user["id"]
 
@@ -529,19 +535,44 @@ class SupportBot:
         should_close = self.db_factory is SessionLocal
         try:
             svc = SupportService(db)
-            mapping = svc.get_mapping_by_support_message(support_chat_id, replied_msg_id)
+            customer_id: int | None = None
+            conv: SupportConversation | None = None
 
-            if not mapping:
-                logger.info(
-                    "support_reply_no_mapping: chat=%s msg=%s admin=%s",
-                    support_chat_id, replied_msg_id, admin_id,
+            if replied_msg_id is not None:
+                mapping = svc.get_mapping_by_support_message(support_chat_id, replied_msg_id)
+                if not mapping:
+                    mapping = db.scalar(
+                        select(SupportMessage)
+                        .where(
+                            SupportMessage.support_chat_id == support_chat_id,
+                            SupportMessage.support_message_id == replied_msg_id,
+                        )
+                        .limit(1)
+                    )
+                if mapping:
+                    customer_id = mapping.customer_telegram_id
+                    conv = db.get(SupportConversation, mapping.conversation_id)
+
+            if conv is None and thread_id is not None:
+                conv = db.scalar(
+                    select(SupportConversation)
+                    .where(
+                        SupportConversation.support_topic_id == thread_id,
+                    )
+                    .order_by(SupportConversation.created_at.desc())
+                    .limit(1)
                 )
-                return  # silently ignore replies to headers/notes
+                if conv:
+                    customer_id = conv.customer_telegram_id
 
-            customer_id = mapping.customer_telegram_id
-            conv = db.get(SupportConversation, mapping.conversation_id)
+            if not conv or not customer_id:
+                logger.info(
+                    "support_reply_no_mapping: chat=%s msg=%s thread=%s admin=%s",
+                    support_chat_id, replied_msg_id, thread_id, admin_id,
+                )
+                return
 
-            if conv and conv.status == "CLOSED":
+            if conv.status == "CLOSED":
                 self._send_safe(
                     support_chat_id,
                     "⚠️ This conversation is already closed. The customer did not receive this message.\n\n"
@@ -568,13 +599,12 @@ class SupportBot:
                 )
                 return
 
-            if conv:
-                svc.record_outbound_message(
-                    conversation_id=conv.id,
-                    customer_telegram_id=customer_id,
-                    support_chat_id=support_chat_id,
-                    support_message_id=admin_msg_id,
-                )
+            svc.record_outbound_message(
+                conversation_id=conv.id,
+                customer_telegram_id=customer_id,
+                support_chat_id=support_chat_id,
+                support_message_id=admin_msg_id,
+            )
 
             # For media: send a "Support:" label so the customer knows the source
             customer_msg_id = customer_copy.get("message_id")
@@ -611,12 +641,16 @@ class SupportBot:
                 db.close()
 
     def _handle_admin_close(
-        self, message: dict[str, Any], user: dict[str, Any], support_chat_id: int
+        self,
+        message: dict[str, Any],
+        user: dict[str, Any],
+        support_chat_id: int,
+        thread_id: int | None = None,
     ) -> None:
         """Handle /close from an authorized support admin.
 
         Steps:
-          1. Resolve conversation from replied-to message mapping.
+          1. Resolve conversation from replied-to message mapping OR forum topic thread_id.
           2. Mark conversation CLOSED in DB.
           3. Rename Forum Topic to 🔒 ... (cosmetic only).
           4. Close/archive the Forum Topic via Telegram API.
@@ -632,28 +666,47 @@ class SupportBot:
         should_close = self.db_factory is SessionLocal
         try:
             svc = SupportService(db)
+            conv_id: int | None = None
 
-            if replied_msg_id is None:
+            if replied_msg_id is not None:
+                mapping = svc.get_mapping_by_support_message(support_chat_id, replied_msg_id)
+                if not mapping:
+                    mapping = db.scalar(
+                        select(SupportMessage)
+                        .where(
+                            SupportMessage.support_chat_id == support_chat_id,
+                            SupportMessage.support_message_id == replied_msg_id,
+                        )
+                        .limit(1)
+                    )
+                if mapping:
+                    conv_id = mapping.conversation_id
+
+            if conv_id is None and thread_id is not None:
+                conv_record = db.scalar(
+                    select(SupportConversation)
+                    .where(
+                        SupportConversation.support_topic_id == thread_id,
+                        SupportConversation.status == "OPEN",
+                    )
+                    .order_by(SupportConversation.created_at.desc())
+                    .limit(1)
+                )
+                if conv_record:
+                    conv_id = conv_record.id
+
+            if conv_id is None:
                 self._send_safe(
                     support_chat_id,
-                    "ℹ️ To close a conversation, reply to a customer's support message with /close.",
+                    "ℹ️ To close a conversation, send /close inside the customer's forum topic or reply to a customer message with /close.",
                     reply_to_message_id=message_id,
+                    message_thread_id=thread_id,
                 )
                 return
 
-            mapping = svc.get_mapping_by_support_message(support_chat_id, replied_msg_id)
-            if not mapping:
-                self._send_safe(
-                    support_chat_id,
-                    "⚠️ Could not find the conversation for this message. "
-                    "Make sure you are replying to a customer message, not a context header.",
-                    reply_to_message_id=message_id,
-                )
-                return
-
-            conv = svc.close_conversation(mapping.conversation_id, admin_id)
+            conv = svc.close_conversation(conv_id, admin_id)
             if conv is None:
-                self._send_safe(support_chat_id, "⚠️ Conversation not found.", reply_to_message_id=message_id)
+                self._send_safe(support_chat_id, "⚠️ Conversation not found.", reply_to_message_id=message_id, message_thread_id=thread_id)
                 return
 
             if conv.closed_at is None and conv.status == "CLOSED":
@@ -661,6 +714,7 @@ class SupportBot:
                     support_chat_id,
                     "ℹ️ This conversation was already closed.",
                     reply_to_message_id=message_id,
+                    message_thread_id=thread_id,
                 )
                 db.rollback()
                 return
@@ -669,7 +723,7 @@ class SupportBot:
 
             # Rename topic to 🔒 and close it
             if topic_id is not None:
-                ctx = svc.get_customer_context(mapping.customer_telegram_id)
+                ctx = svc.get_customer_context(conv.customer_telegram_id)
                 closed_name = self._build_topic_name(ctx, closed=True)
                 try:
                     self.client.edit_forum_topic(
@@ -694,7 +748,7 @@ class SupportBot:
                 message_thread_id=topic_id,
             )
 
-            customer_id = mapping.customer_telegram_id
+            customer_id = conv.customer_telegram_id
             try:
                 self.client.send_message(
                     chat_id=customer_id,
@@ -857,10 +911,8 @@ class SupportPollingWorker:
     """Async polling loop for the Support Bot.
 
     Mirrors TelegramPollingWorker in telegram.py.
-    This class is used exclusively by the standalone support_entrypoint.py
-    and MUST NOT be started from app/main.py (Store Bot lifespan).
-    Running two polling workers against the same token simultaneously
-    would cause update conflicts.
+    Can be run embedded inside FastAPI lifespan (single-container mode)
+    or as a standalone worker via support_entrypoint.py.
     """
 
     def __init__(self, settings: Settings) -> None:
@@ -881,7 +933,13 @@ class SupportPollingWorker:
                 )
                 for update in updates:
                     offset = int(update["update_id"]) + 1
-                    await asyncio.to_thread(self.bot.handle_update, update)
+                    try:
+                        await asyncio.to_thread(self.bot.handle_update, update)
+                    except Exception:
+                        logger.exception(
+                            "support_update_error: update_id=%s",
+                            update.get("update_id"),
+                        )
             except SupportApiError as poll_exc:
                 logger.error(
                     "support_polling_failed: exc_type=%s msg=%s",
@@ -892,6 +950,9 @@ class SupportPollingWorker:
                 await asyncio.sleep(5)
             except asyncio.CancelledError:
                 raise
+            except Exception:
+                logger.exception("support_polling_unexpected_error")
+                await asyncio.sleep(5)
 
     async def stop(self) -> None:
         self._stop.set()

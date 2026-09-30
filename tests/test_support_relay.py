@@ -15,7 +15,7 @@ Coverage:
 
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import create_engine
@@ -1534,3 +1534,193 @@ class TestForumTopicNameBuilding:
         bot = self._make_bot(db)
         ctx = {"telegram_id": 1, "username": "a" * 200, "recent_order_id": "X" * 200}
         assert len(bot._build_topic_name(ctx)) <= 128
+
+
+class TestForumTopicRoutingEnhancements:
+    """Tests for enhanced forum topic reply routing and lifecycle."""
+
+    def _make_bot(self, db):
+        client = MockSupportClient(forum=True)
+        settings = _make_settings()
+        bot = SupportBot(settings, client, db_factory=lambda: db)
+        return client, bot
+
+    def test_admin_reply_via_thread_id_without_reply_target(self, db):
+        """Typing directly in a customer's forum topic without replying to a message relays cleanly."""
+        client, bot = self._make_bot(db)
+        bot.handle_update(_make_customer_update(user_id=1001, chat_id=1001, message_id=1))
+        topic_id = client.topics_created[0]["message_thread_id"]
+
+        # Admin types in topic with message_thread_id but no reply_to_message
+        update = {
+            "update_id": 9001,
+            "message": {
+                "message_id": 501,
+                "from": {"id": 9999, "is_bot": False, "username": "admin"},
+                "chat": {"id": -10001, "type": "supergroup"},
+                "date": 1000005,
+                "text": "Hello, how can I assist you?",
+                "message_thread_id": topic_id,
+            },
+        }
+        bot.handle_update(update)
+
+        delivery = [c for c in client.copies if c["chat_id"] == 1001]
+        assert len(delivery) == 1
+        assert delivery[0]["original_message_id"] == 501
+
+    def test_admin_reply_to_topic_root_creation_message(self, db):
+        """Replying to the root forum_topic_created message (default in Telegram clients) relays cleanly."""
+        client, bot = self._make_bot(db)
+        bot.handle_update(_make_customer_update(user_id=1001, chat_id=1001, message_id=1))
+        topic_id = client.topics_created[0]["message_thread_id"]
+
+        update = {
+            "update_id": 9002,
+            "message": {
+                "message_id": 502,
+                "from": {"id": 9999, "is_bot": False, "username": "admin"},
+                "chat": {"id": -10001, "type": "supergroup"},
+                "date": 1000006,
+                "text": "Checking your order now.",
+                "message_thread_id": topic_id,
+                "reply_to_message": {
+                    "message_id": topic_id,
+                    "forum_topic_created": {"name": "Topic"},
+                },
+            },
+        }
+        bot.handle_update(update)
+
+        delivery = [c for c in client.copies if c["chat_id"] == 1001]
+        assert len(delivery) == 1
+        assert delivery[0]["original_message_id"] == 502
+
+    def test_admin_reply_to_outbound_admin_message(self, db):
+        """Replying to a previous admin message in the conversation relays cleanly."""
+        client, bot = self._make_bot(db)
+        bot.handle_update(_make_customer_update(user_id=1001, chat_id=1001, message_id=1))
+        topic_id = client.topics_created[0]["message_thread_id"]
+
+        # First admin reply
+        bot.handle_update({
+            "update_id": 9003,
+            "message": {
+                "message_id": 503,
+                "from": {"id": 9999, "is_bot": False, "username": "admin"},
+                "chat": {"id": -10001, "type": "supergroup"},
+                "date": 1000007,
+                "text": "First response",
+                "message_thread_id": topic_id,
+            },
+        })
+
+        # Second admin reply replying to first admin reply (msg 503 is OUTBOUND)
+        bot.handle_update({
+            "update_id": 9004,
+            "message": {
+                "message_id": 504,
+                "from": {"id": 9999, "is_bot": False, "username": "admin"},
+                "chat": {"id": -10001, "type": "supergroup"},
+                "date": 1000008,
+                "text": "Follow-up response",
+                "message_thread_id": topic_id,
+                "reply_to_message": {"message_id": 503},
+            },
+        })
+
+        delivery = [c for c in client.copies if c["chat_id"] == 1001]
+        assert len(delivery) == 2
+        assert delivery[1]["original_message_id"] == 504
+
+    def test_admin_close_via_thread_id_directly(self, db):
+        """Sending /close directly in a forum topic closes the conversation."""
+        client, bot = self._make_bot(db)
+        bot.handle_update(_make_customer_update(user_id=1001, chat_id=1001, message_id=1))
+        topic_id = client.topics_created[0]["message_thread_id"]
+
+        # /close in topic with no replied_to message
+        close_update = {
+            "update_id": 9005,
+            "message": {
+                "message_id": 505,
+                "from": {"id": 9999, "is_bot": False, "username": "admin"},
+                "chat": {"id": -10001, "type": "supergroup"},
+                "date": 1000009,
+                "text": "/close",
+                "message_thread_id": topic_id,
+            },
+        }
+        bot.handle_update(close_update)
+
+        assert topic_id in client.topics_closed
+        customer_notifications = [s for s in client.sent if s["chat_id"] == 1001]
+        assert any("closed" in s["text"].lower() for s in customer_notifications)
+
+    def test_admin_message_in_unrelated_thread_safely_ignored(self, db):
+        """Messages in topics not linked to any conversation (e.g. General) are ignored."""
+        client, bot = self._make_bot(db)
+        unrelated_update = {
+            "update_id": 9006,
+            "message": {
+                "message_id": 506,
+                "from": {"id": 9999, "is_bot": False, "username": "admin"},
+                "chat": {"id": -10001, "type": "supergroup"},
+                "date": 1000010,
+                "text": "General announcement in unrelated topic",
+                "message_thread_id": 999999,
+            },
+        }
+        bot.handle_update(unrelated_update)
+        assert len(client.copies) == 0
+
+
+class TestSupportLifespanIntegration:
+    """Tests for automatic embedded SupportPollingWorker startup in FastAPI lifespan."""
+
+    @pytest.mark.asyncio
+    async def test_lifespan_starts_support_worker_by_default(self):
+        from app.main import lifespan, app
+        settings = Settings(
+            telegram_bot_token="",
+            support_bot_token="test_support_token",
+            support_chat_id=-10001,
+            support_enabled=True,
+            support_standalone_worker=False,
+            auto_create_tables=False,
+        )
+
+        with (
+            patch("app.main.get_settings", return_value=settings),
+            patch("app.main.SupportPollingWorker") as mock_worker_cls,
+            patch("app.main.run_periodic_jobs", return_value=None),
+        ):
+            mock_worker = MagicMock()
+            mock_worker.run = AsyncMock()
+            mock_worker.stop = AsyncMock()
+            mock_worker_cls.return_value = mock_worker
+
+            async with lifespan(app):
+                assert mock_worker_cls.called
+                assert any(t.get_name() == "support-polling" for t in app.state.background_tasks)
+
+    @pytest.mark.asyncio
+    async def test_lifespan_skips_support_worker_when_standalone_enabled(self):
+        from app.main import lifespan, app
+        settings = Settings(
+            telegram_bot_token="",
+            support_bot_token="test_support_token",
+            support_chat_id=-10001,
+            support_enabled=True,
+            support_standalone_worker=True,  # standalone mode enabled
+            auto_create_tables=False,
+        )
+
+        with (
+            patch("app.main.get_settings", return_value=settings),
+            patch("app.main.SupportPollingWorker") as mock_worker_cls,
+            patch("app.main.run_periodic_jobs", return_value=None),
+        ):
+            async with lifespan(app):
+                assert not mock_worker_cls.called
+                assert not any(t.get_name() == "support-polling" for t in app.state.background_tasks)

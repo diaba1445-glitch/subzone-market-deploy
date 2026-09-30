@@ -118,6 +118,10 @@ class Settings(BaseSettings):
     support_chat_id: Any = Field(default=0)
     support_admin_ids: Any = Field(default_factory=list)
     support_enabled: bool = True
+    # When False (default), the Support Bot polling worker is automatically run inside FastAPI lifespan
+    # (single-process mode, ideal for Railway / local dev). Set to True only when running
+    # a dedicated separate container for `python -m app.support_entrypoint` to prevent 409 conflicts.
+    support_standalone_worker: bool = False
 
     # ---- Purchase Notification configuration ----
     # Optional override: use a different chat for purchase notifications.

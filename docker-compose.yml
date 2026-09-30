@@ -4,6 +4,7 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: sqlite:////app/data/subzone.db
+      SUPPORT_STANDALONE_WORKER: "true"
     ports:
       - "8000:8000"
     volumes:

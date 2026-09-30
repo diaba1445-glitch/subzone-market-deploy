@@ -41,6 +41,7 @@ from .jobs import run_periodic_jobs
 from .logging_config import configure_logging
 from .security import RateLimiter
 from .services.admin_auth import bootstrap_admin_user
+from .support_bot import SupportPollingWorker
 from .telegram import TelegramPollingWorker, configure_bot_commands
 
 
@@ -94,6 +95,7 @@ async def lifespan(app: FastAPI):
     stop_event = asyncio.Event()
     tasks: list[asyncio.Task] = []
     telegram_worker: TelegramPollingWorker | None = None
+    support_worker: SupportPollingWorker | None = None
 
     if settings.telegram_bot_token:
         # Bootstrap command menus & chat menu button once at startup
@@ -105,6 +107,20 @@ async def lifespan(app: FastAPI):
     if settings.telegram_bot_token and settings.telegram_mode == "polling":
         telegram_worker = TelegramPollingWorker(settings)
         tasks.append(asyncio.create_task(telegram_worker.run(), name="telegram-polling"))
+
+    if (
+        settings.support_enabled
+        and settings.support_bot_token
+        and settings.support_chat_id
+        and not settings.support_standalone_worker
+    ):
+        try:
+            support_worker = SupportPollingWorker(settings)
+            tasks.append(asyncio.create_task(support_worker.run(), name="support-polling"))
+            _log.info("Support bot polling worker started in FastAPI lifespan")
+        except Exception:
+            _log.exception("Failed to start support bot polling worker in FastAPI lifespan")
+
     tasks.append(asyncio.create_task(run_periodic_jobs(settings, stop_event), name="periodic-jobs"))
     app.state.background_tasks = tasks
     try:
@@ -113,6 +129,8 @@ async def lifespan(app: FastAPI):
         stop_event.set()
         if telegram_worker:
             await telegram_worker.stop()
+        if support_worker:
+            await support_worker.stop()
         for task in tasks:
             task.cancel()
         if tasks:
