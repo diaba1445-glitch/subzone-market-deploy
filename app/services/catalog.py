@@ -182,7 +182,6 @@ class CatalogService:
     def list_products(self, category_id: int | None = None) -> list[Product]:
         query = select(Product).where(
             Product.is_active.is_(True),
-            Product.availability.is_(True),
             Product.store_visible.is_(True),
         ).order_by(Product.display_order.asc(), Product.id.asc())
         if category_id is not None:

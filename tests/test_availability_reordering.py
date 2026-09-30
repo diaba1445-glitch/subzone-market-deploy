@@ -661,3 +661,33 @@ def test_mixed_provider_catalog_availability_reordering(db, settings):
 
     result = reorder_by_availability(prods, capacities)
     assert [p.name for p in result] == ["IX Available", "RS Available", "RS Out Of Stock", "IX Out Of Stock"]
+
+
+def test_catalog_service_list_products_includes_store_visible_unavailable_products(db, settings):
+    """CatalogService.list_products includes visible products with availability=False and excludes hidden."""
+    cat, prods, user = _seed_telegram_test_catalog(db, count=4)
+    # prods[1] is marked availability=False, but store_visible=True
+    prods[1].availability = False
+    # prods[2] is marked store_visible=False (hidden)
+    prods[2].store_visible = False
+    db.commit()
+
+    catalog = CatalogService(db, settings=settings)
+    listed = catalog.list_products(cat.id)
+    listed_ids = [p.id for p in listed]
+
+    # Product 1 (availability=False, store_visible=True) MUST be included
+    assert prods[1].id in listed_ids
+    # Product 2 (store_visible=False) MUST be excluded
+    assert prods[2].id not in listed_ids
+
+    # When passed to reorder_by_availability, unavailable product is partitioned to the bottom
+    capacities = {
+        prods[0].id: _make_capacity(prods[0].id, available_qty=5),
+        prods[1].id: _make_capacity(prods[1].id, available_qty=0),
+        prods[3].id: _make_capacity(prods[3].id, available_qty=5),
+    }
+    reordered = reorder_by_availability(listed, capacities)
+    reordered_ids = [p.id for p in reordered]
+    assert reordered_ids == [prods[0].id, prods[3].id, prods[1].id]
+

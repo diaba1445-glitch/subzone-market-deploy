@@ -492,7 +492,6 @@ def get_market_categories(
         select(Product.category_id, func.count(Product.id))
         .where(
             Product.is_active.is_(True),
-            Product.availability.is_(True),
             Product.store_visible.is_(True),
         )
         .group_by(Product.category_id)
@@ -531,7 +530,6 @@ def get_market_products(
         select(Product)
         .where(
             Product.is_active.is_(True),
-            Product.availability.is_(True),
             Product.store_visible.is_(True),
         )
         .order_by(Product.display_order.asc(), Product.id.asc())
@@ -558,7 +556,7 @@ def get_market_products(
     for p in products:
         cap = capacities.get(p.id)
         in_stock = cap.is_purchasable if cap else p.availability
-        avail_qty = cap.effective_quantity if cap else 10
+        avail_qty = cap.effective_quantity if cap else (10 if in_stock else 0)
         effective_price = resolve_final_price(p)
 
         meta = p.product_metadata or {}
@@ -627,7 +625,7 @@ def get_market_product_details(
     effective_svc = EffectiveCapacityService(db, settings)
     cap = effective_svc.get_effective_capacity(product, live=False)
     in_stock = cap.is_purchasable if cap else product.availability
-    avail_qty = cap.effective_quantity if cap else 99
+    avail_qty = cap.effective_quantity if cap else (99 if in_stock else 0)
     effective_price = resolve_final_price(product)
 
     meta = product.product_metadata or {}

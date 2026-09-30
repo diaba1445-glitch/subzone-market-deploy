@@ -554,3 +554,72 @@ def test_referral_link_uses_valid_bot_username_never_numeric_token_prefix(client
     acc = account_resp.json()
     assert acc["referral_link"] == "https://t.me/SubZonemarket_bot?start=ref_1042835341"
     assert "8824940430" not in acc["referral_link"].split("?")[0]
+
+
+def test_market_products_includes_unavailable_store_visible_products(client, market_db: Session):
+    """Verify active + store_visible products with availability=False appear as sold out at the bottom."""
+    test_client, settings = client
+
+    # Seed an active + store-visible product with availability=False
+    prod_unavail = Product(
+        id=99,
+        provider_id=1,
+        supplier_product_id="unavail-item-99",
+        name="ChatGPT Plus 1 Month",
+        category_id=1,
+        supplier_cost=Decimal("100.00"),
+        customer_price=Decimal("250.00"),
+        currency="EGP",
+        availability=False,  # Out of stock at source bot
+        store_visible=True,  # Operator made it visible
+        is_active=True,
+        display_order=5,  # Lower display_order than prod1 (10) and prod2 (20)
+    )
+    market_db.add(prod_unavail)
+    market_db.commit()
+
+    # 1 & 5. Verify category product count includes visible products regardless of availability
+    cat_resp = test_client.get("/api/v1/market/categories")
+    assert cat_resp.status_code == 200
+    cats = cat_resp.json()
+    ai_cat = next(c for c in cats if c["id"] == 1)
+    assert ai_cat["products_count"] == 2  # prod1 (available) + prod_unavail (unavailable but visible)
+
+    # 1 & 2. Product is returned by customer market API, marked in_stock=False, available_quantity=0
+    resp = test_client.get("/api/v1/market/products")
+    assert resp.status_code == 200
+    prods = resp.json()
+    unavail_item = next((p for p in prods if p["id"] == 99), None)
+    assert unavail_item is not None
+    assert unavail_item["in_stock"] is False
+    assert unavail_item["available_quantity"] == 0
+
+    # 3. Placed after available products despite lower display_order (5 vs 10, 20)
+    item_ids = [p["id"] for p in prods]
+    assert item_ids.index(1) < item_ids.index(99)
+    assert item_ids.index(2) < item_ids.index(99)
+
+    # 4. Cannot be purchased through checkout
+    init_data = _build_valid_init_data(settings.telegram_bot_token, user_id=883322)
+    auth_resp = test_client.post("/api/v1/market/auth/telegram", json={"init_data": init_data})
+    token = auth_resp.json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    checkout_resp = test_client.post(
+        "/api/v1/market/checkout",
+        headers=headers,
+        json={"product_id": 99, "quantity": 1, "wallet_method": "vf_cash", "wallet_number": "01012345678"},
+    )
+    assert checkout_resp.status_code == 400
+    assert "currently unavailable" in checkout_resp.json().get("detail", "").lower()
+
+    # 7. stock_override behavior: setting stock_override overrides in_stock and avail_qty
+    prod_unavail.product_metadata = {"stock_override": 7}
+    market_db.commit()
+
+    resp_override = test_client.get("/api/v1/market/products")
+    prods_override = resp_override.json()
+    override_item = next(p for p in prods_override if p["id"] == 99)
+    assert override_item["in_stock"] is True
+    assert override_item["available_quantity"] == 7
+
