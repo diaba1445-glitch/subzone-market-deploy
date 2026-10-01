@@ -1344,7 +1344,7 @@ class NewUserWelcomeConfig(Base):
     SINGLETON_ID: int = 1
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
-    is_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     message_text: Mapped[str] = mapped_column(Text, nullable=False)
     image_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     button_text: Mapped[str | None] = mapped_column(String(100), nullable=True)

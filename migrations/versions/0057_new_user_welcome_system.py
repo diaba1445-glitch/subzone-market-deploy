@@ -65,7 +65,11 @@ def upgrade() -> None:
                 )
             # CRITICAL: Existing users MUST NOT receive the welcome message retroactively.
             # Mark all existing user records as seen = TRUE.
-            conn.execute(sa.text("UPDATE users SET new_user_welcome_seen = 1"))
+            users_table = sa.table(
+                "users",
+                sa.column("new_user_welcome_seen", sa.Boolean),
+            )
+            conn.execute(users_table.update().values(new_user_welcome_seen=True))
 
     # 2. Create new_user_welcome_configs singleton table
     if "new_user_welcome_configs" not in existing_tables:
@@ -75,7 +79,7 @@ def upgrade() -> None:
             sa.Column(
                 "is_enabled",
                 sa.Boolean(),
-                server_default="0",
+                server_default=sa.false(),
                 nullable=False,
             ),
             sa.Column("message_text", sa.Text(), nullable=False),
