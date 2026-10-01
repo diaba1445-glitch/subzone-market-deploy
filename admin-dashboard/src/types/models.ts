@@ -719,6 +719,35 @@ export interface BroadcastDraftsListResponse {
   page_size: number;
 }
 
+export interface NewUserWelcomeConfig {
+  id: number;
+  is_enabled: boolean;
+  message_text: string;
+  image_url: string | null;
+  button_text: string | null;
+  button_url: string | null;
+  created_at: string;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface NewUserWelcomeUpdateRequest {
+  is_enabled?: boolean;
+  message_text?: string;
+  image_url?: string | null;
+  clear_image?: boolean;
+  button_text?: string | null;
+  button_url?: string | null;
+  clear_button?: boolean;
+}
+
+export interface NewUserWelcomeTestResponse {
+  success: boolean;
+  test_sent_to: number;
+  has_image: boolean;
+  warning?: string | null;
+}
+
 
 // ----------------------------------------------------------------------------
 // Promo Codes & Coupons

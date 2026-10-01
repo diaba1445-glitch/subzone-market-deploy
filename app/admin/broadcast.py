@@ -26,9 +26,10 @@ from sqlalchemy.orm import Session
 from ..admin_dependencies import get_current_admin
 from ..config import Settings, get_settings
 from ..db import get_db
-from ..models import AdminAuditLog, AdminUser, BroadcastDraft, BroadcastPreset, Product, User
+from ..models import AdminAuditLog, AdminUser, BroadcastDraft, BroadcastPreset, NewUserWelcomeConfig, Product, User
 from ..services.admin_audit import log_admin_audit
 from ..services.broadcast_draft_service import BroadcastDraftService
+from ..services.welcome_service import WelcomeService
 from ..telegram import TelegramApiError, TelegramClient
 
 logger = logging.getLogger(__name__)
@@ -156,6 +157,37 @@ class BroadcastDraftsListResponse(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class NewUserWelcomeConfigResponse(BaseModel):
+    id: int
+    is_enabled: bool
+    message_text: str
+    image_url: str | None
+    button_text: str | None
+    button_url: str | None
+    created_at: datetime
+    updated_at: datetime
+    updated_by: str
+
+
+class NewUserWelcomeUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    is_enabled: bool | None = None
+    message_text: str | None = None
+    image_url: str | None = None
+    clear_image: bool = False
+    button_text: str | None = None
+    button_url: str | None = None
+    clear_button: bool = False
+
+
+class NewUserWelcomeTestResponse(BaseModel):
+    success: bool
+    test_sent_to: int
+    has_image: bool
+    warning: str | None = None
 
 
 
@@ -808,4 +840,112 @@ def dismiss_broadcast_draft(
         ip_address=_get_client_ip(request),
     )
     return _enrich_draft(draft, db)
+
+
+# ---------------------------------------------------------------------------
+# New User Welcome Endpoints
+# ---------------------------------------------------------------------------
+
+
+@router.get("/welcome", response_model=NewUserWelcomeConfigResponse, summary="Get New User Welcome message configuration")
+def get_new_user_welcome_config(
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> NewUserWelcomeConfigResponse:
+    """Retrieve current New User Welcome configuration (singleton)."""
+    svc = WelcomeService(db)
+    cfg = svc.get_config()
+    return NewUserWelcomeConfigResponse(
+        id=cfg.id,
+        is_enabled=cfg.is_enabled,
+        message_text=cfg.message_text,
+        image_url=cfg.image_url,
+        button_text=cfg.button_text,
+        button_url=cfg.button_url,
+        created_at=cfg.created_at,
+        updated_at=cfg.updated_at,
+        updated_by=cfg.updated_by,
+    )
+
+
+@router.put("/welcome", response_model=NewUserWelcomeConfigResponse, summary="Update New User Welcome message configuration")
+def update_new_user_welcome_config(
+    body: NewUserWelcomeUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> NewUserWelcomeConfigResponse:
+    """Update welcome toggle, message HTML, image reference, or optional button."""
+    svc = WelcomeService(db)
+    try:
+        cfg = svc.update_config(
+            is_enabled=body.is_enabled,
+            message_text=body.message_text,
+            image_url=body.image_url,
+            clear_image=body.clear_image,
+            button_text=body.button_text,
+            button_url=body.button_url,
+            clear_button=body.clear_button,
+            admin_user=admin,
+            client_ip=_get_client_ip(request),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    return NewUserWelcomeConfigResponse(
+        id=cfg.id,
+        is_enabled=cfg.is_enabled,
+        message_text=cfg.message_text,
+        image_url=cfg.image_url,
+        button_text=cfg.button_text,
+        button_url=cfg.button_url,
+        created_at=cfg.created_at,
+        updated_at=cfg.updated_at,
+        updated_by=cfg.updated_by,
+    )
+
+
+@router.post("/welcome/test", response_model=NewUserWelcomeTestResponse, summary="Send test welcome message to admin Telegram")
+def send_new_user_welcome_test(
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> NewUserWelcomeTestResponse:
+    """Dispatch exact configured welcome message to Admin Telegram account without affecting customer records."""
+    target_tg_id = _get_admin_target_tg_id(admin, settings)
+    svc = WelcomeService(db)
+    try:
+        res = svc.send_test(target_telegram_user_id=target_tg_id, settings=settings)
+        return NewUserWelcomeTestResponse(
+            success=True,
+            test_sent_to=target_tg_id,
+            has_image=res.get("has_image", False),
+            warning=res.get("warning"),
+        )
+    except Exception as exc:
+        logger.error("welcome_test_delivery_failed: target=%s exc=%s", target_tg_id, exc, exc_info=True)
+        raise HTTPException(status_code=502, detail=f"Failed to deliver test message to Telegram: {exc}")
+
+
+@router.post("/welcome/reset", response_model=NewUserWelcomeConfigResponse, summary="Reset New User Welcome message to canonical default")
+def reset_new_user_welcome_config(
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> NewUserWelcomeConfigResponse:
+    """Reset welcome message and image back to canonical defaults."""
+    svc = WelcomeService(db)
+    cfg = svc.reset_config(admin_user=admin, client_ip=_get_client_ip(request))
+    return NewUserWelcomeConfigResponse(
+        id=cfg.id,
+        is_enabled=cfg.is_enabled,
+        message_text=cfg.message_text,
+        image_url=cfg.image_url,
+        button_text=cfg.button_text,
+        button_url=cfg.button_url,
+        created_at=cfg.created_at,
+        updated_at=cfg.updated_at,
+        updated_by=cfg.updated_by,
+    )
 

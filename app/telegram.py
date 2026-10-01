@@ -238,6 +238,17 @@ class TelegramClient:
                 except Exception as err:
                     logger.warning("Failed resolving upload asset %s: %s", subpath, err)
 
+            # 1b. Check if photo references static assets directory
+            if photo_bytes is None and ("/assets/" in clean_photo or clean_photo.startswith("assets/")):
+                subpath = clean_photo.split("assets/")[-1].split("?")[0].lstrip("/\\")
+                asset_path = Path("assets") / subpath
+                if asset_path.exists():
+                    try:
+                        photo_bytes = asset_path.read_bytes()
+                        photo_filename, photo_mime = _detect_image_mime(asset_path.name, photo_bytes)
+                    except Exception as asset_err:
+                        logger.warning("Failed reading asset %s: %s", subpath, asset_err)
+
             # 2. If not found locally and is HTTP URL, attempt to prefetch directly
             if photo_bytes is None and (clean_photo.startswith("http://") or clean_photo.startswith("https://")):
                 try:
@@ -667,6 +678,30 @@ class TelegramBot:
                 return resolve_lang(lang_code)
         return "en"
 
+    def _maybe_send_new_user_welcome(self, db: Any, chat_id: int, user: dict) -> None:
+        """Deliver configurable welcome message to eligible first-time bot users.
+
+        Safe against duplicate delivery, concurrent requests, and delivery failures.
+        Does NOT block or abort existing /start flow if sending fails.
+        """
+        try:
+            from .services.welcome_service import WelcomeService
+            svc = WelcomeService(db)
+            svc.maybe_send_welcome(
+                chat_id=chat_id,
+                user_dict=user,
+                client=self.client,
+                settings=self.settings,
+            )
+        except Exception as exc:
+            logger.error(
+                "new_user_welcome_hook_failed: chat_id=%s user_id=%s exc=%s",
+                chat_id,
+                user.get("id"),
+                exc,
+                exc_info=True,
+            )
+
     def _handle_command(self, db, chat_id: int, user: dict, text: str) -> None:
         uid = user["id"]
         parts = text.split()
@@ -686,12 +721,16 @@ class TelegramBot:
         if cmd in {"/market", "/app"}:
             self._show_market_miniapp(chat_id, db, user=user)
         elif cmd in {"/start", "/store", "/menu", "/home", "/cancel"}:
-            if cmd == "/start" and len(parts) > 1 and parts[1].startswith("ref_"):
-                self._handle_referral_start(db, chat_id, user, parts[1])
-            elif cmd == "/start" and len(parts) > 1 and (parts[1].startswith("prod_") or parts[1].startswith("product_")):
-                clean_id = parts[1].split("_", 1)[1]
-                if clean_id.isdigit():
-                    self._show_deep_link_product(chat_id, db, int(clean_id), user=user)
+            if cmd == "/start":
+                self._maybe_send_new_user_welcome(db, chat_id, user)
+                if len(parts) > 1 and parts[1].startswith("ref_"):
+                    self._handle_referral_start(db, chat_id, user, parts[1])
+                elif len(parts) > 1 and (parts[1].startswith("prod_") or parts[1].startswith("product_")):
+                    clean_id = parts[1].split("_", 1)[1]
+                    if clean_id.isdigit():
+                        self._show_deep_link_product(chat_id, db, int(clean_id), user=user)
+                    else:
+                        self._show_store(chat_id, db, user=user)
                 else:
                     self._show_store(chat_id, db, user=user)
             else:

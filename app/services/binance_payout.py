@@ -87,6 +87,7 @@ class PayoutParseResult:
         "system_status", "batch_status", "item_status",
         "accepted_at", "confirmed_at", "failed_at",
         "actual_fee_usdt", "error_code", "error_message",
+        "binance_order_id",
     )
 
     def __init__(
@@ -100,16 +101,18 @@ class PayoutParseResult:
         actual_fee_usdt: Decimal | None = None,
         error_code: str | None = None,
         error_message: str | None = None,
+        binance_order_id: str | None = None,
     ) -> None:
-        self.system_status   = system_status
-        self.batch_status    = batch_status
-        self.item_status     = item_status
-        self.accepted_at     = accepted_at
-        self.confirmed_at    = confirmed_at
-        self.failed_at       = failed_at
-        self.actual_fee_usdt = actual_fee_usdt
-        self.error_code      = error_code
-        self.error_message   = error_message
+        self.system_status    = system_status
+        self.batch_status     = batch_status
+        self.item_status      = item_status
+        self.accepted_at      = accepted_at
+        self.confirmed_at     = confirmed_at
+        self.failed_at        = failed_at
+        self.actual_fee_usdt  = actual_fee_usdt
+        self.error_code       = error_code
+        self.error_message    = error_message
+        self.binance_order_id = binance_order_id
 
 
 class BinancePayoutService:
@@ -136,6 +139,7 @@ class BinancePayoutService:
         order: Order,
         reservation: FinancialReservation,
         provider: "Provider",
+        recipient_uid_override: str | None = None,
     ) -> BinancePayoutAttempt:
         """Initiate a JIT payout. Returns the attempt after applying outcome."""
         # Check idempotency first: if an active attempt already exists, return it.
@@ -177,6 +181,7 @@ class BinancePayoutService:
             request_id=request_id,
             merchant_send_id=merchant_send_id,
             now=now,
+            recipient_uid_override=recipient_uid_override,
         )
 
         attempt.initiated_at = datetime.now(UTC)
@@ -324,6 +329,7 @@ class BinancePayoutService:
         order: Order,
         reservation: FinancialReservation,
         provider: "Provider",
+        recipient_uid_override: str | None = None,
     ) -> None:
         if not self._settings.binance_payout_is_configured():
             raise BinancePayoutNotConfiguredError(
@@ -340,7 +346,7 @@ class BinancePayoutService:
         if not getattr(provider, "is_active", False):
             raise BinancePayoutPreflightError(f"Provider slug='{slug}' is inactive.")
 
-        binance_uid = (getattr(provider, "binance_uid", None) or "").strip()
+        binance_uid = (recipient_uid_override or getattr(provider, "binance_uid", None) or "").strip()
         if not binance_uid:
             raise BinancePayoutPreflightError(
                 f"Provider slug='{slug}' has no binance_uid configured."
@@ -395,6 +401,7 @@ class BinancePayoutService:
         request_id: str,
         merchant_send_id: str,
         now: datetime,
+        recipient_uid_override: str | None = None,
     ) -> BinancePayoutAttempt:
         """Write-ahead transaction: lock, set payout_locked, INSERT attempt, COMMIT."""
         locked_order = self._db.scalar(
@@ -434,7 +441,11 @@ class BinancePayoutService:
             self._db.rollback()
             return existing
 
-        binance_uid = (getattr(provider, "binance_uid", None) or "").strip()
+        binance_uid = (
+            recipient_uid_override
+            or getattr(provider, "binance_uid", None)
+            or ""
+        ).strip()
         locked_res.payout_locked = True
 
         attempt = BinancePayoutAttempt(
@@ -550,10 +561,22 @@ class BinancePayoutService:
 
         data         = raw_response.get("data") or {}
         inner_status = str(data.get("status", "")).upper()
+
+        init_order_id: str | None = None
+        items = data.get("transferDetailList") or []
+        if items and isinstance(items, list):
+            it = items[0]
+            raw_oid = it.get("orderId") or it.get("transferId")
+            if raw_oid is not None:
+                init_order_id = str(raw_oid).strip()
+        elif data.get("orderId"):
+            init_order_id = str(data.get("orderId")).strip()
+
         return PayoutParseResult(
             system_status=_STATUS_PENDING,
             batch_status=inner_status or _BATCH_ACCEPTED,
             accepted_at=now if inner_status == _BATCH_ACCEPTED else None,
+            binance_order_id=init_order_id,
         )
 
     def _parse_query_outcome(
@@ -640,6 +663,9 @@ class BinancePayoutService:
 
         item_status = str(item.get("status", "")).upper()
 
+        raw_order_id = item.get("orderId") or item.get("transferId")
+        binance_order_id = str(raw_order_id).strip() if raw_order_id is not None else None
+
         if item_status == _ITEM_SUCCESS:
             actual_fee: Decimal | None = None
             raw_fee = item.get("payoutFee")
@@ -654,6 +680,7 @@ class BinancePayoutService:
                 item_status=item_status,
                 confirmed_at=now,
                 actual_fee_usdt=actual_fee,
+                binance_order_id=binance_order_id,
             )
 
         if item_status == _ITEM_FAIL:
@@ -718,6 +745,8 @@ class BinancePayoutService:
             attempt.confirmed_at = result.confirmed_at
         if result.failed_at:
             attempt.failed_at = result.failed_at
+        if result.binance_order_id and not attempt.binance_order_id:
+            attempt.binance_order_id = result.binance_order_id
         if result.actual_fee_usdt is not None:
             attempt.actual_fee_usdt    = result.actual_fee_usdt
             attempt.total_debited_usdt = (

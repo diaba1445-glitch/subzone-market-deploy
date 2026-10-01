@@ -16,6 +16,8 @@ telegram_bot/*credentials*.txt
 telegram_bot/*API KEY*.txt
 telegram_bot/*token*.txt
 *.log
+*.session
+*.session-journal
 # Secrets / credentials
 telegram_bot_credentials/
 *.pem

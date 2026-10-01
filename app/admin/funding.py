@@ -28,16 +28,29 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..admin_dependencies import get_current_admin
+from ..admin_dependencies import get_current_admin, require_superadmin
 from ..config import Settings, get_settings
 from ..db import get_db
+from ..integrations.binance.exceptions import BinancePayoutNotConfiguredError
+from ..integrations.prodseller_telegram import mask_uid
+from ..integrations.prodseller_telegram.exceptions import (
+    ProdSellerConcurrencyError,
+    ProdSellerConfigError,
+)
 from ..models import AdminUser, Provider
 from ..schemas import (
+    ProdSellerLiveFundingTestRequest,
+    ProdSellerLiveFundingTestResponse,
     ProviderBinanceUidUpdate,
     ProviderFundingModeUpdate,
     ProviderFundingSettingsResponse,
     ProviderFundingStatusItem,
     ProviderFundingStatusResponse,
+)
+from ..services.admin_audit import log_admin_audit
+from ..services.funding.prodseller_funding import (
+    ProdSellerFundingOutcome,
+    execute_controlled_live_test,
 )
 from ..services.provider_funding_settings_service import ProviderFundingSettingsService
 from ..state_machine import BINANCE_JIT_SUPPORTED_SLUGS, FundingMode
@@ -554,4 +567,178 @@ def admin_resolve_payout_attempt(
         ),
         "admin_resolution_note": attempt.admin_resolution_note,
     }
+
+
+@router.post(
+    "/prodseller/test",
+    response_model=ProdSellerLiveFundingTestResponse,
+    summary="Execute controlled ProdSeller live funding test",
+)
+async def admin_prodseller_live_funding_test(
+    body: ProdSellerLiveFundingTestRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    admin: AdminUser = Depends(require_superadmin),
+) -> ProdSellerLiveFundingTestResponse:
+    """Execute a single controlled manual live funding test for ProdSeller.
+
+    Safety boundaries:
+      - Superadmin authorization required.
+      - Explicit confirmation string 'FUND_PRODSELLER' required.
+      - Amount strictly capped: 0.10 <= amount <= PRODSELLER_LIVE_TEST_MAX_USDT (default 2.00).
+      - Fail-closed if BINANCE_PAYOUT_ENABLED is False (unless dry_run=True).
+      - Strict concurrency serialization via ProdSellerConversationLock (rejects concurrent with 409).
+      - Writes write-ahead test Order and Reservation; NO customer checkout is touched.
+      - Full audit trail recorded in admin_audit_logs.
+    """
+    admin_id = getattr(admin, "id", 0)
+    admin_identifier = getattr(admin, "email", None) or getattr(admin, "username", "superadmin")
+
+    try:
+        result, funding_ref = await execute_controlled_live_test(
+            db=db,
+            settings=settings,
+            admin_id=admin_id,
+            amount_usdt=body.amount_usdt,
+            confirmation=body.confirmation,
+            dry_run=body.dry_run,
+        )
+    except ProdSellerConcurrencyError as exc:
+        log_admin_audit(
+            db=db,
+            action="PRODSELLER_LIVE_FUNDING_TEST_REJECTED",
+            admin_user_id=admin_id if admin_id > 0 else None,
+            resource_type="funding_test",
+            resource_id="preflight_conflict",
+            details={
+                "operator": admin_identifier,
+                "amount_usdt": str(body.amount_usdt),
+                "dry_run": body.dry_run,
+                "error": str(exc),
+            },
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        )
+    except BinancePayoutNotConfiguredError as exc:
+        err_msg = str(exc)
+        log_admin_audit(
+            db=db,
+            action="PRODSELLER_LIVE_FUNDING_TEST_REJECTED",
+            admin_user_id=admin_id if admin_id > 0 else None,
+            resource_type="funding_test",
+            resource_id="preflight_binance_disabled",
+            details={
+                "operator": admin_identifier,
+                "amount_usdt": str(body.amount_usdt),
+                "dry_run": body.dry_run,
+                "error": err_msg,
+            },
+        )
+        # If disabled kill-switch, return 412 Precondition Failed, else 400 Bad Request
+        status_code = (
+            status.HTTP_412_PRECONDITION_FAILED
+            if "BINANCE_PAYOUT_ENABLED=False" in err_msg or not settings.binance_payout_enabled
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=status_code, detail=err_msg)
+    except (ValueError, ProdSellerConfigError) as exc:
+        log_admin_audit(
+            db=db,
+            action="PRODSELLER_LIVE_FUNDING_TEST_REJECTED",
+            admin_user_id=admin_id if admin_id > 0 else None,
+            resource_type="funding_test",
+            resource_id="preflight_failed",
+            details={
+                "operator": admin_identifier,
+                "amount_usdt": str(body.amount_usdt),
+                "dry_run": body.dry_run,
+                "error": str(exc),
+            },
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        )
+    except Exception as exc:
+        logger.error("admin_prodseller_live_funding_test unexpected failure: %s", exc, exc_info=True)
+        log_admin_audit(
+            db=db,
+            action="PRODSELLER_LIVE_FUNDING_TEST_ERROR",
+            admin_user_id=admin_id if admin_id > 0 else None,
+            resource_type="funding_test",
+            resource_id="error",
+            details={
+                "operator": admin_identifier,
+                "amount_usdt": str(body.amount_usdt),
+                "dry_run": body.dry_run,
+                "error": str(exc),
+            },
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Controlled funding test failed: {exc}",
+        )
+
+    # Build safe audit record and response
+    dynamic_uid_masked = mask_uid(result.dynamic_uid) if result.dynamic_uid else None
+    binance_order_id_masked = mask_uid(result.binance_order_id) if result.binance_order_id else None
+
+    # Determine balance verification status label
+    if result.outcome == ProdSellerFundingOutcome.BALANCE_VERIFIED:
+        balance_verification = "VERIFIED"
+    elif result.outcome in (
+        ProdSellerFundingOutcome.BALANCE_MISMATCH,
+        ProdSellerFundingOutcome.VERIFICATION_TIMEOUT,
+    ):
+        balance_verification = "MANUAL_REVIEW"
+    elif result.is_dry_run:
+        balance_verification = "DRY_RUN"
+    else:
+        balance_verification = "NOT_REACHED"
+
+    log_admin_audit(
+        db=db,
+        action="PRODSELLER_LIVE_FUNDING_TEST",
+        admin_user_id=admin_id if admin_id > 0 else None,
+        resource_type="funding_test",
+        resource_id=funding_ref,
+        details={
+            "operator": admin_identifier,
+            "amount_usdt": str(result.amount_usdt),
+            "status": result.outcome.value,
+            "dynamic_uid_masked": dynamic_uid_masked,
+            "payout_attempt_id": result.attempt_id,
+            "binance_order_id_masked": binance_order_id_masked,
+            "prodseller_telegram_submitted": result.telegram_submitted,
+            "prodseller_deposit_approved": result.telegram_approved,
+            "credited_amount": str(result.credited_amount) if result.credited_amount is not None else None,
+            "reported_balance": str(result.reported_balance) if result.reported_balance is not None else None,
+            "rest_verified_balance": str(result.rest_verified_balance) if result.rest_verified_balance is not None else None,
+            "balance_verification": balance_verification,
+            "is_dry_run": result.is_dry_run,
+            "error_message": result.error_message,
+        },
+    )
+
+    return ProdSellerLiveFundingTestResponse(
+        funding_reference=funding_ref,
+        status=result.outcome.value,
+        provider="prodseller",
+        amount_usdt=result.amount_usdt,
+        dynamic_uid_masked=dynamic_uid_masked,
+        payout_attempt_id=result.attempt_id,
+        binance_order_id_masked=binance_order_id_masked,
+        prodseller_telegram_submitted=result.telegram_submitted,
+        prodseller_deposit_approved=result.telegram_approved,
+        credited_amount=result.credited_amount,
+        reported_balance=result.reported_balance,
+        rest_verified_balance=result.rest_verified_balance,
+        balance_verification=balance_verification,
+        error_message=result.error_message,
+        is_dry_run=result.is_dry_run,
+        details=result.details or {},
+    )
+
 

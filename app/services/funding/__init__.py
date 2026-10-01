@@ -15,10 +15,18 @@ Public surface:
 
 from .base import EffectiveFundingMode, FundingCapacityResult, FundingService
 from .factory import resolve_funding_service
+from .prodseller_funding import (
+    ProdSellerFundingOrchestrator,
+    ProdSellerFundingOutcome,
+    ProdSellerFundingResult,
+)
 
 __all__ = [
     "EffectiveFundingMode",
     "FundingCapacityResult",
     "FundingService",
+    "ProdSellerFundingOrchestrator",
+    "ProdSellerFundingOutcome",
+    "ProdSellerFundingResult",
     "resolve_funding_service",
 ]

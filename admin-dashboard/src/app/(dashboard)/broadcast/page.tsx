@@ -16,11 +16,16 @@ import {
   getBroadcastPresets,
   updateBroadcastPreset,
   resetBroadcastPreset,
+  getNewUserWelcomeConfig,
+  updateNewUserWelcomeConfig,
+  sendNewUserWelcomeTest,
+  resetNewUserWelcomeConfig,
 } from "@/lib/api/broadcast";
 import {
   BroadcastStatsResponse,
   BroadcastPreset,
   BroadcastDraft,
+  NewUserWelcomeConfig,
 } from "@/types/models";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
@@ -123,13 +128,14 @@ function renderTelegramPreview(text: string): string {
   return escaped;
 }
 
-type TabType = "queue" | "manual" | "presets" | "history";
+type TabType = "queue" | "manual" | "presets" | "history" | "welcome";
 
 export default function BroadcastPage() {
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const editDraftTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const welcomeTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Navigation Tab
   const [activeTab, setActiveTab] = useState<TabType>("queue");
@@ -142,6 +148,13 @@ export default function BroadcastPage() {
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
   const [buttonText, setButtonText] = useState("");
   const [buttonUrl, setButtonUrl] = useState("");
+
+  // Form State (New User Welcome)
+  const [welcomeEnabled, setWelcomeEnabled] = useState(false);
+  const [welcomeMessage, setWelcomeMessage] = useState("");
+  const [welcomeImageUrl, setWelcomeImageUrl] = useState("");
+  const [welcomeButtonText, setWelcomeButtonText] = useState("");
+  const [welcomeButtonUrl, setWelcomeButtonUrl] = useState("");
 
   // Dialog States
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
@@ -190,6 +203,21 @@ export default function BroadcastPage() {
     queryFn: getBroadcastPresets,
   });
 
+  const { data: welcomeConfig, isLoading: isWelcomeLoading } = useQuery<NewUserWelcomeConfig>({
+    queryKey: ["newUserWelcomeConfig"],
+    queryFn: getNewUserWelcomeConfig,
+  });
+
+  useEffect(() => {
+    if (welcomeConfig) {
+      setWelcomeEnabled(welcomeConfig.is_enabled);
+      setWelcomeMessage(welcomeConfig.message_text || "");
+      setWelcomeImageUrl(welcomeConfig.image_url || "");
+      setWelcomeButtonText(welcomeConfig.button_text || "");
+      setWelcomeButtonUrl(welcomeConfig.button_url || "");
+    }
+  }, [welcomeConfig]);
+
   // Switch default tab to queue if pending drafts exist
   useEffect(() => {
     if (pendingCount > 0 && activeTab === "manual") {
@@ -200,13 +228,19 @@ export default function BroadcastPage() {
   // Apply formatting tags helper
   const applyFormatting = (
     tag: string,
-    target: "manual" | "editDraft",
+    target: "manual" | "editDraft" | "welcome",
     placeholder = "text"
   ) => {
-    const textarea = target === "manual" ? textareaRef.current : editDraftTextareaRef.current;
+    const textarea =
+      target === "manual"
+        ? textareaRef.current
+        : target === "editDraft"
+        ? editDraftTextareaRef.current
+        : welcomeTextareaRef.current;
     if (!textarea) return;
 
-    const currentVal = target === "manual" ? messageText : editDraftText;
+    const currentVal =
+      target === "manual" ? messageText : target === "editDraft" ? editDraftText : welcomeMessage;
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
     const rawSelected = currentVal.substring(start, end);
@@ -246,8 +280,10 @@ export default function BroadcastPage() {
 
     if (target === "manual") {
       setMessageText(newText);
-    } else {
+    } else if (target === "editDraft") {
       setEditDraftText(newText);
+    } else {
+      setWelcomeMessage(newText);
     }
 
     setTimeout(() => {
@@ -397,6 +433,44 @@ export default function BroadcastPage() {
       setTimeout(() => setFeedbackSuccess(null), 4000);
     },
     onError: (err: any) => setFeedbackError(err.message || "Failed to reset preset."),
+  });
+
+  // Welcome Mutations
+  const updateWelcomeMutation = useMutation({
+    mutationFn: (body: any) => updateNewUserWelcomeConfig(body),
+    onSuccess: () => {
+      setFeedbackSuccess("New User Welcome configuration saved successfully!");
+      setFeedbackError(null);
+      queryClient.invalidateQueries({ queryKey: ["newUserWelcomeConfig"] });
+      setTimeout(() => setFeedbackSuccess(null), 5000);
+    },
+    onError: (err: any) => setFeedbackError(err.message || "Failed to save welcome configuration."),
+  });
+
+  const testWelcomeMutation = useMutation({
+    mutationFn: () => sendNewUserWelcomeTest(),
+    onSuccess: (res) => {
+      if (res.warning) {
+        setFeedbackError(`⚠️ Test sent to Telegram: ${res.warning}`);
+        setFeedbackSuccess(null);
+      } else {
+        setFeedbackSuccess(`Test welcome message sent to your Telegram account (ID: ${res.test_sent_to})!`);
+        setFeedbackError(null);
+        setTimeout(() => setFeedbackSuccess(null), 6000);
+      }
+    },
+    onError: (err: any) => setFeedbackError(err.message || "Failed to send test message."),
+  });
+
+  const resetWelcomeMutation = useMutation({
+    mutationFn: () => resetNewUserWelcomeConfig(),
+    onSuccess: () => {
+      setFeedbackSuccess("Welcome configuration reset to canonical default!");
+      setFeedbackError(null);
+      queryClient.invalidateQueries({ queryKey: ["newUserWelcomeConfig"] });
+      setTimeout(() => setFeedbackSuccess(null), 5000);
+    },
+    onError: (err: any) => setFeedbackError(err.message || "Failed to reset welcome configuration."),
   });
 
   // Open Edit Draft Modal
@@ -591,6 +665,25 @@ export default function BroadcastPage() {
         >
           <Layers className="w-4 h-4" />
           <span>Delivery History</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab("welcome")}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-all ${
+            activeTab === "welcome"
+              ? "bg-indigo-600 text-white shadow-md shadow-indigo-950/50"
+              : "text-slate-400 hover:text-slate-200 hover:bg-slate-900/60"
+          }`}
+        >
+          <Sparkles className="w-4 h-4" />
+          <span>New User Welcome</span>
+          {welcomeConfig?.is_enabled ? (
+            <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block ml-1 animate-pulse" />
+          ) : (
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-slate-800 text-slate-400 ml-1">
+              OFF
+            </span>
+          )}
         </button>
       </div>
 
@@ -1184,6 +1277,392 @@ export default function BroadcastPage() {
             </table>
           </CardContent>
         </Card>
+      )}
+
+      {/* ==================================================================== */}
+      {/* TAB 5: NEW USER WELCOME / ONBOARDING */}
+      {/* ==================================================================== */}
+      {activeTab === "welcome" && (
+        <div className="space-y-6">
+          {/* Header Card with Status Toggle */}
+          <Card className="bg-slate-900/60 border-slate-800/80">
+            <CardContent className="p-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2.5">
+                    <h2 className="text-base font-bold text-white flex items-center gap-2">
+                      👋 New User Welcome
+                    </h2>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 ${
+                        welcomeEnabled
+                          ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                          : "bg-slate-800 text-slate-400 border border-slate-700"
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          welcomeEnabled ? "bg-emerald-400 animate-pulse" : "bg-slate-500"
+                        }`}
+                      />
+                      {welcomeEnabled ? "ENABLED" : "DISABLED"}
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[11px] font-medium bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
+                      <Check className="w-3 h-3 text-indigo-400" />
+                      Sent once per customer
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400 max-w-2xl">
+                    Automatically send this welcome message to customers the first time they start the bot (/start).
+                    Turning OFF and ON again will not resend the message to users who already received it.
+                  </p>
+                </div>
+
+                {/* Status Toggle Switch */}
+                <div className="flex items-center gap-3 shrink-0">
+                  <span className="text-xs font-semibold text-slate-300">
+                    Status:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setWelcomeEnabled(!welcomeEnabled)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                      welcomeEnabled ? "bg-emerald-500" : "bg-slate-700"
+                    }`}
+                    title={welcomeEnabled ? "Click to Disable" : "Click to Enable"}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                        welcomeEnabled ? "translate-x-5" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Two-Column Layout: Editor on Left, Live Mockup on Right */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Editor Column */}
+            <div className="lg:col-span-7 space-y-6">
+              <Card className="bg-slate-900/60 border-slate-800/80">
+                <CardHeader className="pb-3 border-b border-slate-800/80 flex flex-row items-center justify-between">
+                  <div>
+                    <CardTitle className="text-sm text-white">Content Editor</CardTitle>
+                    <CardDescription>
+                      Customize the welcome message, image attachment, and action buttons.
+                    </CardDescription>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      if (confirm("Reset welcome message and image to the canonical default?")) {
+                        resetWelcomeMutation.mutate();
+                      }
+                    }}
+                    disabled={resetWelcomeMutation.isPending}
+                    className="gap-1.5 text-xs text-slate-400 hover:text-slate-200"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Reset to Default
+                  </Button>
+                </CardHeader>
+                <CardContent className="p-5 space-y-5">
+                  {/* Media Upload / URL */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold text-slate-300">
+                        Image / Media (Optional)
+                      </label>
+                      {welcomeImageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setWelcomeImageUrl("")}
+                          className="text-[11px] text-rose-400 hover:text-rose-300 flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Remove Image
+                        </button>
+                      )}
+                    </div>
+                    <ImageUploadInput
+                      label=""
+                      placeholder="https://example.com/welcome-image.jpg or /uploads/..."
+                      value={welcomeImageUrl}
+                      onChange={setWelcomeImageUrl}
+                      helperText="Upload a welcome banner, tutorial infographic, or promotional image."
+                    />
+                  </div>
+
+                  {/* Message Caption Editor */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold text-slate-300">
+                        Message Text / Caption (HTML Formatted)
+                      </label>
+                      <span className="text-[10px] text-slate-400 font-mono">
+                        {welcomeMessage.length} characters
+                      </span>
+                    </div>
+
+                    {/* Formatting Toolbar */}
+                    <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => applyFormatting("b", "welcome", "bold text")}
+                        className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white transition-colors"
+                        title="Bold"
+                      >
+                        <Bold className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyFormatting("i", "welcome", "italic text")}
+                        className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white transition-colors"
+                        title="Italic"
+                      >
+                        <Italic className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyFormatting("u", "welcome", "underlined text")}
+                        className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white transition-colors"
+                        title="Underline"
+                      >
+                        <Underline className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyFormatting("s", "welcome", "strikethrough text")}
+                        className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white transition-colors"
+                        title="Strikethrough"
+                      >
+                        <Strikethrough className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyFormatting("code", "welcome", "code")}
+                        className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white transition-colors"
+                        title="Inline Code"
+                      >
+                        <Code className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyFormatting("pre", "welcome", "preformatted block")}
+                        className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white transition-colors"
+                        title="Code Block"
+                      >
+                        <FileCode className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyFormatting("blockquote", "welcome", "quote text")}
+                        className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white transition-colors"
+                        title="Blockquote"
+                      >
+                        <Quote className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyFormatting("tg-spoiler", "welcome", "hidden spoiler")}
+                        className="p-1.5 rounded-lg hover:bg-slate-800 text-amber-400 hover:text-amber-300 transition-colors"
+                        title="Telegram Spoiler"
+                      >
+                        <EyeOff className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyFormatting("a", "welcome", "link text")}
+                        className="p-1.5 rounded-lg hover:bg-slate-800 text-indigo-400 hover:text-indigo-300 transition-colors"
+                        title="Hyperlink"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <textarea
+                      ref={welcomeTextareaRef}
+                      value={welcomeMessage}
+                      onChange={(e) => setWelcomeMessage(e.target.value)}
+                      placeholder="Enter the welcome message text or HTML..."
+                      rows={12}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-xs font-mono leading-relaxed focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all resize-y"
+                    />
+                  </div>
+
+                  {/* Optional Action Button */}
+                  <div className="space-y-2 pt-2 border-t border-slate-800/80">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold text-slate-300">
+                        Action Button (Optional)
+                      </label>
+                      {(welcomeButtonText || welcomeButtonUrl) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWelcomeButtonText("");
+                            setWelcomeButtonUrl("");
+                          }}
+                          className="text-[11px] text-rose-400 hover:text-rose-300 flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Clear Button
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-[11px] text-slate-400 block mb-1">
+                          Button Text
+                        </label>
+                        <input
+                          type="text"
+                          value={welcomeButtonText}
+                          onChange={(e) => setWelcomeButtonText(e.target.value)}
+                          placeholder="🛍️ Open Store"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-slate-400 block mb-1">
+                          Button URL
+                        </label>
+                        <input
+                          type="url"
+                          value={welcomeButtonUrl}
+                          onChange={(e) => setWelcomeButtonUrl(e.target.value)}
+                          placeholder="https://t.me/... or Mini App URL"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Action Buttons Footer */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-800/80">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => testWelcomeMutation.mutate()}
+                      disabled={testWelcomeMutation.isPending}
+                      className="gap-2 text-xs border-indigo-500/30 hover:bg-indigo-600/10 text-indigo-300"
+                    >
+                      <Send className="w-3.5 h-3.5 text-indigo-400" />
+                      {testWelcomeMutation.isPending ? "Sending Test..." : "Send Test"}
+                    </Button>
+
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        if (!welcomeMessage.trim()) {
+                          setFeedbackError("Welcome message cannot be empty.");
+                          return;
+                        }
+                        updateWelcomeMutation.mutate({
+                          is_enabled: welcomeEnabled,
+                          message_text: welcomeMessage.trim(),
+                          image_url: welcomeImageUrl.trim() || null,
+                          clear_image: !welcomeImageUrl.trim(),
+                          button_text: welcomeButtonText.trim() || null,
+                          button_url: welcomeButtonUrl.trim() || null,
+                          clear_button: !welcomeButtonText.trim() && !welcomeButtonUrl.trim(),
+                        });
+                      }}
+                      disabled={updateWelcomeMutation.isPending}
+                      className="gap-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-md shadow-indigo-950/50"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      {updateWelcomeMutation.isPending ? "Saving..." : "Save Changes"}
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+
+            {/* Live Telegram Preview Mockup */}
+            <div className="lg:col-span-5">
+              <Card className="bg-slate-900/60 border-slate-800/80 sticky top-6">
+                <CardHeader className="pb-3 border-b border-slate-800/80">
+                  <div className="flex items-center justify-between">
+                    <CardTitle className="text-sm text-white flex items-center gap-2">
+                      <Eye className="w-4 h-4 text-indigo-400" />
+                      Live Telegram Preview
+                    </CardTitle>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
+                      Customer View
+                    </span>
+                  </div>
+                  <CardDescription>
+                    Renders formatted caption, media, and button without raw HTML tags.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="p-4 flex justify-center">
+                  <div className="w-full max-w-[340px] rounded-3xl bg-[#0f141c] border-2 border-slate-800 p-3 shadow-2xl space-y-3">
+                    {/* Telegram Chat Bubble */}
+                    <div className="rounded-2xl bg-[#1e293b] p-3 text-xs text-slate-100 shadow-md">
+                      {/* Telegram Header */}
+                      <div className="flex items-center gap-2 pb-2 mb-2 border-b border-slate-700/50">
+                        <div className="w-6 h-6 rounded-full bg-indigo-600 flex items-center justify-center text-white text-[10px] font-bold">
+                          SZ
+                        </div>
+                        <div className="text-[11px] font-bold text-white flex items-center gap-1.5">
+                          SubZone Store Bot
+                          <span className="text-[9px] px-1 py-0.2 rounded bg-indigo-500/20 text-indigo-300">
+                            bot
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Image Attachment */}
+                      {welcomeImageUrl && (
+                        <div className="w-full max-h-56 rounded-xl overflow-hidden mb-2.5 bg-slate-900 flex items-center justify-center">
+                          <img
+                            src={normalizeUploadUrl(welcomeImageUrl)}
+                            alt="Welcome Infographic"
+                            className="w-full h-full object-cover"
+                            onError={(e) => {
+                              (e.target as HTMLElement).style.display = "none";
+                            }}
+                          />
+                        </div>
+                      )}
+
+                      {/* Message Content */}
+                      <div
+                        dangerouslySetInnerHTML={{
+                          __html:
+                            renderTelegramPreview(welcomeMessage) ||
+                            "<span class='text-slate-500 italic'>Message text will appear here...</span>",
+                        }}
+                        className="whitespace-pre-wrap leading-relaxed text-[12px]"
+                      />
+
+                      <div className="text-[10px] text-slate-400 text-right mt-1.5 font-mono">
+                        Just now
+                      </div>
+                    </div>
+
+                    {/* Inline Button Preview */}
+                    {welcomeButtonText && (
+                      <div className="text-center py-2 px-3 rounded-xl bg-indigo-600/30 border border-indigo-500/40 text-indigo-200 text-xs font-semibold flex items-center justify-center gap-1.5">
+                        <ExternalLink className="w-3 h-3" />
+                        <span>{welcomeButtonText}</span>
+                      </div>
+                    )}
+
+                    <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-[11px] text-slate-400 text-center">
+                      💡 Followed immediately by the normal Store menu on /start
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* ==================================================================== */}

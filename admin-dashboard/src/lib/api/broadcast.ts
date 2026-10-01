@@ -9,6 +9,9 @@ import {
   BroadcastDraftUpdateRequest,
   BroadcastDraftsCountResponse,
   BroadcastDraftsListResponse,
+  NewUserWelcomeConfig,
+  NewUserWelcomeUpdateRequest,
+  NewUserWelcomeTestResponse,
 } from "@/types/models";
 
 export async function getBroadcastStats(): Promise<BroadcastStatsResponse> {
@@ -145,6 +148,37 @@ export async function updateBroadcastPreset(
 
 export async function resetBroadcastPreset(eventType: string): Promise<BroadcastPreset> {
   return apiClient<BroadcastPreset>(`/api/v1/admin/broadcast/presets/${eventType}/reset`, {
+    method: "POST",
+  });
+}
+
+// ----------------------------------------------------------------------------
+// New User Welcome API
+// ----------------------------------------------------------------------------
+
+export async function getNewUserWelcomeConfig(): Promise<NewUserWelcomeConfig> {
+  return apiClient<NewUserWelcomeConfig>("/api/v1/admin/broadcast/welcome", {
+    method: "GET",
+  });
+}
+
+export async function updateNewUserWelcomeConfig(
+  body: NewUserWelcomeUpdateRequest
+): Promise<NewUserWelcomeConfig> {
+  return apiClient<NewUserWelcomeConfig>("/api/v1/admin/broadcast/welcome", {
+    method: "PUT",
+    body,
+  });
+}
+
+export async function sendNewUserWelcomeTest(): Promise<NewUserWelcomeTestResponse> {
+  return apiClient<NewUserWelcomeTestResponse>("/api/v1/admin/broadcast/welcome/test", {
+    method: "POST",
+  });
+}
+
+export async function resetNewUserWelcomeConfig(): Promise<NewUserWelcomeConfig> {
+  return apiClient<NewUserWelcomeConfig>("/api/v1/admin/broadcast/welcome/reset", {
     method: "POST",
   });
 }

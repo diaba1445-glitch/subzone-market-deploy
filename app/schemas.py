@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -480,5 +481,44 @@ class ProviderFundingStatusResponse(BaseModel):
     binance_is_configured: bool
     providers: list[ProviderFundingStatusItem]
     updated_at: datetime
+
+
+class ProdSellerLiveFundingTestRequest(BaseModel):
+    """Admin request to execute a controlled live funding test for ProdSeller."""
+
+    amount_usdt: Decimal = Field(
+        ...,
+        description="Amount in USDT to fund ProdSeller (must be >= 0.10 and <= PRODSELLER_LIVE_TEST_MAX_USDT)",
+    )
+    confirmation: str = Field(
+        ...,
+        description="Explicit human confirmation string; must exactly equal 'FUND_PRODSELLER'",
+    )
+    dry_run: bool = Field(
+        default=False,
+        description="If True, performs preflight and simulates the flow without moving real funds.",
+    )
+
+
+class ProdSellerLiveFundingTestResponse(BaseModel):
+    """Admin response summary for a controlled live funding test."""
+
+    funding_reference: str
+    status: str
+    provider: str
+    amount_usdt: Decimal
+    dynamic_uid_masked: str | None = None
+    payout_attempt_id: int | None = None
+    binance_order_id_masked: str | None = None
+    prodseller_telegram_submitted: bool = False
+    prodseller_deposit_approved: bool = False
+    credited_amount: Decimal | None = None
+    reported_balance: Decimal | None = None
+    rest_verified_balance: Decimal | None = None
+    balance_verification: str
+    error_message: str | None = None
+    is_dry_run: bool = False
+    details: dict[str, Any] = Field(default_factory=dict)
+
 
 

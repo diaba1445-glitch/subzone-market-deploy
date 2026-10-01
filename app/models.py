@@ -56,6 +56,7 @@ class User(Base):
     last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
     is_bot_blocked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     blocked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    new_user_welcome_seen: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
 
     orders: Mapped[list["Order"]] = relationship(back_populates="user")
     deposits: Mapped[list["WalletDeposit"]] = relationship(
@@ -1331,6 +1332,28 @@ class BroadcastDraft(Base):
     reviewer: Mapped["AdminUser | None"] = relationship(foreign_keys=[reviewed_by])
 
 
+class NewUserWelcomeConfig(Base):
+    """Singleton table (always id=1) storing New User Welcome message configuration.
+
+    When is_enabled is True, eligible new Telegram customers receive this welcome
+    message upon starting the bot for the first time (/start).
+    Admin manages this from Admin Dashboard -> Broadcast Center -> New User Welcome.
+    """
+
+    __tablename__ = "new_user_welcome_configs"
+    SINGLETON_ID: int = 1
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    message_text: Mapped[str] = mapped_column(Text, nullable=False)
+    image_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    button_text: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    button_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(255), default="system", server_default="system", nullable=False)
+
+
 # ---------------------------------------------------------------------------
 # Promotional Campaigns & Raffle Engine Models
 # ---------------------------------------------------------------------------
@@ -2505,6 +2528,7 @@ class BinancePayoutAttempt(Base):
         Index("ix_payout_attempts_status_created",   "system_status", "created_at"),
         Index("ix_payout_attempts_reservation_id",   "reservation_id"),
         Index("ix_payout_attempts_provider_id",      "provider_id"),
+        Index("ix_payout_attempts_binance_order_id", "binance_order_id"),
     )
 
     # Primary key: BIGINT on PostgreSQL, Integer on SQLite
@@ -2640,6 +2664,46 @@ class BinancePayoutAttempt(Base):
     # Sanitized error message.
     # MUST NOT contain credentials, signatures, or auth headers.
     error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    # ---- Actual Binance Provider Transaction ID (Phase 2) -------------------
+    # Actual Order ID returned in Binance Pay response (orderId / transferId).
+    # NULL until confirmed by Binance. Never locally generated or fabricated.
+    binance_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    # ---- ProdSeller Telegram Deposit Handoff Fields (Phase 2) ----------------
+    # True only after the actual binance_order_id has been transmitted to ProdSeller bot
+    prodseller_order_id_submitted: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
+    prodseller_order_id_submitted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    # True when ProdSeller bot reports "Deposit Approved!"
+    prodseller_deposit_approved: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
+    prodseller_deposit_approved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    # Amount credited as reported by ProdSeller Telegram bot message
+    prodseller_credited_amount: Mapped[Decimal | None] = mapped_column(
+        Numeric(18, 8), nullable=True
+    )
+
+    # New provider balance as reported by ProdSeller Telegram bot message
+    prodseller_reported_balance: Mapped[Decimal | None] = mapped_column(
+        Numeric(18, 8), nullable=True
+    )
+
+    # Provider balance verified independently via ProdSeller REST API (/v1/balance)
+    prodseller_rest_verified_balance: Mapped[Decimal | None] = mapped_column(
+        Numeric(18, 8), nullable=True
+    )
+    prodseller_balance_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     # ---- Admin resolution fields -------------------------------------------
 

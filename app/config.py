@@ -83,11 +83,21 @@ class Settings(BaseSettings):
     # API key stored in PRODSELLER_API_KEY (or PROSELLER_API_KEY) env var. Never print or log.
     prodseller_api_base_url: str = Field(
         default="https://prodseller.com/v1",
-        validation_alias=AliasChoices("prodseller_api_base_url", "proseller_api_base_url"),
+        validation_alias=AliasChoices(
+            "prodseller_api_base_url",
+            "proseller_api_base_url",
+            "PRODSELLER_API_BASE_URL",
+            "PROSELLER_API_BASE_URL",
+        ),
     )
     prodseller_api_key: str = Field(
         default="",
-        validation_alias=AliasChoices("prodseller_api_key", "proseller_api_key"),
+        validation_alias=AliasChoices(
+            "prodseller_api_key",
+            "proseller_api_key",
+            "PRODSELLER_API_KEY",
+            "PROSELLER_API_KEY",
+        ),
     )
     prodseller_api_timeout_seconds: float = Field(
         default=20,
@@ -99,6 +109,35 @@ class Settings(BaseSettings):
         default=0,
         ge=0,
         validation_alias=AliasChoices("prodseller_usdt_to_customer_rate", "proseller_usdt_to_customer_rate"),
+    )
+    # ---- ProdSeller Telegram User Client (MTProto Automation) ----
+    telegram_api_id: int | None = Field(
+        default=None,
+        validation_alias=AliasChoices("telegram_api_id", "TELEGRAM_API_ID"),
+    )
+    telegram_api_hash: str = Field(
+        default="",
+        validation_alias=AliasChoices("telegram_api_hash", "TELEGRAM_API_HASH"),
+    )
+    prodseller_telegram_session: str = Field(
+        default="",
+        validation_alias=AliasChoices("prodseller_telegram_session", "PRODSELLER_TELEGRAM_SESSION"),
+    )
+    prodseller_telegram_bot_username: str = Field(
+        default="",
+        validation_alias=AliasChoices("prodseller_telegram_bot_username", "PRODSELLER_TELEGRAM_BOT_USERNAME"),
+    )
+    prodseller_telegram_timeout_seconds: float = Field(
+        default=30.0,
+        gt=0,
+        le=120,
+        validation_alias=AliasChoices("prodseller_telegram_timeout_seconds", "PRODSELLER_TELEGRAM_TIMEOUT_SECONDS"),
+    )
+    prodseller_live_test_max_usdt: Decimal = Field(
+        default=Decimal("2.00"),
+        gt=Decimal("0"),
+        le=Decimal("50.00"),
+        validation_alias=AliasChoices("prodseller_live_test_max_usdt", "PRODSELLER_LIVE_TEST_MAX_USDT"),
     )
     # ---- End ProdSeller configuration ----
 
@@ -271,6 +310,22 @@ class Settings(BaseSettings):
                 ids.append(int(token))
             return ids
         return value
+
+    @field_validator("telegram_api_id", mode="before")
+    @classmethod
+    def parse_telegram_api_id(cls, value: Any) -> int | None:
+        if value in (None, ""):
+            return None
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str):
+            s = value.strip()
+            if not s:
+                return None
+            if s.isdigit():
+                return int(s)
+            raise ValueError("TELEGRAM_API_ID must be a numeric integer")
+        return int(value)
 
     @field_validator("admin_telegram_ids", mode="before")
     @classmethod
@@ -623,6 +678,14 @@ class Settings(BaseSettings):
         pct  = transfer_amount_usdt * _D(str(self.binance_payout_fee_buffer_pct)) / _D("100")
         return max(flat, pct)
 
+    def prodseller_telegram_is_configured(self) -> bool:
+        """Returns True if ProdSeller Telegram automation credentials are configured."""
+        return bool(
+            self.telegram_api_id
+            and self.telegram_api_hash
+            and self.prodseller_telegram_session
+            and self.prodseller_telegram_bot_username
+        )
 
     def get_cors_allowed_origins(self) -> list[str]:
         origins: list[str] = []
