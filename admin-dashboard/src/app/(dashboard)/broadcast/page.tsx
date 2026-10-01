@@ -35,6 +35,8 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { ImageUploadInput } from "@/components/ui/ImageUploadInput";
 import { normalizeUploadUrl } from "@/lib/marketImages";
 import { formatDate } from "@/lib/utils";
+import clsx from "clsx";
+import { BroadcastButtonSelector } from "@/components/broadcast/BroadcastButtonSelector";
 import {
   Radio,
   Send,
@@ -68,6 +70,7 @@ import {
   ShoppingBag,
   Sliders,
   Layers,
+  ArrowRightLeft,
 } from "lucide-react";
 
 /** Safely renders Telegram-supported HTML tags inside the mockup preview */
@@ -149,6 +152,11 @@ export default function BroadcastPage() {
   const [buttonText, setButtonText] = useState("");
   const [buttonUrl, setButtonUrl] = useState("");
 
+  // RTL Text Orientation States
+  const [isRtl, setIsRtl] = useState(false);
+  const [welcomeIsRtl, setWelcomeIsRtl] = useState(false);
+  const [editDraftIsRtl, setEditDraftIsRtl] = useState(false);
+
   // Form State (New User Welcome)
   const [welcomeEnabled, setWelcomeEnabled] = useState(false);
   const [welcomeMessage, setWelcomeMessage] = useState("");
@@ -173,6 +181,28 @@ export default function BroadcastPage() {
   const [editPresetName, setEditPresetName] = useState("");
   const [editPresetTemplate, setEditPresetTemplate] = useState("");
   const [editPresetButtonTemplate, setEditPresetButtonTemplate] = useState("");
+
+  // Auto-grow helper for message textareas
+  const autoGrowTextarea = (el: HTMLTextAreaElement | null) => {
+    if (!el) return;
+    el.style.height = "auto";
+    const newHeight = Math.max(200, Math.min(el.scrollHeight + 4, 600));
+    el.style.height = `${newHeight}px`;
+  };
+
+  useEffect(() => {
+    autoGrowTextarea(textareaRef.current);
+  }, [messageText]);
+
+  useEffect(() => {
+    autoGrowTextarea(welcomeTextareaRef.current);
+  }, [welcomeMessage]);
+
+  useEffect(() => {
+    if (isEditDraftOpen) {
+      setTimeout(() => autoGrowTextarea(editDraftTextareaRef.current), 50);
+    }
+  }, [isEditDraftOpen, editDraftText]);
 
   // Feedback Notifications
   const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
@@ -212,6 +242,9 @@ export default function BroadcastPage() {
     if (welcomeConfig) {
       setWelcomeEnabled(welcomeConfig.is_enabled);
       setWelcomeMessage(welcomeConfig.message_text || "");
+      if (/[\u0600-\u06FF]/.test(welcomeConfig.message_text || "")) {
+        setWelcomeIsRtl(true);
+      }
       setWelcomeImageUrl(welcomeConfig.image_url || "");
       setWelcomeButtonText(welcomeConfig.button_text || "");
       setWelcomeButtonUrl(welcomeConfig.button_url || "");
@@ -480,6 +513,7 @@ export default function BroadcastPage() {
     setEditDraftButtonText(draft.button_text || "");
     setEditDraftButtonUrl(draft.button_url || "");
     setEditDraftImageUrl(draft.image_url || "");
+    setEditDraftIsRtl(/[\u0600-\u06FF]/.test(draft.message_text || ""));
     setIsEditDraftOpen(true);
   };
 
@@ -1002,9 +1036,25 @@ export default function BroadcastPage() {
               <CardContent className="space-y-5 pt-4">
                 {/* HTML Formatting Toolbar */}
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-slate-300 block">
-                    Announcement Message <span className="text-rose-400">*</span>
-                  </label>
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-slate-300 block">
+                      Announcement Message <span className="text-rose-400">*</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setIsRtl(!isRtl)}
+                      title={isRtl ? "Switch to Left-to-Right (English)" : "Switch to Right-to-Left (العربية)"}
+                      className={clsx(
+                        "px-2.5 py-1 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 border cursor-pointer",
+                        isRtl
+                          ? "bg-indigo-600/30 border-indigo-500/60 text-indigo-300 shadow-sm shadow-indigo-500/10"
+                          : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                      )}
+                    >
+                      <ArrowRightLeft className="w-3.5 h-3.5" />
+                      <span>{isRtl ? "RTL (عربي ⬅)" : "LTR (EN ➡)"}</span>
+                    </button>
+                  </div>
                   <div className="flex flex-wrap items-center gap-1 p-1.5 rounded-lg bg-slate-950 border border-slate-800">
                     <button
                       type="button"
@@ -1075,10 +1125,21 @@ export default function BroadcastPage() {
                   <textarea
                     ref={textareaRef}
                     value={messageText}
-                    onChange={(e) => setMessageText(e.target.value)}
-                    placeholder="Enter broadcast message here..."
-                    rows={6}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 placeholder-slate-500 text-xs font-mono focus:outline-none focus:border-indigo-500/80 transition-all resize-y"
+                    dir={isRtl ? "rtl" : "ltr"}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setMessageText(val);
+                      if (!isRtl && /[\u0600-\u06FF]/.test(val)) {
+                        setIsRtl(true);
+                      }
+                      autoGrowTextarea(e.target);
+                    }}
+                    placeholder={isRtl ? "اكتب نص الإعلان هنا..." : "Enter broadcast message here..."}
+                    rows={9}
+                    className={clsx(
+                      "w-full px-3.5 py-3 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 placeholder-slate-500 text-sm leading-relaxed focus:outline-none focus:border-indigo-500/80 transition-all resize-y min-h-[220px]",
+                      isRtl ? "text-right font-sans" : "text-left font-mono"
+                    )}
                   />
                   <div className="flex justify-between text-[11px] text-slate-500">
                     <span>Use tags for Telegram formatting</span>
@@ -1106,26 +1167,16 @@ export default function BroadcastPage() {
                   />
                 </div>
 
-                {/* Inline Action Button */}
-                <div className="space-y-3 pt-2 border-t border-slate-800/80">
-                  <label className="text-xs font-semibold text-slate-300 block">Inline Action Button (Optional)</label>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <input
-                      type="text"
-                      value={buttonText}
-                      onChange={(e) => setButtonText(e.target.value)}
-                      placeholder="Button Label (e.g. 🛒 Shop Now)"
-                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
-                    />
-                    <input
-                      type="url"
-                      value={buttonUrl}
-                      onChange={(e) => setButtonUrl(e.target.value)}
-                      placeholder="Button Link (https://t.me/...)"
-                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
-                    />
-                  </div>
-                </div>
+                {/* Inline Action Button with Bot Selector */}
+                <BroadcastButtonSelector
+                  buttonText={buttonText}
+                  buttonUrl={buttonUrl}
+                  onButtonChange={(t, u) => {
+                    setButtonText(t);
+                    setButtonUrl(u);
+                  }}
+                  label="Inline Action Button (Optional)"
+                />
 
                 {/* Actions */}
                 <div className="flex items-center justify-between pt-4 border-t border-slate-800/80">
@@ -1193,10 +1244,11 @@ export default function BroadcastPage() {
                       </div>
                     )}
                     <div
+                      dir={isRtl ? "rtl" : "ltr"}
                       dangerouslySetInnerHTML={{
                         __html: renderTelegramPreview(messageText) || "<span class='text-slate-500 italic'>Message text will appear here...</span>",
                       }}
-                      className="whitespace-pre-wrap leading-relaxed text-[12px]"
+                      className={clsx("whitespace-pre-wrap leading-relaxed text-[12px]", isRtl ? "text-right font-sans" : "text-left font-mono")}
                     />
                     <div className="text-[10px] text-slate-400 text-right mt-1.5 font-mono">
                       12:00 PM
@@ -1394,17 +1446,31 @@ export default function BroadcastPage() {
                       onChange={setWelcomeImageUrl}
                       helperText="Upload a welcome banner, tutorial infographic, or promotional image."
                     />
-                  </div>
-
-                  {/* Message Caption Editor */}
+                      {/* Message Caption Editor */}
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <label className="text-xs font-semibold text-slate-300">
                         Message Text / Caption (HTML Formatted)
                       </label>
-                      <span className="text-[10px] text-slate-400 font-mono">
-                        {welcomeMessage.length} characters
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setWelcomeIsRtl(!welcomeIsRtl)}
+                          title={welcomeIsRtl ? "Switch to Left-to-Right (English)" : "Switch to Right-to-Left (العربية)"}
+                          className={clsx(
+                            "px-2 py-0.5 rounded text-[11px] font-medium transition-all flex items-center gap-1 border cursor-pointer",
+                            welcomeIsRtl
+                              ? "bg-indigo-600/30 border-indigo-500/60 text-indigo-300 shadow-sm"
+                              : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                          )}
+                        >
+                          <ArrowRightLeft className="w-3 h-3" />
+                          <span>{welcomeIsRtl ? "RTL (عربي)" : "LTR (EN)"}</span>
+                        </button>
+                        <span className="text-[10px] text-slate-400 font-mono">
+                          {welcomeMessage.length} characters
+                        </span>
+                      </div>
                     </div>
 
                     {/* Formatting Toolbar */}
@@ -1443,7 +1509,7 @@ export default function BroadcastPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => applyFormatting("code", "welcome", "code")}
+                        onClick={() => applyFormatting("code", "welcome", "inline code")}
                         className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white transition-colors"
                         title="Inline Code"
                       >
@@ -1486,60 +1552,34 @@ export default function BroadcastPage() {
                     <textarea
                       ref={welcomeTextareaRef}
                       value={welcomeMessage}
-                      onChange={(e) => setWelcomeMessage(e.target.value)}
+                      dir={welcomeIsRtl ? "rtl" : "ltr"}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setWelcomeMessage(val);
+                        if (!welcomeIsRtl && /[\u0600-\u06FF]/.test(val)) {
+                          setWelcomeIsRtl(true);
+                        }
+                        autoGrowTextarea(e.target);
+                      }}
                       placeholder="Enter the welcome message text or HTML..."
-                      rows={12}
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-xs font-mono leading-relaxed focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all resize-y"
+                      rows={9}
+                      className={clsx(
+                        "w-full px-3.5 py-3 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-sm leading-relaxed focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all resize-y min-h-[200px]",
+                        welcomeIsRtl ? "text-right font-sans" : "text-left font-mono"
+                      )}
                     />
                   </div>
 
-                  {/* Optional Action Button */}
-                  <div className="space-y-2 pt-2 border-t border-slate-800/80">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-semibold text-slate-300">
-                        Action Button (Optional)
-                      </label>
-                      {(welcomeButtonText || welcomeButtonUrl) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setWelcomeButtonText("");
-                            setWelcomeButtonUrl("");
-                          }}
-                          className="text-[11px] text-rose-400 hover:text-rose-300 flex items-center gap-1"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          Clear Button
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="text-[11px] text-slate-400 block mb-1">
-                          Button Text
-                        </label>
-                        <input
-                          type="text"
-                          value={welcomeButtonText}
-                          onChange={(e) => setWelcomeButtonText(e.target.value)}
-                          placeholder="🛍️ Open Store"
-                          className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[11px] text-slate-400 block mb-1">
-                          Button URL
-                        </label>
-                        <input
-                          type="url"
-                          value={welcomeButtonUrl}
-                          onChange={(e) => setWelcomeButtonUrl(e.target.value)}
-                          placeholder="https://t.me/... or Mini App URL"
-                          className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
-                        />
-                      </div>
-                    </div>
+                  {/* Optional Action Button with Bot Selector */}
+                  <BroadcastButtonSelector
+                    buttonText={welcomeButtonText}
+                    buttonUrl={welcomeButtonUrl}
+                    onButtonChange={(t, u) => {
+                      setWelcomeButtonText(t);
+                      setWelcomeButtonUrl(u);
+                    }}
+                    label="Action Button (Optional)"
+                  />
                   </div>
 
                   {/* Action Buttons Footer */}
@@ -1633,12 +1673,13 @@ export default function BroadcastPage() {
 
                       {/* Message Content */}
                       <div
+                        dir={welcomeIsRtl ? "rtl" : "ltr"}
                         dangerouslySetInnerHTML={{
                           __html:
                             renderTelegramPreview(welcomeMessage) ||
                             "<span class='text-slate-500 italic'>Message text will appear here...</span>",
                         }}
-                        className="whitespace-pre-wrap leading-relaxed text-[12px]"
+                        className={clsx("whitespace-pre-wrap leading-relaxed text-[12px]", welcomeIsRtl ? "text-right font-sans" : "text-left font-mono")}
                       />
 
                       <div className="text-[10px] text-slate-400 text-right mt-1.5 font-mono">
@@ -1677,7 +1718,23 @@ export default function BroadcastPage() {
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <label className="text-xs font-semibold text-slate-300">Message Content</label>
-              <span className="text-[10px] text-slate-400 font-mono">{editDraftText.length} chars</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditDraftIsRtl(!editDraftIsRtl)}
+                  title={editDraftIsRtl ? "Switch to Left-to-Right" : "Switch to Right-to-Left (العربية)"}
+                  className={clsx(
+                    "px-2 py-0.5 rounded text-[11px] font-medium transition-all flex items-center gap-1 border cursor-pointer",
+                    editDraftIsRtl
+                      ? "bg-indigo-600/30 border-indigo-500/60 text-indigo-300 shadow-sm"
+                      : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                  )}
+                >
+                  <ArrowRightLeft className="w-3 h-3" />
+                  <span>{editDraftIsRtl ? "RTL (عربي)" : "LTR (EN)"}</span>
+                </button>
+                <span className="text-[10px] text-slate-400 font-mono">{editDraftText.length} chars</span>
+              </div>
             </div>
 
             {/* Toolbar */}
@@ -1727,34 +1784,33 @@ export default function BroadcastPage() {
             <textarea
               ref={editDraftTextareaRef}
               value={editDraftText}
-              onChange={(e) => setEditDraftText(e.target.value)}
-              rows={6}
-              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-xs font-mono focus:outline-none focus:border-indigo-500"
+              dir={editDraftIsRtl ? "rtl" : "ltr"}
+              onChange={(e) => {
+                const val = e.target.value;
+                setEditDraftText(val);
+                if (!editDraftIsRtl && /[\u0600-\u06FF]/.test(val)) {
+                  setEditDraftIsRtl(true);
+                }
+                autoGrowTextarea(e.target);
+              }}
+              rows={8}
+              className={clsx(
+                "w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-sm leading-relaxed focus:outline-none focus:border-indigo-500 min-h-[180px] resize-y",
+                editDraftIsRtl ? "text-right font-sans" : "text-left font-mono"
+              )}
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="text-xs font-semibold text-slate-300 block mb-1">Button Label</label>
-              <input
-                type="text"
-                value={editDraftButtonText}
-                onChange={(e) => setEditDraftButtonText(e.target.value)}
-                placeholder="🛒 Order Now"
-                className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-slate-300 block mb-1">Button Destination URL</label>
-              <input
-                type="url"
-                value={editDraftButtonUrl}
-                onChange={(e) => setEditDraftButtonUrl(e.target.value)}
-                placeholder="https://t.me/..."
-                className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
-              />
-            </div>
-          </div>
+          {/* Action Button with Bot Selector */}
+          <BroadcastButtonSelector
+            buttonText={editDraftButtonText}
+            buttonUrl={editDraftButtonUrl}
+            onButtonChange={(t, u) => {
+              setEditDraftButtonText(t);
+              setEditDraftButtonUrl(u);
+            }}
+            label="Inline Action Button (Optional)"
+          />
 
           <ImageUploadInput
             label="Draft Image Attachment (Optional)"
@@ -1833,8 +1889,8 @@ export default function BroadcastPage() {
             <textarea
               value={editPresetTemplate}
               onChange={(e) => setEditPresetTemplate(e.target.value)}
-              rows={7}
-              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-xs font-mono focus:outline-none focus:border-indigo-500"
+              rows={8}
+              className="w-full px-3.5 py-3 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-sm leading-relaxed font-sans focus:outline-none focus:border-indigo-500 min-h-[180px] resize-y"
             />
           </div>
 

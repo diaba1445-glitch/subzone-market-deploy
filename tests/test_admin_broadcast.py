@@ -277,4 +277,20 @@ def test_broadcast_legacy_tme_button_upgrades_to_miniapp(auth_client, db):
             assert f"product_id=42" in btn["web_app"]["url"]
 
 
+def test_broadcast_get_button_destinations(auth_client, db):
+    resp = auth_client.get("/api/v1/admin/broadcast/destinations")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "bot_username" in data
+    assert "destinations" in data
+    assert len(data["destinations"]) >= 10
+    dest_ids = [d["id"] for d in data["destinations"]]
+    assert "store" in dest_ids
+    assert "orders" in dest_ids
+    assert "wallet" in dest_ids
+    assert "giveaways" in dest_ids
+    assert "support" in dest_ids
+
+
+
 

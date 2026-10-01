@@ -30,7 +30,7 @@ from ..models import AdminAuditLog, AdminUser, BroadcastDraft, BroadcastPreset, 
 from ..services.admin_audit import log_admin_audit
 from ..services.broadcast_draft_service import BroadcastDraftService
 from ..services.welcome_service import WelcomeService
-from ..telegram import TelegramApiError, TelegramClient
+from ..telegram import TelegramApiError, TelegramClient, get_bot_username
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +74,21 @@ class BroadcastPreviewResponse(BaseModel):
 class BroadcastStatsResponse(BaseModel):
     total_registered_users: int
     recent_broadcasts: list[dict[str, Any]]
+
+
+class BroadcastButtonDestination(BaseModel):
+    id: str
+    label_ar: str
+    label_en: str
+    url: str
+    description: str
+
+
+class BroadcastDestinationsResponse(BaseModel):
+    bot_username: str
+    miniapp_url: str | None
+    support_url: str | None
+    destinations: list[BroadcastButtonDestination]
 
 
 class BroadcastPresetResponse(BaseModel):
@@ -290,6 +305,104 @@ def get_broadcast_stats(
     return BroadcastStatsResponse(
         total_registered_users=total_users,
         recent_broadcasts=history,
+    )
+
+
+@router.get("/destinations", response_model=BroadcastDestinationsResponse, summary="Get standard Telegram bot navigation button destinations")
+def get_broadcast_button_destinations(
+    settings: Settings = Depends(get_settings),
+    admin: AdminUser = Depends(get_current_admin),
+) -> BroadcastDestinationsResponse:
+    bot_username = get_bot_username(settings)
+    miniapp_url = settings.get_effective_miniapp_url()
+    support_handle = (settings.support_username or "").strip().lstrip("@")
+    support_url = f"https://t.me/{support_handle}" if support_handle else ""
+    base_tg = f"https://t.me/{bot_username}" if bot_username else "https://t.me"
+
+    destinations = [
+        BroadcastButtonDestination(
+            id="store",
+            label_ar="🛍️ فتح المتجر",
+            label_en="🛍️ Open Store",
+            url=miniapp_url or f"{base_tg}?start=store",
+            description="Opens the main store catalog / Mini App",
+        ),
+        BroadcastButtonDestination(
+            id="orders",
+            label_ar="📦 متابعة طلباتي",
+            label_en="📦 My Orders",
+            url=f"{base_tg}?start=orders",
+            description="Opens customer order history and active orders",
+        ),
+        BroadcastButtonDestination(
+            id="wallet",
+            label_ar="💳 شحن المحفظة",
+            label_en="💳 Wallet & Top-up",
+            url=f"{base_tg}?start=wallet",
+            description="Opens customer wallet balance and deposit flow",
+        ),
+        BroadcastButtonDestination(
+            id="luck",
+            label_ar="🎡 ساحة الحظ",
+            label_en="🎡 Luck Arena",
+            url=f"{base_tg}?start=luck",
+            description="Opens luck wheel and spin arena",
+        ),
+        BroadcastButtonDestination(
+            id="giveaways",
+            label_ar="🎁 السحوبات والجوائز",
+            label_en="🎁 Giveaways",
+            url=f"{base_tg}?start=giveaways",
+            description="Opens active giveaways and prize draws",
+        ),
+        BroadcastButtonDestination(
+            id="offers",
+            label_ar="🔥 العروض والتخفيضات",
+            label_en="🔥 Special Offers",
+            url=f"{base_tg}?start=offers",
+            description="Opens active promotional offers and discounts",
+        ),
+        BroadcastButtonDestination(
+            id="redeem",
+            label_ar="🎟️ استرداد كود الخصم",
+            label_en="🎟️ Redeem Promo Code",
+            url=f"{base_tg}?start=redeem",
+            description="Opens coupon and voucher code redemption",
+        ),
+        BroadcastButtonDestination(
+            id="referral",
+            label_ar="👥 دعوة الأصدقاء",
+            label_en="👥 Invite Friends",
+            url=f"{base_tg}?start=referral",
+            description="Opens referral link sharing hub",
+        ),
+        BroadcastButtonDestination(
+            id="tickets",
+            label_ar="🎫 تذاكر الدعم الفني",
+            label_en="🎫 Support Tickets",
+            url=f"{base_tg}?start=tickets",
+            description="Opens support tickets management",
+        ),
+        BroadcastButtonDestination(
+            id="account",
+            label_ar="👤 تفاصيل الحساب",
+            label_en="👤 Account Profile",
+            url=f"{base_tg}?start=account",
+            description="Opens customer profile and loyalty tier",
+        ),
+        BroadcastButtonDestination(
+            id="support",
+            label_ar="💬 الدعم الفني المباشر",
+            label_en="💬 Customer Support",
+            url=support_url or base_tg,
+            description="Direct link to customer support agent",
+        ),
+    ]
+    return BroadcastDestinationsResponse(
+        bot_username=bot_username,
+        miniapp_url=miniapp_url,
+        support_url=support_url,
+        destinations=destinations,
     )
 
 

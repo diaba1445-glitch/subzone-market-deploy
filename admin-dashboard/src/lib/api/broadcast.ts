@@ -183,3 +183,29 @@ export async function resetNewUserWelcomeConfig(): Promise<NewUserWelcomeConfig>
   });
 }
 
+// ----------------------------------------------------------------------------
+// Bot Navigation Destinations API
+// ----------------------------------------------------------------------------
+
+export interface BroadcastButtonDestination {
+  id: string;
+  label_ar: string;
+  label_en: string;
+  url: string;
+  description: string;
+}
+
+export interface BroadcastDestinationsResponse {
+  bot_username: string;
+  miniapp_url: string | null;
+  support_url: string | null;
+  destinations: BroadcastButtonDestination[];
+}
+
+export async function getBroadcastDestinations(): Promise<BroadcastDestinationsResponse> {
+  return apiClient<BroadcastDestinationsResponse>("/api/v1/admin/broadcast/destinations", {
+    method: "GET",
+  });
+}
+
+
