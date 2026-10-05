@@ -149,10 +149,10 @@ def canonicalize_destination(
 ) -> str:
     dtype = destination_type.strip().lower()
     acc = destination_account.strip()
-    if dtype == "vodafone_cash":
+    if dtype in ("vodafone_cash", "mobile_wallet", "wallet"):
         if not re.match(r"^01[0125][0-9]{8}$", acc):
             raise InvalidDestinationError(
-                "Invalid Vodafone Cash wallet number. Must be 11 digits starting with 010, 011, 012, or 015."
+                "Invalid mobile wallet number. Must be 11 digits starting with 010, 011, 012, or 015."
             )
         return acc
     elif dtype == "instapay":
@@ -249,9 +249,13 @@ class WithdrawalService:
         if currency.strip().upper() != CURRENCY_EGP:
             raise InvalidCurrencyError(f"Withdrawals are strictly supported in {CURRENCY_EGP} only.")
 
+        norm_dtype = destination_type.strip().lower()
+        if norm_dtype in ("wallet", "mobile_wallet"):
+            norm_dtype = "vodafone_cash"
+
         # 2. Canonicalize destination
         canonical_destination = canonicalize_destination(
-            destination_type=destination_type,
+            destination_type=norm_dtype,
             destination_account=destination_account,
             beneficiary_name=beneficiary_name,
         )
@@ -269,7 +273,7 @@ class WithdrawalService:
             if (
                 existing.amount == q_amount
                 and existing.currency == CURRENCY_EGP
-                and existing.destination_type == destination_type.strip().lower()
+                and existing.destination_type in (norm_dtype, destination_type.strip().lower())
                 and existing.destination_account == canonical_destination
             ):
                 return existing
@@ -356,7 +360,7 @@ class WithdrawalService:
             amount=q_amount,
             currency=CURRENCY_EGP,
             status="REQUESTED",
-            destination_type=destination_type.strip().lower(),
+            destination_type=norm_dtype,
             destination_account=canonical_destination,
             client_idempotency_key=client_idempotency_key,
             created_at=now,

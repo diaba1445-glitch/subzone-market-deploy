@@ -300,8 +300,8 @@ export function RewardsGuideModal({
                   </div>
                   <p className="text-[11px] text-slate-400 leading-relaxed">
                     {isRTL
-                      ? "الجائزة ليست قسيمة أو خصم، بل رصيد مالي حقيقي (EGP) يضاف فوراً لمحفظتك للشراء أو السحب."
-                      : "Prizes are real cash balances added directly to your wallet to buy products or withdraw via InstaPay & Vodafone Cash."}
+                      ? "الجائزة ليست قسيمة أو خصم، بل رصيد مالي حقيقي (EGP) يضاف فوراً لمحفظتك للشراء أو السحب عبر المحافظ الإلكترونية."
+                      : "Prizes are real cash balances added directly to your wallet to buy products or withdraw via Mobile Wallets (Vodafone, Orange, Etisalat, WE)."}
                   </p>
                 </div>
 

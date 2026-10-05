@@ -3,8 +3,6 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  Wallet,
-  Building2,
   Smartphone,
   CheckCircle2,
   AlertCircle,
@@ -22,31 +20,6 @@ interface WithdrawalModalProps {
   onClose: () => void;
   availableBalance: number;
   onSuccess?: (item: CustomerWithdrawalItem) => void;
-}
-
-function validateEgyptianIban(iban: string): boolean {
-  const clean = iban.replace(/\s+/g, "").toUpperCase();
-  if (clean.length !== 29) return false;
-  if (!clean.startsWith("EG")) return false;
-  if (!/^[A-Z0-9]+$/.test(clean)) return false;
-
-  const reordered = clean.slice(4) + clean.slice(0, 4);
-  let numericStr = "";
-  for (let i = 0; i < reordered.length; i++) {
-    const code = reordered.charCodeAt(i);
-    if (code >= 65 && code <= 90) {
-      numericStr += (code - 55).toString();
-    } else {
-      numericStr += reordered[i];
-    }
-  }
-
-  let remainder = 0;
-  for (let i = 0; i < numericStr.length; i += 7) {
-    const chunk = remainder.toString() + numericStr.slice(i, i + 7);
-    remainder = parseInt(chunk, 10) % 97;
-  }
-  return remainder === 1;
 }
 
 function generateIdempotencyKey(): string {
@@ -69,10 +42,9 @@ export function WithdrawalModal({
   const { isRTL, haptic } = useTelegram();
   const queryClient = useQueryClient();
 
-  const [destinationType, setDestinationType] = useState<WithdrawalDestinationType>("vodafone_cash");
+  const [destinationType] = useState<WithdrawalDestinationType>("vodafone_cash");
   const [amountStr, setAmountStr] = useState<string>("");
   const [accountNumber, setAccountNumber] = useState<string>("");
-  const [beneficiaryName, setBeneficiaryName] = useState<string>("");
 
   // Retain the same idempotency key across retries of the current submission
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => generateIdempotencyKey());
@@ -91,7 +63,6 @@ export function WithdrawalModal({
   const handleClose = () => {
     setAmountStr("");
     setAccountNumber("");
-    setBeneficiaryName("");
     setError(null);
     setSuccessItem(null);
     setIdempotencyKey(generateIdempotencyKey());
@@ -115,36 +86,15 @@ export function WithdrawalModal({
 
     if (accountNumber) {
       const trimmed = accountNumber.trim();
-      if (destinationType === "vodafone_cash") {
-        if (!/^01[0125][0-9]{8}$/.test(trimmed)) {
-          return isRTL
-            ? "رقم المحفظة غير صالح (يجب أن يتكون من 11 رقم يبدأ بـ 010 أو 011 أو 012 أو 015)"
-            : "Invalid mobile wallet number (must be 11 digits starting with 010, 011, 012, or 015)";
-        }
-      } else if (destinationType === "instapay") {
-        const isIpa = /^[a-z0-9._-]+@instapay$/i.test(trimmed);
-        const isMobile = /^01[0125][0-9]{8}$/.test(trimmed);
-        if (!isIpa && !isMobile) {
-          return isRTL
-            ? "عنوان إنستاباي غير صالح (يجب أن يكون عنوان @instapay أو رقم هاتف مكون من 11 رقم)"
-            : "Invalid InstaPay address (must be @instapay handle or 11-digit mobile number)";
-        }
-      } else if (destinationType === "bank_account") {
-        if (!validateEgyptianIban(trimmed)) {
-          return isRTL
-            ? "رقم الآيبان المصري غير صالح (يجب أن يتكون من 29 خانة تبدأ بـ EG ويجتاز فحص Mod-97)"
-            : "Invalid Egyptian IBAN (must be 29 characters starting with EG passing Mod-97)";
-        }
-        if (beneficiaryName.trim().length < 3) {
-          return isRTL
-            ? "اسم المستفيد مطلوب للتحويل البنكي (3 أحرف على الأقل)"
-            : "Beneficiary name is required for bank transfer (min 3 characters)";
-        }
+      if (!/^01[0125][0-9]{8}$/.test(trimmed)) {
+        return isRTL
+          ? "رقم المحفظة غير صالح (يجب أن يتكون من 11 رقم يبدأ بـ 010 أو 011 أو 012 أو 015)"
+          : "Invalid mobile wallet number (must be 11 digits starting with 010, 011, 012, or 015)";
       }
     }
 
     return null;
-  }, [amountStr, numericAmount, availableBalance, accountNumber, beneficiaryName, destinationType, isRTL]);
+  }, [amountStr, numericAmount, availableBalance, accountNumber, isRTL]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -160,7 +110,6 @@ export function WithdrawalModal({
         amount: numericAmount,
         destination_type: destinationType,
         destination_account: accountNumber.trim(),
-        beneficiary_name: destinationType === "bank_account" ? beneficiaryName.trim() : undefined,
         idempotency_key: idempotencyKey,
       });
       setSuccessItem(res);
@@ -219,8 +168,8 @@ export function WithdrawalModal({
               </h3>
               <p className="text-xs text-slate-400 mt-1">
                 {isRTL
-                  ? "طلبك قيد المراجعة حالياً من قبل الإدارة وسيتم إشعارك فور إتمام التحويل."
-                  : "Your request is currently under review and will be processed shortly."}
+                  ? "طلبك قيد المراجعة حالياً من قبل الإدارة وسيتم إشعارك فور إتمام التحويل لمحفظتك."
+                  : "Your request is currently under review and will be transferred to your wallet shortly."}
               </p>
             </div>
 
@@ -230,13 +179,19 @@ export function WithdrawalModal({
                 <span className="font-mono font-bold text-white">{successItem.internal_withdrawal_id}</span>
               </div>
               <div className="flex justify-between text-slate-300">
+                <span className="text-slate-400">{isRTL ? "طريقة السحب" : "Method"}</span>
+                <span className="text-white font-medium">
+                  {isRTL ? "المحفظة الإلكترونية (كاش)" : "Mobile Wallet (Cash)"}
+                </span>
+              </div>
+              <div className="flex justify-between text-slate-300">
                 <span className="text-slate-400">{isRTL ? "المبلغ المطلوب" : "Amount"}</span>
                 <span className="font-bold text-emerald-400">
                   {successItem.amount} {successItem.currency}
                 </span>
               </div>
               <div className="flex justify-between text-slate-300">
-                <span className="text-slate-400">{isRTL ? "الوجهة" : "Destination"}</span>
+                <span className="text-slate-400">{isRTL ? "رقم المحفظة" : "Wallet Number"}</span>
                 <span className="font-mono text-slate-200">{successItem.destination_account}</span>
               </div>
               <div className="flex justify-between text-slate-300">
@@ -272,53 +227,28 @@ export function WithdrawalModal({
               </div>
             </div>
 
-            {/* Destination Tabs */}
-            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-800/60 border border-white/5 mb-4">
-              <button
-                type="button"
-                onClick={() => {
-                  setDestinationType("vodafone_cash");
-                  haptic.selection();
-                }}
-                className={`flex flex-col items-center justify-center py-2 px-1 rounded-xl text-xs font-medium transition min-h-[44px] ${
-                  destinationType === "vodafone_cash"
-                    ? "bg-primary text-white shadow-md shadow-primary/30"
-                    : "text-slate-400 hover:text-white"
-                }`}
-              >
-                <Smartphone className="w-4 h-4 mb-1" />
-                <span>{isRTL ? "فودافون كاش" : "Vodafone Cash"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDestinationType("instapay");
-                  haptic.selection();
-                }}
-                className={`flex flex-col items-center justify-center py-2 px-1 rounded-xl text-xs font-medium transition min-h-[44px] ${
-                  destinationType === "instapay"
-                    ? "bg-primary text-white shadow-md shadow-primary/30"
-                    : "text-slate-400 hover:text-white"
-                }`}
-              >
-                <Wallet className="w-4 h-4 mb-1" />
-                <span>{isRTL ? "إنستاباي" : "InstaPay"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDestinationType("bank_account");
-                  haptic.selection();
-                }}
-                className={`flex flex-col items-center justify-center py-2 px-1 rounded-xl text-xs font-medium transition min-h-[44px] ${
-                  destinationType === "bank_account"
-                    ? "bg-primary text-white shadow-md shadow-primary/30"
-                    : "text-slate-400 hover:text-white"
-                }`}
-              >
-                <Building2 className="w-4 h-4 mb-1" />
-                <span>{isRTL ? "تحويل بنكي" : "Bank Transfer"}</span>
-              </button>
+            {/* Payment Method Badge/Card (Broad Mobile Wallet) */}
+            <div className="p-3.5 rounded-2xl bg-slate-800/60 border border-white/5 mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-blue-500/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
+                  <Smartphone className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-bold text-white">
+                      {isRTL ? "المحفظة الإلكترونية (كاش)" : "Mobile Wallet (Cash)"}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                      {isRTL ? "متاح" : "Active"}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {isRTL
+                      ? "فودافون كاش • أورنج كاش • اتصالات كاش • وي باي"
+                      : "Vodafone Cash • Orange Cash • Etisalat Cash • WE Pay"}
+                  </p>
+                </div>
+              </div>
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-4">
@@ -369,60 +299,40 @@ export function WithdrawalModal({
                 </div>
               </div>
 
-              {/* Destination Specific Inputs */}
+              {/* Destination Input: Broad Mobile Wallet Number */}
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                  {destinationType === "vodafone_cash"
-                    ? isRTL
-                      ? "رقم محفظة فودافون كاش (11 رقم)"
-                      : "Mobile Wallet Number (11 digits)"
-                    : destinationType === "instapay"
-                    ? isRTL
-                      ? "عنوان الدفع إنستاباي (IPA أو رقم هاتف)"
-                      : "InstaPay Address (username@instapay or mobile)"
-                    : isRTL
-                    ? "رقم الآيبان المصري (IBAN)"
-                    : "Egyptian IBAN (29 characters)"}
-                </label>
+                <div className="flex justify-between items-center mb-1.5">
+                  <label className="text-xs font-semibold text-slate-300">
+                    {isRTL ? "رقم المحفظة الإلكترونية (11 رقم)" : "Mobile Wallet Number (11 digits)"}
+                  </label>
+                  <span className="text-[11px] text-slate-400 font-mono">
+                    010 / 011 / 012 / 015
+                  </span>
+                </div>
                 <input
-                  type="text"
+                  type="tel"
+                  inputMode="numeric"
+                  maxLength={11}
                   value={accountNumber}
-                  onChange={(e) => setAccountNumber(e.target.value)}
-                  placeholder={
-                    destinationType === "vodafone_cash"
-                      ? "010xxxxxxxx"
-                      : destinationType === "instapay"
-                      ? "username@instapay"
-                      : "EGxxxxxxxxxxxxxxxxxxxxxxxxx"
-                  }
+                  onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, ""))}
+                  placeholder="010 / 011 / 012 / 015 (01xxxxxxxxx)"
                   className="w-full bg-slate-800/80 border border-white/10 rounded-2xl px-4 py-3 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-primary transition min-h-[44px]"
                   required
                 />
+                <p className="text-[11px] text-slate-400 mt-1">
+                  {isRTL
+                    ? "يقبل جميع محافظ كاش في مصر: فودافون، أورنج، اتصالات، وي كاش والمحافظ البنكية الذكية."
+                    : "Supports all Egyptian cash wallets: Vodafone, Orange, Etisalat, WE, and Smart Bank Wallets."}
+                </p>
               </div>
-
-              {destinationType === "bank_account" && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    {isRTL ? "اسم المستفيد ثلاثي كما في البنك" : "Beneficiary Full Name"}
-                  </label>
-                  <input
-                    type="text"
-                    value={beneficiaryName}
-                    onChange={(e) => setBeneficiaryName(e.target.value)}
-                    placeholder={isRTL ? "الاسم الثلاثي باللغة العربية أو الإنجليزية" : "Full legal beneficiary name"}
-                    className="w-full bg-slate-800/80 border border-white/10 rounded-2xl px-4 py-3 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-primary transition min-h-[44px]"
-                    required
-                  />
-                </div>
-              )}
 
               {/* Informational Policy Note */}
               <div className="flex items-start gap-2 bg-slate-800/40 p-3 rounded-2xl border border-white/5 text-[11px] text-slate-400">
                 <Info className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
                 <p className="leading-relaxed">
                   {isRTL
-                    ? "يتم التحويل خلال دقائق حتى 24 ساعة. الحد الأقصى اليومي للسحب هو 10,000 ج.م، مع فترة انتظار 15 دقيقة بين الطلبات المكتملة."
-                    : "Transfers are processed within 24 hours. Daily rolling limit is 10,000 EGP, with a 15-minute cooldown between terminal requests."}
+                    ? "يتم التحويل لمحفظتك خلال 24 ساعة كحد أقصى. الحد اليومي للسحب 10,000 ج.م، مع فترة انتظار 15 دقيقة بين الطلبات."
+                    : "Transfers to your wallet are processed within 24 hours. Daily rolling limit is 10,000 EGP, with a 15-minute cooldown between terminal requests."}
                 </p>
               </div>
 

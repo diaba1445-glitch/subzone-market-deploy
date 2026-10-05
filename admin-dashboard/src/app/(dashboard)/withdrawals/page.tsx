@@ -36,7 +36,7 @@ const STATUS_FILTERS = [
 
 const DESTINATION_FILTERS = [
   { label: "All Destinations", value: "" },
-  { label: "Vodafone Cash", value: "vodafone_cash" },
+  { label: "Mobile Wallet (Cash)", value: "vodafone_cash" },
   { label: "InstaPay", value: "instapay" },
   { label: "Bank Account", value: "bank_account" },
 ];
@@ -89,7 +89,7 @@ export default function WithdrawalsListPage() {
   const formatDestinationType = (type: string) => {
     switch (type) {
       case "vodafone_cash":
-        return "Vodafone Cash";
+        return "Mobile Wallet (Cash)";
       case "instapay":
         return "InstaPay";
       case "bank_account":

@@ -500,7 +500,7 @@ def t_wallet_dashboard(lang: str, balance_str: str, locked_str: str) -> str:
             f"💰 <b>الرصيد المتاح:</b> <code>{balance_str} EGP</code>\n"
             f"🔒 <b>الرصيد المعلق:</b> <code>{locked_str} EGP</code>\n\n"
             "• استخدم رصيدك للشراء والدفع الفوري بضغطة زر.\n"
-            "• يمكنك سحب أرباحك عبر فودافون كاش أو إنستاباي أو الحساب البنكي.\n\n"
+            "• يمكنك سحب أرباحك عبر المحافظ الإلكترونية (فودافون كاش، أورنج كاش، اتصالات كاش، وي باي).\n\n"
             "👇 اختر العملية المطلوبة أدناه:"
         )
     return (
@@ -508,7 +508,7 @@ def t_wallet_dashboard(lang: str, balance_str: str, locked_str: str) -> str:
         f"💰 <b>Available Balance:</b> <code>{balance_str} EGP</code>\n"
         f"🔒 <b>Locked Balance:</b> <code>{locked_str} EGP</code>\n\n"
         "• Use your wallet balance to purchase and pay instantly.\n"
-        "• You can withdraw funds via Vodafone Cash, InstaPay, or Bank Transfer.\n\n"
+        "• You can withdraw funds via Mobile Wallets (Vodafone Cash, Orange Cash, Etisalat Cash, WE Pay).\n\n"
         "👇 Choose an action below:"
     )
 
