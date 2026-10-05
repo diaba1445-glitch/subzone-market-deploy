@@ -622,6 +622,10 @@ def _enrich_draft(draft: BroadcastDraft, db: Session) -> BroadcastDraftResponse:
             live_price = str(prod.customer_price)
             draft_price = draft.snapshot_data.get("new_price") or draft.snapshot_data.get("current_price")
             matches = (live_price == str(draft_price))
+
+            svc = BroadcastDraftService(db)
+            live_stock = svc._get_product_available_quantity(prod)
+
             live_parity = {
                 "product_found": True,
                 "is_active": prod.is_active,
@@ -629,6 +633,7 @@ def _enrich_draft(draft: BroadcastDraft, db: Session) -> BroadcastDraftResponse:
                 "availability": prod.availability,
                 "live_price": live_price,
                 "draft_price": draft_price,
+                "live_stock": live_stock,
                 "matches_live": matches and prod.is_active and prod.store_visible,
             }
         else:
@@ -770,6 +775,24 @@ def list_broadcast_drafts(
         )
     )
 
+    svc = BroadcastDraftService(db)
+    svc.get_or_create_default_presets()
+
+    # Automatically refresh pending drafts generated before stock support was added
+    has_refreshed = False
+    for d in drafts:
+        if d.status == "PENDING_APPROVAL" and d.product_id:
+            snap = d.snapshot_data or {}
+            if not snap.get("is_manually_edited"):
+                if "Available:" not in d.message_text and "{available_stock}" not in d.message_text:
+                    try:
+                        svc.refresh_draft(d.id)
+                        has_refreshed = True
+                    except Exception as exc:
+                        logger.warning("broadcast_draft_auto_refresh_failed draft_id=%s exc=%s", d.id, exc)
+    if has_refreshed:
+        db.commit()
+
     return BroadcastDraftsListResponse(
         items=[_enrich_draft(d, db) for d in drafts],
         total=total,
@@ -806,6 +829,9 @@ def update_broadcast_draft(
 
     if body.message_text is not None:
         draft.message_text = body.message_text
+        snap = dict(draft.snapshot_data or {})
+        snap["is_manually_edited"] = True
+        draft.snapshot_data = snap
     if body.image_url is not None:
         draft.image_url = body.image_url.strip() if body.image_url.strip() else None
     if body.button_text is not None:
@@ -841,6 +867,30 @@ def refresh_broadcast_draft(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     return _enrich_draft(updated, db)
+
+
+@router.post("/drafts/refresh-all", summary="Re-sync all pending drafts against latest product catalog state")
+def refresh_all_pending_drafts(
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> dict[str, int]:
+    svc = BroadcastDraftService(db)
+    pending_drafts = list(
+        db.scalars(
+            select(BroadcastDraft).where(
+                BroadcastDraft.status == "PENDING_APPROVAL",
+                BroadcastDraft.product_id.is_not(None),
+            )
+        )
+    )
+    count = 0
+    for d in pending_drafts:
+        try:
+            svc.refresh_draft(d.id)
+            count += 1
+        except Exception as exc:
+            logger.warning("Failed to refresh draft %s: %s", d.id, exc)
+    return {"refreshed_count": count}
 
 
 @router.post("/drafts/{draft_id}/preview", response_model=BroadcastPreviewResponse, summary="Send test preview of draft to admin Telegram")

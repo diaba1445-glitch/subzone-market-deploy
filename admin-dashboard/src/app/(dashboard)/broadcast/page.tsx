@@ -13,6 +13,7 @@ import {
   refreshBroadcastDraft,
   approveBroadcastDraft,
   dismissBroadcastDraft,
+  refreshAllBroadcastDrafts,
   getBroadcastPresets,
   updateBroadcastPreset,
   resetBroadcastPreset,
@@ -71,6 +72,7 @@ import {
   Sliders,
   Layers,
   ArrowRightLeft,
+  Package,
 } from "lucide-react";
 
 /** Safely renders Telegram-supported HTML tags inside the mockup preview */
@@ -405,6 +407,18 @@ export default function BroadcastPage() {
     onError: (err: any) => setFeedbackError(err.message || "Failed to refresh draft."),
   });
 
+  const refreshAllDraftsMutation = useMutation({
+    mutationFn: refreshAllBroadcastDrafts,
+    onSuccess: (data) => {
+      setFeedbackSuccess(`Synchronized ${data.refreshed_count} drafts with live catalog!`);
+      setFeedbackError(null);
+      queryClient.invalidateQueries({ queryKey: ["broadcastDrafts"] });
+      queryClient.invalidateQueries({ queryKey: ["broadcastPendingCount"] });
+      setTimeout(() => setFeedbackSuccess(null), 4000);
+    },
+    onError: (err: any) => setFeedbackError(err.message || "Failed to sync drafts with live catalog."),
+  });
+
   const updateDraftMutation = useMutation({
     mutationFn: ({ id, body }: { id: number; body: any }) => updateBroadcastDraft(id, body),
     onSuccess: () => {
@@ -733,18 +747,32 @@ export default function BroadcastPage() {
                 Broadcasts automatically generated from product events. Review, test, or edit before releasing to customers.
               </p>
             </div>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                queryClient.invalidateQueries({ queryKey: ["broadcastDrafts"] });
-                queryClient.invalidateQueries({ queryKey: ["broadcastPendingCount"] });
-              }}
-              className="gap-1.5 text-xs"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Refresh Queue
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  queryClient.invalidateQueries({ queryKey: ["broadcastDrafts"] });
+                  queryClient.invalidateQueries({ queryKey: ["broadcastPendingCount"] });
+                }}
+                className="gap-1.5 text-xs"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Refresh Queue
+              </Button>
+              {pendingDrafts.length > 0 && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => refreshAllDraftsMutation.mutate()}
+                  disabled={refreshAllDraftsMutation.isPending}
+                  className="gap-1.5 text-xs text-cyan-400 hover:text-cyan-300"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshAllDraftsMutation.isPending ? "animate-spin" : ""}`} />
+                  Sync All with Live Catalog
+                </Button>
+              )}
+            </div>
           </div>
 
           {isDraftsLoading ? (
@@ -804,6 +832,19 @@ export default function BroadcastPage() {
                           {isParityWarning && (
                             <span className="text-[11px] font-medium text-amber-400 flex items-center gap-1 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
                               <AlertTriangle className="w-3 h-3" /> Product modified since draft created
+                            </span>
+                          )}
+
+                          {parity && parity.live_stock !== undefined && (
+                            <span
+                              className={`text-[11px] font-medium flex items-center gap-1 px-2 py-0.5 rounded border ${
+                                parity.live_stock > 0
+                                  ? "text-cyan-400 bg-cyan-500/10 border-cyan-500/20"
+                                  : "text-rose-400 bg-rose-500/10 border-rose-500/20"
+                              }`}
+                            >
+                              <Package className="w-3 h-3" />
+                              {parity.live_stock > 0 ? `${parity.live_stock} in stock` : "Out of stock"}
                             </span>
                           )}
 
@@ -1869,6 +1910,8 @@ export default function BroadcastPage() {
                 "category_name",
                 "currency",
                 "delivery_type",
+                "available_stock",
+                "available_quantity",
                 "deep_link",
                 "store_link",
               ].map((chip) => (

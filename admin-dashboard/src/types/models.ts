@@ -782,6 +782,7 @@ export interface BroadcastDraftLiveParity {
   availability?: boolean;
   live_price?: string;
   draft_price?: string;
+  live_stock?: number;
   matches_live: boolean;
 }
 

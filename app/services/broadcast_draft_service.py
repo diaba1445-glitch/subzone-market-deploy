@@ -32,7 +32,8 @@ DEFAULT_PRESETS: dict[str, dict[str, str]] = {
             "We are excited to announce that <b>{product_name}</b> is now available in our store!\n\n"
             "💰 <b>Price:</b> <b>{current_price} {currency}</b>\n"
             "📦 <b>Category:</b> {category_name}\n"
-            "⚡ <b>Delivery:</b> {delivery_type}\n\n"
+            "⚡ <b>Delivery:</b> {delivery_type}\n"
+            "🟢 <b>Available:</b> {available_stock}\n\n"
             "<i>Tap below to grab yours immediately!</i>"
         ),
         "button_text_template": "🛒 Order Now ({current_price} {currency})",
@@ -45,7 +46,8 @@ DEFAULT_PRESETS: dict[str, dict[str, str]] = {
             "Great news! The price for <b>{product_name}</b> has just been reduced!\n\n"
             "💰 <b>Price:</b> <s>{old_price} {currency}</s> ➡️ <b>{current_price} {currency}</b> ({discount_percent}% OFF)\n"
             "📦 <b>Category:</b> {category_name}\n"
-            "⚡ <b>Delivery:</b> {delivery_type}\n\n"
+            "⚡ <b>Delivery:</b> {delivery_type}\n"
+            "🟢 <b>Available:</b> {available_stock}\n\n"
             "<i>Limited time pricing — grab it before stock runs out!</i>"
         ),
         "button_text_template": "🔥 Get Deal ({current_price} {currency})",
@@ -58,7 +60,8 @@ DEFAULT_PRESETS: dict[str, dict[str, str]] = {
             "By popular demand, <b>{product_name}</b> is back in stock and ready for delivery!\n\n"
             "💰 <b>Price:</b> <b>{current_price} {currency}</b>\n"
             "📦 <b>Category:</b> {category_name}\n"
-            "⚡ <b>Delivery:</b> {delivery_type}\n\n"
+            "⚡ <b>Delivery:</b> {delivery_type}\n"
+            "🟢 <b>Available:</b> {available_stock}\n\n"
             "<i>Available now with instant processing!</i>"
         ),
         "button_text_template": "⚡ Order Now ({current_price} {currency})",
@@ -89,6 +92,7 @@ class BroadcastDraftService:
         existing_types = {p.event_type for p in presets}
 
         created = False
+        updated = False
         for event_type, data in DEFAULT_PRESETS.items():
             if event_type not in existing_types:
                 p = BroadcastPreset(
@@ -100,8 +104,28 @@ class BroadcastDraftService:
                 )
                 self.db.add(p)
                 created = True
+            else:
+                p = next((x for x in presets if x.event_type == event_type), None)
+                if (
+                    p
+                    and "{available_stock}" not in p.template_text
+                    and "{available_quantity}" not in p.template_text
+                    and "{stock_amount}" not in p.template_text
+                ):
+                    if "{delivery_type}\n\n" in p.template_text:
+                        p.template_text = p.template_text.replace(
+                            "{delivery_type}\n\n",
+                            "{delivery_type}\n🟢 <b>Available:</b> {available_stock}\n\n",
+                        )
+                        updated = True
+                    elif "{delivery_type}\n" in p.template_text:
+                        p.template_text = p.template_text.replace(
+                            "{delivery_type}\n",
+                            "{delivery_type}\n🟢 <b>Available:</b> {available_stock}\n",
+                        )
+                        updated = True
 
-        if created:
+        if created or updated:
             self.db.commit()
             presets = list(self.db.scalars(select(BroadcastPreset).order_by(BroadcastPreset.id.asc())))
 
@@ -180,6 +204,24 @@ class BroadcastDraftService:
             text = text.replace(f"{{{k}}}", str(v))
         return text
 
+    def _get_product_available_quantity(self, product: Product) -> int:
+        """Calculate effective available stock for broadcast presentation."""
+        if not product.is_active or not product.store_visible or not product.availability:
+            return 0
+        if product.stock_override is not None:
+            return max(0, product.stock_override)
+        try:
+            from .effective_capacity import EffectiveCapacityService
+
+            effective_svc = EffectiveCapacityService(self.db, self.settings)
+            cap = effective_svc.get_effective_capacity(product, live=False)
+            if cap and cap.is_purchasable:
+                return max(0, cap.effective_quantity)
+            return 0
+        except Exception as exc:
+            logger.warning("broadcast_calculate_stock_failed product_id=%s exc=%s", product.id, exc)
+            return 1 if product.availability else 0
+
     def _get_product_context(
         self,
         product: Product,
@@ -203,6 +245,14 @@ class BroadcastDraftService:
         if getattr(product, "delivery_type", None) == "manual":
             delivery_type_display = "Manual Delivery"
 
+        avail_qty = self._get_product_available_quantity(product)
+        if avail_qty >= 1_000_000:
+            available_stock_display = "In Stock"
+        elif avail_qty > 0:
+            available_stock_display = f"{avail_qty} in stock"
+        else:
+            available_stock_display = "Out of Stock"
+
         miniapp_url = self.settings.get_effective_miniapp_url()
         bot_username = self._get_bot_username()
 
@@ -225,6 +275,9 @@ class BroadcastDraftService:
             "discount_percent": discount_percent,
             "category_name": category_name,
             "delivery_type": delivery_type_display,
+            "available_stock": available_stock_display,
+            "available_quantity": avail_qty,
+            "stock_amount": avail_qty,
             "promotion_text": promotion_text or "",
             "deep_link": deep_link,
             "store_link": store_link,
@@ -271,6 +324,7 @@ class BroadcastDraftService:
                 "product_name": product.display_name,
                 "current_price": str(product.customer_price),
                 "category_id": product.category_id,
+                "available_stock": ctx["available_quantity"],
             }
             existing.updated_at = datetime.now(UTC)
             self.db.commit()
@@ -290,6 +344,7 @@ class BroadcastDraftService:
                 "product_name": product.display_name,
                 "current_price": str(product.customer_price),
                 "category_id": product.category_id,
+                "available_stock": ctx["available_quantity"],
             },
         )
         self.db.add(draft)
@@ -337,6 +392,7 @@ class BroadcastDraftService:
                 "new_price": str(new_price),
                 "discount_percent": ctx["discount_percent"],
                 "category_id": product.category_id,
+                "available_stock": ctx["available_quantity"],
             }
             existing.updated_at = datetime.now(UTC)
             self.db.commit()
@@ -358,6 +414,7 @@ class BroadcastDraftService:
                 "new_price": str(new_price),
                 "discount_percent": ctx["discount_percent"],
                 "category_id": product.category_id,
+                "available_stock": ctx["available_quantity"],
             },
         )
         self.db.add(draft)
@@ -396,6 +453,7 @@ class BroadcastDraftService:
                 "product_name": product.display_name,
                 "current_price": str(product.customer_price),
                 "restocked_at": datetime.now(UTC).isoformat(),
+                "available_stock": ctx["available_quantity"],
             }
             existing.updated_at = datetime.now(UTC)
             self.db.commit()
@@ -414,6 +472,7 @@ class BroadcastDraftService:
                 "product_name": product.display_name,
                 "current_price": str(product.customer_price),
                 "restocked_at": datetime.now(UTC).isoformat(),
+                "available_stock": ctx["available_quantity"],
             },
         )
         self.db.add(draft)
@@ -539,6 +598,7 @@ class BroadcastDraftService:
 
         snap["current_price"] = str(product.customer_price)
         snap["product_name"] = product.display_name
+        snap["available_stock"] = ctx["available_quantity"]
         draft.snapshot_data = snap
         draft.updated_at = datetime.now(UTC)
         self.db.commit()

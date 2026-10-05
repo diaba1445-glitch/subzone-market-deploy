@@ -108,6 +108,12 @@ export async function refreshBroadcastDraft(id: number): Promise<BroadcastDraft>
   });
 }
 
+export async function refreshAllBroadcastDrafts(): Promise<{ refreshed_count: number }> {
+  return apiClient<{ refreshed_count: number }>("/api/v1/admin/broadcast/drafts/refresh-all", {
+    method: "POST",
+  });
+}
+
 export async function previewBroadcastDraft(id: number): Promise<BroadcastPreviewResponse> {
   return apiClient<BroadcastPreviewResponse>(`/api/v1/admin/broadcast/drafts/${id}/preview`, {
     method: "POST",

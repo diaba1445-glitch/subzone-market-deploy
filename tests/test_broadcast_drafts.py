@@ -368,3 +368,58 @@ def test_draft_edit_image_url_and_stringified_json_resilience(auth_client, db, s
     assert resp2.json()["image_url"] == "https://example.com/gemini_v3.webp"
 
 
+def test_draft_includes_available_stock_amount(auth_client, db, sample_catalog):
+    """Verify that broadcast drafts include the current available amount in message and live parity."""
+    prod = sample_catalog["product"]
+    # Set explicit stock override on product
+    prod.product_metadata = {"stock_override": 17}
+    db.commit()
+    db.refresh(prod)
+
+    bds = BroadcastDraftService(db)
+    draft = bds.on_product_created(prod)
+
+    assert draft is not None
+    assert "Available:" in draft.message_text
+    assert "17 in stock" in draft.message_text
+    assert draft.snapshot_data["available_stock"] == 17
+
+    # Query draft through admin API and check live parity contains live_stock
+    resp = auth_client.get(f"/api/v1/admin/broadcast/drafts/{draft.id}")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["live_parity"] is not None
+    assert data["live_parity"]["live_stock"] == 17
+
+    # Now change stock override to 25 and refresh draft
+    prod.product_metadata = {"stock_override": 25}
+    db.commit()
+    db.refresh(prod)
+
+    refresh_resp = auth_client.post(f"/api/v1/admin/broadcast/drafts/{draft.id}/refresh")
+    assert refresh_resp.status_code == 200
+    refreshed_data = refresh_resp.json()
+    assert "25 in stock" in refreshed_data["message_text"]
+    assert refreshed_data["live_parity"]["live_stock"] == 25
+
+
+def test_refresh_all_pending_broadcast_drafts(auth_client, db, sample_catalog):
+    """Verify the bulk refresh endpoint synchronizes all pending drafts."""
+    prod = sample_catalog["product"]
+    prod.product_metadata = {"stock_override": 42}
+    db.commit()
+
+    bds = BroadcastDraftService(db)
+    draft = bds.on_product_created(prod)
+    assert draft is not None
+
+    resp = auth_client.post("/api/v1/admin/broadcast/drafts/refresh-all")
+    assert resp.status_code == 200
+    assert resp.json()["refreshed_count"] >= 1
+
+    db.refresh(draft)
+    assert "42 in stock" in draft.message_text
+    assert draft.snapshot_data["available_stock"] == 42
+
+
+
