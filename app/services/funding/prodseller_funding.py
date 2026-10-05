@@ -273,7 +273,6 @@ class ProdSellerFundingOrchestrator:
                 order=order,
                 reservation=reservation,
                 provider=provider,
-                reservation_amount=funding_amount,
                 recipient_uid_override=dynamic_uid,
             )
 
@@ -869,6 +868,9 @@ async def execute_controlled_live_test(
         return result, funding_reference
 
     # Write-ahead operational order & reservation
+    fee_buffer = settings.binance_payout_fee_buffer(amount_usdt)
+    reservation_amount = amount_usdt + fee_buffer
+
     test_product = db.scalar(
         select(Product).where(
             Product.provider_id == provider.id,
@@ -887,6 +889,10 @@ async def execute_controlled_live_test(
             store_visible=False,
         )
         db.add(test_product)
+        db.flush()
+    else:
+        test_product.supplier_cost = amount_usdt
+        test_product.customer_price = amount_usdt
         db.flush()
 
     target_user_id = admin_id if admin_id > 0 else (db.scalar(select(User.id).limit(1)))
@@ -919,7 +925,7 @@ async def execute_controlled_live_test(
         order_id=funding_reference,
         provider_id=provider.id,
         product_id=test_product.id,
-        amount_usdt=amount_usdt,
+        amount_usdt=reservation_amount,
         currency="USDT",
         funding_mode="BINANCE_JIT",
         status=ReservationStatus.PENDING,

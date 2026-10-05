@@ -157,6 +157,30 @@ class OrderService:
         effective = PricingSettingsService(self.db).get_effective(self.settings)
         final_price = resolve_final_price(product)
         amount = money(final_price * quantity)
+
+        if getattr(product, "is_master", False):
+            from .product_routing import ProductRoutingService
+            routing_svc = ProductRoutingService(self.db, self.settings)
+            candidates = routing_svc.get_routing_candidates(product)
+            if not candidates:
+                raise CheckoutError("This product is currently unavailable.")
+            has_profitable = any(
+                routing_svc.is_candidate_profitable(product, c, quantity)
+                for c in candidates
+            )
+            if not has_profitable:
+                raise CheckoutError(
+                    "This product cannot currently be sold at the required profit margin. "
+                    "Please contact support."
+                )
+            gateway_min = money(self.settings.gateway_minimum_price_egp)
+            if final_price < gateway_min:
+                raise CheckoutError(
+                    f"Product price {final_price} {product.currency} is below the "
+                    f"payment gateway minimum of {gateway_min} {product.currency}."
+                )
+            return
+
         supplier_cost = money(product.supplier_cost * quantity)
         payment_fee = money(amount * effective.gateway_fee_percent / Decimal("100"))
         risk_reserve = money(effective.risk_reserve * quantity)

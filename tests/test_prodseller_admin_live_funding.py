@@ -233,10 +233,11 @@ def _make_mock_payout_service(
     payout_svc.payout_call_count = 0
     payout_svc.query_call_count = 0
 
-    def _initiate_payout(order, reservation, provider, reservation_amount, *, recipient_uid_override=None, **kwargs):
+    def _initiate_payout(order, reservation, provider, reservation_amount=None, *, recipient_uid_override=None, **kwargs):
         payout_svc.payout_call_count += 1
         initial_status = "UNKNOWN" if ambiguous_init else status
         initial_order_id = None if status == _STATUS_FAILED else actual_order_id
+        transfer_amt = reservation_amount if reservation_amount is not None else reservation.amount_usdt
 
         attempt = BinancePayoutAttempt(
             order_id=order.internal_order_id,
@@ -248,9 +249,9 @@ def _make_mock_payout_service(
             receive_type="BINANCE_ID",
             transfer_method="FUNDING_WALLET",
             currency="USDT",
-            transfer_amount_usdt=reservation_amount,
+            transfer_amount_usdt=transfer_amt,
             fee_buffer_usdt=Decimal("0"),
-            reservation_amount_usdt=reservation_amount,
+            reservation_amount_usdt=transfer_amt,
             fee_estimate_usdt=Decimal("0"),
             batch_name=f"SZ-{order.internal_order_id}"[:32],
             system_status=initial_status,

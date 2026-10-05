@@ -19,6 +19,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { PendingApprovalsBanner } from "@/components/products/PendingApprovalsBanner";
 import { ConditionedApprovalModal } from "@/components/approvals/ConditionedApprovalModal";
 import { ImageUploadInput } from "@/components/ui/ImageUploadInput";
+import { MasterRoutingManager } from "@/components/products/MasterRoutingManager";
 import { normalizeUploadUrl } from "@/lib/marketImages";
 import {
   ArrowLeft,
@@ -34,6 +35,7 @@ import {
   Sparkles,
   Star,
   StarOff,
+  Layers,
 } from "lucide-react";
 
 interface ProductEditFormProps {
@@ -495,6 +497,15 @@ export default function ProductDetailPage() {
             ) : (
               <Badge variant="neutral">Hidden</Badge>
             )}
+            {product.is_master ? (
+              <Badge variant="info" className="bg-cyan-950/60 text-cyan-300 border-cyan-800/60 font-semibold">
+                Merged · {product.routing_sources_count ?? 0} Sources
+              </Badge>
+            ) : product.master_product_id ? (
+              <Badge variant="neutral" className="bg-slate-800 text-slate-300 border-slate-700">
+                Merged Child
+              </Badge>
+            ) : null}
             {product.is_featured && (
               <Badge variant="warning" className="bg-amber-500/20 text-amber-300 border-amber-500/40 flex items-center gap-1">
                 <Sparkles className="w-3 h-3 text-amber-400" />
@@ -558,6 +569,36 @@ export default function ProductDetailPage() {
           pendingChanges={product.pending_changes}
           onOpenConditionedApproval={(ch) => setSelectedConditionedChange(ch)}
           onRefresh={() => refetch()}
+        />
+      )}
+
+      {/* Merged Child Relationship Notice */}
+      {product.master_product_id && (
+        <div className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-300 shadow-md">
+          <div className="flex items-center gap-2.5">
+            <Layers className="w-5 h-5 text-indigo-400 shrink-0" />
+            <div>
+              <span className="font-semibold text-white">Internal Fulfillment Source: </span>
+              <span>This product is routed as a supplier fallback for Master Card </span>
+              <strong className="text-indigo-300 font-bold">
+                {product.master_product_name || `Master #${product.master_product_id}`}
+              </strong>.
+              <span className="text-slate-400 block sm:inline sm:ml-1">Hidden from storefront catalog presentation.</span>
+            </div>
+          </div>
+          <Link href={`/products/${product.master_product_id}`} className="shrink-0">
+            <Button variant="outline" size="sm" className="text-xs border-indigo-800/80 text-indigo-200 hover:text-white">
+              View Master Card
+            </Button>
+          </Link>
+        </div>
+      )}
+
+      {/* Master Product Fulfillment Sources & Waterfall Routing Manager */}
+      {product.is_master && (
+        <MasterRoutingManager
+          masterProductId={product.id}
+          onUnmergeSuccess={() => router.push("/products")}
         />
       )}
 

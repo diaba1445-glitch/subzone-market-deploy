@@ -155,6 +155,7 @@ class EffectiveCapacityService:
         quantity: int = 1,
         *,
         live: bool = False,
+        allow_hidden: bool = False,
     ) -> EffectiveCapacity:
         """Compute effective purchasable capacity for a single product.
 
@@ -164,21 +165,33 @@ class EffectiveCapacityService:
             live:      If True, bypass snapshot cache for a fresh read.
                        Required for checkout preflight. Must NOT be True during
                        catalog browsing (too expensive for bulk calls).
+            allow_hidden: If True, do not penalize store_visible=False (used for routed child products).
 
         Returns:
             EffectiveCapacity with all fields populated.
 
         This method NEVER creates a financial reservation.
         """
+        if getattr(product, "is_master", False):
+            from .product_routing import ProductRoutingService
+            routing_svc = ProductRoutingService(self._db, self._settings)
+            return routing_svc.get_master_capacity(product, quantity=quantity, live=live)
+
         from ..state_machine import FundingMode
         from .capacity import SupplierCapacityService
         from .funding.factory import resolve_funding_service
+
+        is_child = (
+            allow_hidden
+            or getattr(product, "_is_routing_child", False)
+            or (getattr(product, "parent_routing_rule", None) is not None)
+        )
 
         # -------------------------------------------------------------------
         # Step 1: Supplier side — verified stock/availability from provider API
         # -------------------------------------------------------------------
         capacity_svc = SupplierCapacityService(self._db, self._settings)
-        supplier_cap = capacity_svc.get_product_capacity(product, live=live)
+        supplier_cap = capacity_svc.get_product_capacity(product, live=live, allow_hidden=is_child)
 
         # Derive structured supplier capacity for the MIN formula.
         # supplier_stock: None = unlimited (stock not tracked); >= 0 = finite.

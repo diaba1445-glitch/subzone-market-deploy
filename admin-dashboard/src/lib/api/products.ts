@@ -1,5 +1,12 @@
 import { apiClient } from "./client";
-import { AdminProductDetail, AdminProductListItem } from "@/types/models";
+import {
+  AdminProductDetail,
+  AdminProductListItem,
+  MergeProductsPayload,
+  ProductRoutingDetail,
+  UpdateProductRoutingPayload,
+  UnmergeProductResponse,
+} from "@/types/models";
 import { PaginatedResponse } from "@/types/api";
 
 export interface ListProductsParams {
@@ -108,5 +115,44 @@ export async function reorderProductPosition(
   return apiClient<SingleReorderResponse>(`/api/v1/admin/products/${productId}/reorder`, {
     method: "PATCH",
     body: { new_position: newPosition, provider_id: providerId },
+  });
+}
+
+// ----------------------------------------------------------------------------
+// Product Grouping & Waterfall Routing APIs (Phase 4)
+// ----------------------------------------------------------------------------
+
+export async function mergeProducts(payload: MergeProductsPayload): Promise<ProductRoutingDetail> {
+  return apiClient<ProductRoutingDetail>("/api/v1/admin/products/merge", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export async function getProductRouting(productId: number): Promise<ProductRoutingDetail> {
+  return apiClient<ProductRoutingDetail>(`/api/v1/admin/products/${productId}/routing`, {
+    method: "GET",
+  });
+}
+
+export async function updateProductRouting(
+  productId: number,
+  payload: UpdateProductRoutingPayload
+): Promise<ProductRoutingDetail> {
+  return apiClient<ProductRoutingDetail>(`/api/v1/admin/products/${productId}/routing`, {
+    method: "PUT",
+    body: payload,
+  });
+}
+
+export async function unmergeProduct(productId: number): Promise<UnmergeProductResponse> {
+  return apiClient<UnmergeProductResponse>(`/api/v1/admin/products/${productId}/unmerge`, {
+    method: "POST",
+  });
+}
+
+export async function getGroupingDiagnostics(): Promise<any> {
+  return apiClient<any>(`/api/v1/admin/products/grouping/diagnostics`, {
+    method: "GET",
   });
 }

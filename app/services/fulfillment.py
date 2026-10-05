@@ -157,6 +157,23 @@ class FulfillmentService:
     # Delivery code extraction (GAP 3)
     # ------------------------------------------------------------------
 
+    def resolve_provider_for_provider_id(
+        self, provider_id: int
+    ) -> tuple[SupplierProvider, str]:
+        """Return (active_supplier, provider_slug) for the given provider_id."""
+        prov_row: ProviderRow | None = self.db.get(ProviderRow, provider_id)
+        if self.supplier is not None:
+            slug = prov_row.slug if prov_row is not None else "insightx"
+            return self.supplier, slug
+
+        if prov_row is None:
+            raise ValueError(f"Unknown provider_id={provider_id}.")
+        if self.settings is None:
+            raise ValueError(
+                "FulfillmentService.settings must be set when supplier is not injected."
+            )
+        return get_supplier_provider(prov_row, self.settings), prov_row.slug
+
     def _resolve_provider_for_order(
         self, supplier_order: SupplierOrder
     ) -> tuple[SupplierProvider, str]:
@@ -164,36 +181,8 @@ class FulfillmentService:
 
         Provider identity is always determined from SupplierOrder.provider_id
         via the Provider DB row — never from duck-typing or hardcoded defaults.
-
-        Two modes:
-          Injected (tests, existing callers): self.supplier is not None.
-            Uses the injected supplier; reads the slug from the DB row.
-          Self-resolving (jobs.py, admin_retry): self.supplier is None.
-            Instantiates the correct provider from the registry.
         """
-        prov_row: ProviderRow | None = self.db.get(ProviderRow, supplier_order.provider_id)
-
-        if self.supplier is not None:
-            # Injected mode — the caller already chose the supplier instance.
-            # Use the slug from the DB row when available; otherwise fall back to
-            # "insightx" so that existing tests that seed a Product with provider_id=1
-            # but no Provider row continue to work unchanged.
-            slug = prov_row.slug if prov_row is not None else "insightx"
-            return self.supplier, slug
-
-        # Self-resolving mode: Provider row is mandatory for registry lookup.
-        if prov_row is None:
-            raise ValueError(
-                f"Unknown provider_id={supplier_order.provider_id} on "
-                f"supplier_order.id={supplier_order.id}. "
-                "Ensure all SupplierOrders have a valid provider_id set "
-                "from order.product.provider_id before any network call."
-            )
-        if self.settings is None:
-            raise ValueError(
-                "FulfillmentService.settings must be set when supplier is not injected."
-            )
-        return get_supplier_provider(prov_row, self.settings), prov_row.slug
+        return self.resolve_provider_for_provider_id(supplier_order.provider_id)
 
     def _create_order_with_codes(
         self,
@@ -263,6 +252,7 @@ class FulfillmentService:
                     joinedload(Order.user),
                     joinedload(Order.payment),
                     joinedload(Order.supplier_order),
+                    joinedload(Order.fulfillment_allocations),
                 )
                 .where(Order.id == order_id)
             )
@@ -274,6 +264,12 @@ class FulfillmentService:
                 return order
             if order.payment is None or order.payment.status != "COMPLETED":
                 return order
+
+            # Product Grouping: Master product waterfall routing delegation
+            if getattr(order.product, "is_master", False):
+                from .product_routing import ProductRoutingService
+                routing_svc = ProductRoutingService(self.db, self.settings)
+                return routing_svc.fulfill_master_order(order, self)
 
             # Phase 5.1 — Fulfillment gate: BINANCE_JIT orders require FUNDED status.
             # PROVIDER_WALLET orders skip this check (funding_mode is never BINANCE_JIT).

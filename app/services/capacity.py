@@ -518,7 +518,12 @@ class SupplierCapacityService:
                     )
                     return SupplierCapacityService._cached_snapshots.get(provider_slug)
 
-    def _compute_product_capacity_from_snapshot(self, product: Product, snapshot: CapacitySnapshot | None) -> ProductCapacity:
+    def _compute_product_capacity_from_snapshot(
+        self,
+        product: Product,
+        snapshot: CapacitySnapshot | None,
+        allow_hidden: bool = False,
+    ) -> ProductCapacity:
         cost = self.extract_supplier_cost(product)
         slug = self._resolve_provider_slug(product)
         is_configured = self._is_provider_configured(slug)
@@ -529,8 +534,15 @@ class SupplierCapacityService:
             or (not os.environ.get("PYTEST_CURRENT_TEST") and self.settings.app_env != "test")
         )
 
-        # Admin store visibility overrides supplier availability
-        admin_visible = bool(product.store_visible and product.is_active)
+        # Admin store visibility overrides supplier availability for standalone catalog products.
+        # For routed child products (allow_hidden=True or is_routed_child), store_visible is
+        # intentionally False to prevent standalone listing, so admin visibility is determined by is_active.
+        is_routed_child = (
+            allow_hidden
+            or getattr(product, "_is_routing_child", False)
+            or (getattr(product, "parent_routing_rule", None) is not None)
+        )
+        admin_visible = bool((product.store_visible or is_routed_child) and product.is_active)
 
         if fail_closed:
             # Condition 1: Snapshot exists but is not trusted for purchasability (e.g. outage snapshot)
@@ -715,13 +727,22 @@ class SupplierCapacityService:
             reason_str,
         )
 
-    def get_product_capacity(self, product: Product, live: bool = False) -> ProductCapacity:
+    def get_product_capacity(
+        self,
+        product: Product,
+        live: bool = False,
+        allow_hidden: bool = False,
+    ) -> ProductCapacity:
         """Fetch or query capacity for a single product (used in checkout / preflight)."""
         slug = self._resolve_provider_slug(product)
         snapshot = self.get_capacity_snapshot(force_refresh=live, provider_slug=slug)
-        return self._compute_product_capacity_from_snapshot(product, snapshot)
+        return self._compute_product_capacity_from_snapshot(product, snapshot, allow_hidden=allow_hidden)
 
-    def get_category_capacities(self, products: list[Product]) -> dict[int, ProductCapacity]:
+    def get_category_capacities(
+        self,
+        products: list[Product],
+        allow_hidden: bool = False,
+    ) -> dict[int, ProductCapacity]:
         """Fetch snapshot once per provider and compute capacity for every product in the list."""
         provider_slugs = {self._resolve_provider_slug(p) for p in products}
         snapshots: dict[str, CapacitySnapshot | None] = {}
@@ -732,7 +753,7 @@ class SupplierCapacityService:
         for p in products:
             slug = self._resolve_provider_slug(p)
             snap = snapshots.get(slug)
-            capacities[p.id] = self._compute_product_capacity_from_snapshot(p, snap)
+            capacities[p.id] = self._compute_product_capacity_from_snapshot(p, snap, allow_hidden=allow_hidden)
 
         ix_snap = snapshots.get(self._INSIGHTX_SLUG)
         balance_usdt = ix_snap.balance_usdt if ix_snap else Decimal("0")

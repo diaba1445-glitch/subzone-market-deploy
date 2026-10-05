@@ -218,6 +218,10 @@ class AdminProductListItem(BaseModel):
     store_visible: bool
     display_order: int
     is_active: bool
+    is_master: bool = False
+    routing_sources_count: int = 0
+    master_product_id: int | None = None
+    master_product_name: str | None = None
     duration: str | None = None
     delivery_type: str | None = None
     broadcast_image_url: str | None = None
@@ -519,6 +523,207 @@ class ProdSellerLiveFundingTestResponse(BaseModel):
     error_message: str | None = None
     is_dry_run: bool = False
     details: dict[str, Any] = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# Product Grouping & Waterfall Routing Admin Schemas (Phase 3)
+# ---------------------------------------------------------------------------
+
+
+class AdminProductMergeChildItem(BaseModel):
+    child_product_id: int = Field(gt=0, description="ID of the child product to group")
+    priority: int | None = Field(default=None, ge=1, description="Optional explicit priority (1-based)")
+    is_enabled: bool = Field(default=True, description="Whether this routing rule is initially enabled")
+
+
+class AdminProductMergeRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=255, description="Master product title")
+    customer_price: Decimal = Field(gt=0, description="Customer-facing retail price for the Master Product")
+    description: str | None = Field(default=None, description="Master product description")
+    category_id: int | None = Field(default=None, description="Category ID")
+    broadcast_image_url: str | None = Field(default=None, max_length=500, description="Image / cover URL")
+    children: list[AdminProductMergeChildItem] | None = Field(default=None, description="Detailed list of child products with priority")
+    child_product_ids: list[int] | None = Field(default=None, description="Convenience list of child IDs (ordered by priority)")
+
+
+class AdminChildRoutingItemResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    child_product_id: int
+    name: str
+    custom_name: str | None = None
+    provider_id: int
+    provider_name: str
+    provider_slug: str
+    priority: int
+    is_enabled: bool
+    is_active: bool
+    availability: bool
+    effective_capacity: int
+    supplier_cost: Decimal
+    calculated_profit: Decimal
+    is_profitable: bool
+    payment_fee: Decimal = Decimal("0.00")
+    risk_reserve: Decimal = Decimal("0.00")
+    minimum_required_profit: Decimal = Decimal("0.00")
+    route_status: str = "ELIGIBLE"
+    status_reason: str | None = None
+    delivery_type: str | None = None
+    duration: str | None = None
+    region: str | None = None
+    compatibility: dict[str, Any] = Field(default_factory=dict)
+
+
+class AdminMasterHealthSummaryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    master_id: int
+    master_name: str
+    customer_price: Decimal
+    aggregate_capacity: int
+    enabled_routes: int
+    eligible_routes: int
+    unprofitable_routes: int
+    unavailable_routes: int
+    disabled_routes: int
+
+
+class AdminRouteHealthDiagnosticResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    master_product_id: int
+    master_name: str
+    child_product_id: int
+    child_name: str
+    priority: int
+    is_enabled: bool
+    provider_id: int
+    provider_name: str
+    provider_active: bool
+    child_active: bool
+    availability: bool
+    capacity: int
+    supplier_cost: Decimal
+    customer_price: Decimal
+    payment_fee: Decimal
+    risk_reserve: Decimal
+    minimum_required_profit: Decimal
+    projected_profit: Decimal
+    is_profitable: bool
+    route_status: str
+    status_reason: str | None = None
+
+
+class AdminCapacityHealthItemResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    master_id: int
+    master_name: str
+    advertised_capacity: int
+    sum_eligible_children_capacity: int
+    has_mismatch: bool
+    mismatch_type: str | None = None
+    details: str | None = None
+
+
+class AdminProviderHealthItemResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    provider_id: int
+    provider_name: str
+    provider_slug: str
+    provider_active: bool
+    availability: bool
+    recent_successes: int = 0
+    recent_failed_attempts: int = 0
+    recent_unknown_attempts: int = 0
+
+
+class AdminFulfillmentReviewItemResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    allocation_id: int
+    order_id: int
+    internal_order_id: str
+    master_product_id: int | None = None
+    child_product_id: int
+    child_name: str
+    provider_id: int
+    provider_name: str
+    supplier_order_id: str | None = None
+    allocation_status: str
+    failure_reason: str | None = None
+    created_at: datetime
+
+
+class AdminSuspiciousFulfillmentItemResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    order_id: int
+    internal_order_id: str
+    issue_type: str
+    requested_quantity: int
+    fulfilled_quantity: int
+    allocations_count: int
+    details: str
+    allocations: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class AdminGroupingDiagnosticsOverviewResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    timestamp: datetime
+    active_masters_count: int
+    master_summaries: list[AdminMasterHealthSummaryResponse] = Field(default_factory=list)
+    route_diagnostics: list[AdminRouteHealthDiagnosticResponse] = Field(default_factory=list)
+    capacity_health: list[AdminCapacityHealthItemResponse] = Field(default_factory=list)
+    provider_health: list[AdminProviderHealthItemResponse] = Field(default_factory=list)
+    fulfillment_review_queue: list[AdminFulfillmentReviewItemResponse] = Field(default_factory=list)
+    suspicious_fulfillments: list[AdminSuspiciousFulfillmentItemResponse] = Field(default_factory=list)
+
+
+class AdminProductRoutingDetailResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    master_product_id: int
+    name: str
+    customer_price: Decimal
+    currency: str = "EGP"
+    is_master: bool
+    store_visible: bool
+    is_active: bool
+    availability: bool
+    category_id: int | None = None
+    broadcast_image_url: str | None = None
+    aggregate_capacity: int
+    delivery_type: str | None = None
+    children: list[AdminChildRoutingItemResponse] = Field(default_factory=list)
+    health_summary: AdminMasterHealthSummaryResponse | None = None
+    capacity_mismatch: bool = False
+
+
+class AdminRoutingRuleUpdateItem(BaseModel):
+    child_product_id: int = Field(gt=0)
+    priority: int = Field(ge=1)
+    is_enabled: bool = True
+
+
+class AdminProductRoutingUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    customer_price: Decimal | None = Field(default=None, gt=0)
+    description: str | None = None
+    category_id: int | None = None
+    broadcast_image_url: str | None = Field(default=None, max_length=500)
+    rules: list[AdminRoutingRuleUpdateItem] = Field(min_length=1, description="Updated routing rules with normalized priorities")
+
+
+class AdminProductUnmergeResponse(BaseModel):
+    master_product_id: int
+    status: str
+    restored_children_count: int
+    restored_child_ids: list[int]
+    message: str
+
 
 
 

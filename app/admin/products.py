@@ -6,12 +6,12 @@ from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from ..admin_dependencies import get_current_admin
 from ..config import Settings, get_settings
 from ..db import get_db
-from ..models import AdminUser, BroadcastDraft, Category, CatalogChange, Order, Product, Provider, ResourceProduct
+from ..models import AdminUser, BroadcastDraft, Category, CatalogChange, Order, Product, ProductRoutingRule, Provider, ResourceProduct
 from ..pricing import money, calculate_price
 from ..schemas import (
     AdminProductBatchReorderRequest,
@@ -19,12 +19,19 @@ from ..schemas import (
     AdminProductDetailResponse,
     AdminProductListItem,
     AdminProductListResponse,
+    AdminProductMergeRequest,
+    AdminProductRoutingDetailResponse,
+    AdminProductRoutingUpdateRequest,
     AdminProductSingleReorderRequest,
+    AdminProductUnmergeResponse,
     AdminProductUpdateRequest,
+    AdminGroupingDiagnosticsOverviewResponse,
 )
 from ..services.admin_audit import log_admin_audit
 from ..services.capacity import SupplierCapacityService
 from ..services.catalog import CatalogService
+from ..services.product_group_admin import ProductGroupAdminService
+from ..services.product_group_monitoring import ProductGroupMonitoringService
 
 router = APIRouter(prefix="/api/v1/admin/products", tags=["Admin Products"])
 
@@ -206,9 +213,30 @@ def list_products(
     else:
         products = list(db.scalars(q.order_by(order_expr, Product.id.asc()).offset(offset).limit(page_size)))
 
+    product_ids = [p.id for p in products]
+    master_counts: dict[int, int] = {}
+    child_parent_map: dict[int, tuple[int, str | None]] = {}
+    if product_ids:
+        for mid, cnt in db.execute(
+            select(ProductRoutingRule.master_product_id, func.count(ProductRoutingRule.id))
+            .where(ProductRoutingRule.master_product_id.in_(product_ids))
+            .group_by(ProductRoutingRule.master_product_id)
+        ).all():
+            master_counts[mid] = cnt
+        for r in db.scalars(
+            select(ProductRoutingRule)
+            .options(joinedload(ProductRoutingRule.master_product))
+            .where(ProductRoutingRule.child_product_id.in_(product_ids))
+        ).all():
+            child_parent_map[r.child_product_id] = (r.master_product_id, r.master_product.name if r.master_product else None)
+
     items = []
     for p in products:
         item = AdminProductListItem.model_validate(p)
+        item.is_master = bool(p.is_master)
+        item.routing_sources_count = master_counts.get(p.id, 0)
+        if p.id in child_parent_map:
+            item.master_product_id, item.master_product_name = child_parent_map[p.id]
         item.pending_approvals_count = pending_counts_by_pid.get(p.id, 0)
         item.pending_change_types = pending_types_by_pid.get(p.id, [])
         cap = active_capacities.get(p.id)
@@ -272,10 +300,30 @@ def get_product(
 
     resp = AdminProductDetailResponse.model_validate(product)
     cap = SupplierCapacityService(db, settings).get_product_capacity(product)
+    master_cnt = 0
+    m_id: int | None = None
+    m_name: str | None = None
+    if product.is_master:
+        master_cnt = db.scalar(
+            select(func.count(ProductRoutingRule.id)).where(ProductRoutingRule.master_product_id == product.id)
+        ) or 0
+    child_rule = db.scalar(
+        select(ProductRoutingRule)
+        .options(joinedload(ProductRoutingRule.master_product))
+        .where(ProductRoutingRule.child_product_id == product.id)
+    )
+    if child_rule:
+        m_id = child_rule.master_product_id
+        m_name = child_rule.master_product.name if child_rule.master_product else None
+
     extra_fields = {
         "pricing_breakdown": breakdown,
         "pending_approvals_count": len(pending_changes),
         "pending_changes": enriched_changes,
+        "is_master": bool(product.is_master),
+        "routing_sources_count": master_cnt,
+        "master_product_id": m_id,
+        "master_product_name": m_name,
     }
     if cap:
         is_in_stock = cap.supplier_available and (cap.supplier_stock is None or cap.supplier_stock > 0)
@@ -456,6 +504,28 @@ def create_product(
             logging.getLogger(__name__).warning("Failed to create auto broadcast draft for product %s: %s", product.id, exc)
 
     return AdminProductDetailResponse.model_validate(product)
+
+
+@router.post(
+    "/merge",
+    response_model=AdminProductRoutingDetailResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a merged master product with waterfall routing",
+)
+def create_product_merge(
+    body: AdminProductMergeRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> AdminProductRoutingDetailResponse:
+    """Create a new Master Product and establish priority routing across children."""
+    svc = ProductGroupAdminService(db, settings)
+    return svc.create_merge(
+        body=body,
+        admin_user_id=admin.id if admin.id else None,
+        ip_address=_get_client_ip(request),
+    )
 
 
 @router.patch("/reorder", status_code=status.HTTP_200_OK, summary="Batch reorder products by updating display_order")
@@ -742,5 +812,102 @@ def archive_product(
     except Exception as exc:
         import logging
         logging.getLogger(__name__).warning("Broadcast hook error in archive_product: %s", exc)
+
+
+# ---------------------------------------------------------------------------
+# Product Grouping / Waterfall Routing Endpoints (Phase 3 & Phase 8)
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/grouping/diagnostics",
+    response_model=AdminGroupingDiagnosticsOverviewResponse,
+    summary="Get operational diagnostics overview for all master product groups",
+)
+def get_grouping_diagnostics(
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> AdminGroupingDiagnosticsOverviewResponse:
+    """Read-only operational health, profitability, capacity parity, and fulfillment review queue."""
+    svc = ProductGroupMonitoringService(db, settings)
+    return svc.get_full_diagnostics_overview()
+
+
+@router.get(
+    "/{product_id}/routing/diagnostics",
+    response_model=AdminGroupingDiagnosticsOverviewResponse,
+    summary="Get operational diagnostics for a single master product",
+)
+def get_single_product_routing_diagnostics(
+    product_id: int,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> AdminGroupingDiagnosticsOverviewResponse:
+    """Read-only operational health and route diagnostic breakdown for a specific Master Product."""
+    svc = ProductGroupMonitoringService(db, settings)
+    return svc.get_full_diagnostics_overview(master_id=product_id)
+
+
+@router.get(
+    "/{product_id}/routing",
+    response_model=AdminProductRoutingDetailResponse,
+    summary="Get master product routing configuration",
+)
+def get_product_routing(
+    product_id: int,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> AdminProductRoutingDetailResponse:
+    """Inspect the routing configuration and live metrics of a Master Product."""
+    svc = ProductGroupAdminService(db, settings)
+    return svc.get_routing_detail(product_id)
+
+
+@router.put(
+    "/{product_id}/routing",
+    response_model=AdminProductRoutingDetailResponse,
+    summary="Update master product routing configuration",
+)
+def update_product_routing(
+    product_id: int,
+    body: AdminProductRoutingUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> AdminProductRoutingDetailResponse:
+    """Atomically update master presentation fields, reorder, add, or remove child routes."""
+    svc = ProductGroupAdminService(db, settings)
+    return svc.update_routing(
+        master_product_id=product_id,
+        body=body,
+        admin_user_id=admin.id if admin.id else None,
+        ip_address=_get_client_ip(request),
+    )
+
+
+@router.post(
+    "/{product_id}/unmerge",
+    response_model=AdminProductUnmergeResponse,
+    summary="Unmerge a master product group",
+)
+def unmerge_product(
+    product_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> AdminProductUnmergeResponse:
+    """Dissolve a Master Product group, restoring child products to standalone storefront."""
+    svc = ProductGroupAdminService(db, settings)
+    return svc.unmerge(
+        master_product_id=product_id,
+        admin_user_id=admin.id if admin.id else None,
+        ip_address=_get_client_ip(request),
+    )
+
 
 

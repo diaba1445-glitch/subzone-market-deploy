@@ -51,6 +51,10 @@ export interface AdminProductListItem {
   store_visible: boolean;
   display_order: number;
   is_active: boolean;
+  is_master?: boolean;
+  routing_sources_count?: number;
+  master_product_id?: number | null;
+  master_product_name?: string | null;
   has_price_override?: boolean;
   broadcast_image_url?: string | null;
   is_featured?: boolean;
@@ -75,6 +79,10 @@ export interface AdminProductDetail {
   store_visible: boolean;
   display_order: number;
   is_active: boolean;
+  is_master?: boolean;
+  routing_sources_count?: number;
+  master_product_id?: number | null;
+  master_product_name?: string | null;
   description: string | null;
   duration?: string | null;
   delivery_type?: string | null;
@@ -88,6 +96,105 @@ export interface AdminProductDetail {
   pending_changes?: CatalogChange[];
   created_at?: string;
   updated_at?: string;
+}
+
+// ----------------------------------------------------------------------------
+// Product Grouping & Waterfall Routing (Phase 4)
+// ----------------------------------------------------------------------------
+
+export interface MasterHealthSummary {
+  master_id: number;
+  master_name: string;
+  customer_price: string;
+  aggregate_capacity: number;
+  enabled_routes: number;
+  eligible_routes: number;
+  unprofitable_routes: number;
+  unavailable_routes: number;
+  disabled_routes: number;
+}
+
+export interface ChildRoutingItem {
+  child_product_id: number;
+  name: string;
+  custom_name?: string | null;
+  provider_id: number;
+  provider_name: string;
+  provider_slug: string;
+  priority: number;
+  is_enabled: boolean;
+  is_active: boolean;
+  availability: boolean;
+  effective_capacity: number;
+  supplier_cost: string;
+  calculated_profit: string;
+  is_profitable: boolean;
+  payment_fee?: string;
+  risk_reserve?: string;
+  minimum_required_profit?: string;
+  route_status?: "ELIGIBLE" | "DISABLED" | "INACTIVE_CHILD" | "UNAVAILABLE" | "INACTIVE_PROVIDER" | "UNPROFITABLE" | "INCOMPATIBLE" | string;
+  status_reason?: string | null;
+  delivery_type?: string | null;
+  duration?: string | null;
+  region?: string | null;
+  compatibility?: Record<string, any>;
+}
+
+export interface ProductRoutingDetail {
+  master_product_id: number;
+  name: string;
+  customer_price: string;
+  currency: string;
+  is_master: boolean;
+  store_visible: boolean;
+  is_active: boolean;
+  availability: boolean;
+  category_id?: number | null;
+  broadcast_image_url?: string | null;
+  aggregate_capacity: number;
+  delivery_type?: string | null;
+  children: ChildRoutingItem[];
+  health_summary?: MasterHealthSummary | null;
+  capacity_mismatch?: boolean;
+}
+
+export interface MergeChildItemPayload {
+  child_product_id: number;
+  priority?: number | null;
+  is_enabled?: boolean;
+}
+
+export interface MergeProductsPayload {
+  name: string;
+  customer_price: string | number;
+  description?: string | null;
+  category_id?: number | null;
+  broadcast_image_url?: string | null;
+  children?: MergeChildItemPayload[];
+  child_product_ids?: number[];
+}
+
+export interface UpdateRoutingRuleItemPayload {
+  child_product_id: number;
+  priority: number;
+  is_enabled: boolean;
+}
+
+export interface UpdateProductRoutingPayload {
+  name?: string | null;
+  customer_price?: string | number | null;
+  description?: string | null;
+  category_id?: number | null;
+  broadcast_image_url?: string | null;
+  rules: UpdateRoutingRuleItemPayload[];
+}
+
+export interface UnmergeProductResponse {
+  master_product_id: number;
+  status: string;
+  restored_children_count: number;
+  restored_child_ids: number[];
+  message: string;
 }
 
 // ----------------------------------------------------------------------------

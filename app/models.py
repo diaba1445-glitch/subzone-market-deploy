@@ -130,6 +130,7 @@ class Product(Base):
         UniqueConstraint("provider_id", "supplier_product_id", name="uq_products_provider_supplier"),
         Index("ix_products_active_category", "is_active", "category_id"),
         Index("ix_products_display_order", "display_order", "id"),
+        Index("ix_products_is_master", "is_master"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -175,12 +176,28 @@ class Product(Base):
     delivery_type: Mapped[str | None] = mapped_column(String(120))
     product_metadata: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # is_master: whether this product represents an aggregated master card
+    # grouping multiple supplier child products with waterfall routing.
+    is_master: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
     provider: Mapped["Provider"] = relationship(back_populates="products")
     category: Mapped[Category | None] = relationship(back_populates="products")
+    routing_rules: Mapped[list["ProductRoutingRule"]] = relationship(
+        "ProductRoutingRule",
+        foreign_keys="ProductRoutingRule.master_product_id",
+        back_populates="master_product",
+        cascade="all, delete-orphan",
+        order_by="ProductRoutingRule.priority.asc()",
+    )
+    parent_routing_rule: Mapped["ProductRoutingRule | None"] = relationship(
+        "ProductRoutingRule",
+        foreign_keys="ProductRoutingRule.child_product_id",
+        back_populates="child_product",
+        uselist=False,
+    )
 
     @property
     def display_name(self) -> str:
@@ -243,6 +260,38 @@ class Product(Base):
             except (ValueError, TypeError, ArithmeticError):
                 pass
         return None
+
+
+class ProductRoutingRule(Base):
+    """Waterfall fulfillment routing rule linking a master card to a child supplier product.
+
+    Invariants:
+      - master_product_id cannot equal child_product_id (no self-reference).
+      - child_product_id is unique: a supplier product can belong to at most one master group.
+      - master_product_id + child_product_id is unique.
+      - Priority defines deterministic failover order (1 = first choice, 2 = fallback...).
+    """
+
+    __tablename__ = "product_routing_rules"
+    __table_args__ = (
+        UniqueConstraint("child_product_id", name="uq_routing_child_single_master"),
+        UniqueConstraint("master_product_id", "child_product_id", name="uq_routing_master_child"),
+        CheckConstraint("master_product_id != child_product_id", name="ck_routing_no_self_reference"),
+        Index("ix_routing_master_priority", "master_product_id", "priority"),
+        Index("ix_routing_child_product", "child_product_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    master_product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), nullable=False)
+    child_product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), nullable=False)
+    priority: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    master_product: Mapped["Product"] = relationship("Product", foreign_keys=[master_product_id], back_populates="routing_rules")
+    child_product: Mapped["Product"] = relationship("Product", foreign_keys=[child_product_id], back_populates="parent_routing_rule")
+
 
 
 
@@ -453,6 +502,11 @@ class Order(Base):
     supplier_order: Mapped["SupplierOrder | None"] = relationship(back_populates="order", uselist=False)
     promocode: Mapped["PromoCode | None"] = relationship()
     promocode_usage: Mapped["PromoCodeUsage | None"] = relationship(back_populates="order", uselist=False)
+    fulfillment_allocations: Mapped[list["OrderFulfillmentAllocation"]] = relationship(
+        back_populates="order",
+        cascade="all, delete-orphan",
+        order_by="OrderFulfillmentAllocation.id.asc()",
+    )
 
 
 class Payment(Base):
@@ -557,6 +611,41 @@ class SupplierTransaction(Base):
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class OrderFulfillmentAllocation(Base):
+    """Fulfillment allocation tracking for orders, supporting multi-provider / split fulfillment.
+
+    Records the exact breakdown of how an order was fulfilled across supplier products:
+    For a single-provider order: 1 allocation record with allocation quantity = order.quantity.
+    For a split-fulfillment order: N allocation records whose quantities sum to order.quantity.
+    """
+
+    __tablename__ = "order_fulfillment_allocations"
+    __table_args__ = (
+        Index("ix_fulfillment_allocations_order", "order_id"),
+        Index("ix_fulfillment_allocations_child", "child_product_id"),
+        Index("ix_fulfillment_allocations_provider", "provider_id"),
+        Index("ix_fulfillment_allocations_status", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), nullable=False)
+    child_product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="RESTRICT"), nullable=False)
+    provider_id: Mapped[int] = mapped_column(ForeignKey("supplier_providers.id", ondelete="RESTRICT"), nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    unit_cost: Mapped[Decimal] = mapped_column(money, nullable=False)
+    total_cost: Mapped[Decimal] = mapped_column(money, nullable=False)
+    supplier_order_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="PENDING", server_default="PENDING", nullable=False)
+    delivery_result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    order: Mapped["Order"] = relationship(back_populates="fulfillment_allocations")
+    child_product: Mapped["Product"] = relationship()
+    provider: Mapped["Provider"] = relationship()
 
 
 class RefundTransaction(Base):

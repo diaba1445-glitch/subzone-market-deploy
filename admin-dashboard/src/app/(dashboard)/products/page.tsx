@@ -27,6 +27,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { ConditionedApprovalModal } from "@/components/approvals/ConditionedApprovalModal";
 import { TodaysPickManagerModal } from "@/components/products/TodaysPickManagerModal";
+import { MergeProductsModal } from "@/components/products/MergeProductsModal";
 import { ImageUploadInput } from "@/components/ui/ImageUploadInput";
 import { normalizeUploadUrl } from "@/lib/marketImages";
 import {
@@ -99,6 +100,10 @@ export default function ProductsPage() {
   const [archivingProduct, setArchivingProduct] = useState<AdminProductListItem | null>(null);
   const [jumpProduct, setJumpProduct] = useState<AdminProductListItem | null>(null);
   const [jumpPositionInput, setJumpPositionInput] = useState<string>("");
+
+  // Multi-selection state for Product Grouping / Merge (Phase 4)
+  const [selectedProductIds, setSelectedProductIds] = useState<number[]>([]);
+  const [isMergeModalOpen, setIsMergeModalOpen] = useState(false);
 
   // Create product form state
   const [createName, setCreateName] = useState("");
@@ -414,6 +419,32 @@ export default function ProductsPage() {
               <span>Table Inventory</span>
             </button>
           </div>
+
+          {/* Merge Products Action */}
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setIsMergeModalOpen(true)}
+            disabled={selectedProductIds.length < 2}
+            className={`gap-2 shrink-0 border transition-all ${
+              selectedProductIds.length >= 2
+                ? "bg-gradient-to-r from-cyan-600 to-indigo-600 border-cyan-400/50 text-white shadow-lg shadow-cyan-950/40 hover:from-cyan-500 hover:to-indigo-500"
+                : "border-slate-800 text-slate-500 hover:text-slate-400 cursor-not-allowed"
+            }`}
+            title={
+              selectedProductIds.length < 2
+                ? "Select 2 or more products in the table below to merge them into a single Master card"
+                : `Merge ${selectedProductIds.length} selected products into a Master Card`
+            }
+          >
+            <Layers className="w-4 h-4" />
+            <span>Merge Products</span>
+            {selectedProductIds.length > 0 && (
+              <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-white/20 text-white">
+                {selectedProductIds.length}
+              </span>
+            )}
+          </Button>
 
           <Button onClick={handleOpenCreate} className="gap-2 shrink-0">
             <Plus className="w-4 h-4" />
@@ -833,26 +864,85 @@ export default function ProductsPage() {
           }
         />
       ) : (
-        <Card className="border-slate-800/80 bg-[#0d111a]/85 overflow-hidden shadow-2xl backdrop-blur-md">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs sm:text-sm">
-              <thead className="bg-[#07090e]/80 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
-                <tr>
-                  {viewMode === "storefront" && (
-                    <th className="px-4 py-3.5 font-medium w-16 text-center">Store Pos</th>
+        <>
+          {/* Active Selection Banner for Product Grouping */}
+          {selectedProductIds.length > 0 && (
+            <div className="p-3.5 rounded-xl bg-gradient-to-r from-cyan-950/40 via-indigo-950/30 to-slate-900 border border-cyan-800/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-cyan-200 shadow-lg">
+              <div className="flex items-center gap-2.5">
+                <Layers className="w-4 h-4 text-cyan-400 shrink-0" />
+                <div>
+                  <span className="font-bold text-white">{selectedProductIds.length} product(s) selected. </span>
+                  {selectedProductIds.length < 2 ? (
+                    <span className="text-cyan-300/80">Select at least 2 compatible products to combine into a Master Card.</span>
+                  ) : (
+                    <span className="text-emerald-300 font-medium">Ready to merge with automatic waterfall routing failover.</span>
                   )}
-                  <th className="px-5 py-3.5 font-medium">Product</th>
-                  <th className="px-4 py-3.5 font-medium">Provider</th>
-                  <th className="px-4 py-3.5 font-medium">Category</th>
-                  <th className="px-4 py-3.5 font-medium">Customer Price</th>
-                  <th className="px-4 py-3.5 font-medium">Stock Status</th>
-                  {viewMode === "inventory" && (
-                    <th className="px-4 py-3.5 font-medium">Pricing Mode</th>
-                  )}
-                  <th className="px-4 py-3.5 font-medium">Store Visibility</th>
-                  <th className="px-5 py-3.5 font-medium text-right">Actions</th>
-                </tr>
-              </thead>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {selectedProductIds.length >= 2 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => setIsMergeModalOpen(true)}
+                    className="bg-cyan-600 hover:bg-cyan-500 text-white text-xs h-7 px-3 font-semibold shadow-md"
+                  >
+                    <Layers className="w-3.5 h-3.5 mr-1" />
+                    <span>Merge Selected ({selectedProductIds.length})</span>
+                  </Button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedProductIds([])}
+                  className="text-xs text-slate-400 hover:text-white underline px-1"
+                >
+                  Clear Selection
+                </button>
+              </div>
+            </div>
+          )}
+
+          <Card className="border-slate-800/80 bg-[#0d111a]/85 overflow-hidden shadow-2xl backdrop-blur-md">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs sm:text-sm">
+                <thead className="bg-[#07090e]/80 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
+                  <tr>
+                    {/* Multi-select checkbox column */}
+                    <th className="px-3 py-3.5 font-medium w-10 text-center">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all products on page"
+                        checked={
+                          products.length > 0 &&
+                          products.every((p) => selectedProductIds.includes(p.id))
+                        }
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            const ids = products.map((p) => p.id);
+                            setSelectedProductIds(Array.from(new Set([...selectedProductIds, ...ids])));
+                          } else {
+                            const pageIds = new Set(products.map((p) => p.id));
+                            setSelectedProductIds(selectedProductIds.filter((id) => !pageIds.has(id)));
+                          }
+                        }}
+                        className="rounded border-slate-700 bg-slate-900 text-indigo-500 focus:ring-indigo-500 cursor-pointer"
+                      />
+                    </th>
+                    {viewMode === "storefront" && (
+                      <th className="px-4 py-3.5 font-medium w-16 text-center">Store Pos</th>
+                    )}
+                    <th className="px-5 py-3.5 font-medium">Product</th>
+                    <th className="px-4 py-3.5 font-medium">Provider</th>
+                    <th className="px-4 py-3.5 font-medium">Category</th>
+                    <th className="px-4 py-3.5 font-medium">Customer Price</th>
+                    <th className="px-4 py-3.5 font-medium">Stock Status</th>
+                    {viewMode === "inventory" && (
+                      <th className="px-4 py-3.5 font-medium">Pricing Mode</th>
+                    )}
+                    <th className="px-4 py-3.5 font-medium">Store Visibility</th>
+                    <th className="px-5 py-3.5 font-medium text-right">Actions</th>
+                  </tr>
+                </thead>
               <tbody className="divide-y divide-slate-800/60 text-slate-300">
                 {products.map((p, idx) => {
                   const category = categories.find((c) => c.id === p.category_id);
@@ -867,7 +957,7 @@ export default function ProductsPage() {
                       {/* Divider when transitioning to hidden products placed at the bottom */}
                       {isFirstHidden && (
                         <tr key={`hidden-divider-${p.id}`} className="bg-[#0b0e17] border-y-2 border-slate-800">
-                          <td colSpan={viewMode === "storefront" ? 8 : 7} className="px-5 py-2.5">
+                          <td colSpan={viewMode === "storefront" ? 9 : 8} className="px-5 py-2.5">
                             <div className="flex items-center justify-between text-xs text-slate-400">
                               <div className="flex items-center gap-2 font-medium">
                                 <EyeOff className="w-4 h-4 text-slate-500 shrink-0" />
@@ -885,6 +975,23 @@ export default function ProductsPage() {
                       )}
 
                       <tr className="hover:bg-indigo-950/15 transition-colors">
+                        {/* Selection Checkbox */}
+                        <td className="px-3 py-4 text-center">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${p.name}`}
+                            checked={selectedProductIds.includes(p.id)}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedProductIds([...selectedProductIds, p.id]);
+                              } else {
+                                setSelectedProductIds(selectedProductIds.filter((id) => id !== p.id));
+                              }
+                            }}
+                            className="rounded border-slate-700 bg-slate-900 text-indigo-500 focus:ring-indigo-500 cursor-pointer"
+                          />
+                        </td>
+
                         {/* Storefront Rank Column */}
                         {viewMode === "storefront" && (
                           <td className="px-4 py-4 text-center">
@@ -910,6 +1017,26 @@ export default function ProductsPage() {
                               >
                                 {p.custom_name || p.name}
                               </Link>
+                              {p.is_master ? (
+                                <Badge variant="info" className="bg-cyan-950/60 text-cyan-300 border-cyan-800/60 font-semibold text-[10px]">
+                                  Merged · {p.routing_sources_count ?? 0} Sources
+                                </Badge>
+                              ) : p.master_product_id ? (
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <Badge variant="neutral" className="bg-slate-800 text-slate-300 border-slate-700 text-[10px]">
+                                    Merged Child
+                                  </Badge>
+                                  <span className="text-[11px] text-slate-400">
+                                    Master:{" "}
+                                    <Link
+                                      href={`/products/${p.master_product_id}`}
+                                      className="text-indigo-400 hover:underline"
+                                    >
+                                      {p.master_product_name || `#${p.master_product_id}`}
+                                    </Link>
+                                  </span>
+                                </div>
+                              ) : null}
                               {p.is_featured && (
                                 <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold" title="Featured in Mini App Today's Pick slider">
                                   <Sparkles className="w-2.5 h-2.5 text-amber-400" />
@@ -949,9 +1076,15 @@ export default function ProductsPage() {
 
                         {/* Provider Badge */}
                         <td className="px-4 py-4">
-                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800/90 text-slate-300 border border-slate-700/60">
-                            {getProviderName(p.provider_id)}
-                          </span>
+                          {p.is_master ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-cyan-950/60 text-cyan-300 border border-cyan-800/80">
+                              Multi-Provider ({p.routing_sources_count ?? 0})
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800/90 text-slate-300 border border-slate-700/60">
+                              {getProviderName(p.provider_id)}
+                            </span>
+                          )}
                         </td>
 
                         {/* Category Badge */}
@@ -1037,7 +1170,12 @@ export default function ProductsPage() {
 
                         {/* Store Visibility */}
                         <td className="px-4 py-4">
-                          {p.store_visible ? (
+                          {p.master_product_id ? (
+                            <span className="inline-flex items-center gap-1 text-xs text-slate-400" title="Hidden from storefront as an internal fulfillment source">
+                              <EyeOff className="w-3.5 h-3.5 text-slate-500" />
+                              <span>Merged Child</span>
+                            </span>
+                          ) : p.store_visible ? (
                             <span className="inline-flex items-center gap-1 text-xs text-emerald-400 font-medium">
                               <Eye className="w-3.5 h-3.5" />
                               <span>Visible</span>
@@ -1053,6 +1191,21 @@ export default function ProductsPage() {
                         {/* Actions */}
                         <td className="px-5 py-4 text-right">
                           <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                            {/* Routing Manager Shortcut for Master Products */}
+                            {p.is_master && (
+                              <Link href={`/products/${p.id}`}>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-7 px-2 text-[11px] font-semibold text-cyan-300 border-cyan-800/80 hover:bg-cyan-950/40 gap-1"
+                                  title="Manage Waterfall Routing Sources"
+                                >
+                                  <Layers className="w-3 h-3 text-cyan-400" />
+                                  <span>Routing</span>
+                                </Button>
+                              </Link>
+                            )}
                             {/* 1-Click Today's Pick Star Shortcut */}
                             <Button
                               type="button"
@@ -1230,6 +1383,7 @@ export default function ProductsPage() {
             </div>
           </div>
         </Card>
+      </>
       )}
 
       {/* Jump Position Modal */}
@@ -1539,6 +1693,22 @@ export default function ProductsPage() {
         change={conditionedModalChange}
         categories={categories}
         onSuccess={() => refetch()}
+      />
+
+      {/* Product Grouping / Merge Wizard Modal (Phase 4) */}
+      <MergeProductsModal
+        isOpen={isMergeModalOpen}
+        onClose={() => setIsMergeModalOpen(false)}
+        selectedProducts={products.filter((p) => selectedProductIds.includes(p.id))}
+        categories={categories}
+        onSuccess={(master) => {
+          setSelectedProductIds([]);
+          refetch();
+          setSuccessMessage(
+            `Product group '${master.name}' created with ${master.children.length} fulfillment sources.`
+          );
+          setTimeout(() => setSuccessMessage(null), 4500);
+        }}
       />
     </div>
   );
