@@ -331,6 +331,14 @@ class ReferralService:
                 referral.tier1_reward_status = "DISABLED"
 
             self.db.commit()
+
+            # Check Referral Sprint Competition progress for inviter
+            try:
+                from .referral_competition_service import ReferralCompetitionService
+                ReferralCompetitionService(self.db, self.settings).on_referral_recorded(referral)
+            except Exception:
+                logger.exception("Failed to evaluate referral competition for referral %s", referral.id)
+
             return referral, status_code
         except IntegrityError as exc:
             self.db.rollback()

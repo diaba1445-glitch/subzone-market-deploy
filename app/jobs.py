@@ -613,6 +613,20 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
         finally:
             db.close()
 
+        # ---- Referral Competition Lifecycle Worker ----
+        # Automatically transitions SCHEDULED -> ACTIVE or ACTIVE -> EXPIRED based on authoritative time boundaries
+        db = SessionLocal()
+        try:
+            from .services.referral_competition_service import ReferralCompetitionService
+            synced_count = ReferralCompetitionService(db, settings).sync_all_active_competitions()
+            if synced_count > 0:
+                logger.info("referral_competition_lifecycle_sync: updated=%d", synced_count)
+        except Exception:
+            db.rollback()
+            logger.exception("referral_competition_lifecycle_sync_failed")
+        finally:
+            db.close()
+
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=settings.fulfillment_poll_seconds)
         except asyncio.TimeoutError:

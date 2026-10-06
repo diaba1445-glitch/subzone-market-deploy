@@ -724,6 +724,80 @@ export interface ReferralListResponse {
   total_pages: number;
 }
 
+export interface ReferralCompetition {
+  id: number;
+  name: string;
+  description: string | null;
+  status: "SCHEDULED" | "ACTIVE" | "COMPLETED" | "EXPIRED" | "CANCELLED";
+  starts_at: string;
+  ends_at: string;
+  target_referrals: number;
+  reward_type: "WALLET" | "GIVEAWAY" | "LUCKY_BOX" | "PROMO_CODE";
+  reward_config: Record<string, any>;
+  announcement_mode: "OFF" | "MANUAL_DRAFT" | "AUTO_BROADCAST";
+  winner_user_id: number | null;
+  winner_display_name: string | null;
+  winner_reached_at: string | null;
+  winner_referral_count: number | null;
+  completed_at: string | null;
+  reward_status: "NONE" | "PENDING" | "GRANTED" | "FAILED";
+  reward_reference: Record<string, any> | null;
+  announcement_status: "NONE" | "DRAFT_CREATED" | "BROADCAST_SENT" | "FAILED";
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ReferralCompetitionLeaderboardEntry {
+  rank: number;
+  user_id: number;
+  telegram_user_id: number | null;
+  username: string | null;
+  display_name: string;
+  referral_count: number;
+  progress_percent: number;
+  distance_to_target: number;
+  last_referral_at: string | null;
+}
+
+export interface ReferralCompetitionLiveResponse {
+  id: number;
+  name: string;
+  description: string | null;
+  status: "SCHEDULED" | "ACTIVE" | "COMPLETED" | "EXPIRED" | "CANCELLED";
+  starts_at: string | null;
+  ends_at: string | null;
+  target_referrals: number;
+  total_valid_referrals: number;
+  leader: ReferralCompetitionLeaderboardEntry | null;
+  leaderboard: ReferralCompetitionLeaderboardEntry[];
+  winner: {
+    user_id: number;
+    telegram_user_id: number | null;
+    username: string | null;
+    display_name: string;
+    won_at: string | null;
+    final_score: number;
+  } | null;
+  reward_type: "WALLET" | "GIVEAWAY" | "LUCKY_BOX" | "PROMO_CODE";
+  reward_config: Record<string, any>;
+  reward_status: "NONE" | "PENDING" | "GRANTED" | "FAILED";
+  reward_reference: Record<string, any> | null;
+  announcement_mode: "OFF" | "MANUAL_DRAFT" | "AUTO_BROADCAST";
+  announcement_status: "NONE" | "DRAFT_CREATED" | "BROADCAST_SENT" | "FAILED";
+  last_updated: string;
+}
+
+export interface CreateReferralCompetitionRequest {
+  name: string;
+  description?: string;
+  target_referrals: number;
+  starts_at: string;
+  ends_at: string;
+  reward_type: "WALLET" | "GIVEAWAY" | "LUCKY_BOX" | "PROMO_CODE";
+  reward_config?: Record<string, any>;
+  announcement_mode: "OFF" | "MANUAL_DRAFT" | "AUTO_BROADCAST";
+}
+
 // ----------------------------------------------------------------------------
 // Broadcast Messages
 // ----------------------------------------------------------------------------

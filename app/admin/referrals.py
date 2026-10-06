@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
@@ -13,9 +14,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..admin_dependencies import get_current_admin
+from ..config import get_settings
 from ..db import get_db
-from ..models import AdminUser, Giveaway, Product, Referral, ReferralChance, ReferralSettings, User
+from ..models import AdminUser, Giveaway, Product, Referral, ReferralChance, ReferralCompetition, ReferralSettings, User
 from ..services.admin_audit import log_admin_audit
+from ..services.referral_competition_service import ReferralCompetitionService
 from ..services.referral_service import ReferralService
 
 router = APIRouter(prefix="/api/v1/admin/referrals", tags=["Admin Referrals"])
@@ -105,6 +108,61 @@ class ReferralListResponse(BaseModel):
     page: int
     page_size: int
     total_pages: int
+
+
+class CreateReferralCompetitionRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str | None = None
+    target_referrals: int = Field(ge=1)
+    starts_at: datetime
+    ends_at: datetime
+    reward_type: str = "WALLET"
+    reward_config: dict[str, Any] = Field(default_factory=dict)
+    announcement_mode: str = "MANUAL_DRAFT"
+
+
+class ReferralCompetitionResponse(BaseModel):
+    id: int
+    name: str
+    description: str | None
+    status: str
+    starts_at: datetime
+    ends_at: datetime
+    target_referrals: int
+    reward_type: str
+    reward_config: dict[str, Any]
+    announcement_mode: str
+    winner_user_id: int | None
+    winner_display_name: str | None = None
+    winner_reached_at: datetime | None
+    winner_referral_count: int | None
+    completed_at: datetime | None
+    reward_status: str
+    reward_reference: dict[str, Any] | None
+    announcement_status: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class ReferralCompetitionLiveResponse(BaseModel):
+    id: int
+    name: str
+    description: str | None
+    status: str
+    starts_at: str | None
+    ends_at: str | None
+    target_referrals: int
+    total_valid_referrals: int
+    leader: dict[str, Any] | None
+    leaderboard: list[dict[str, Any]]
+    winner: dict[str, Any] | None
+    reward_type: str
+    reward_config: dict[str, Any]
+    reward_status: str
+    reward_reference: dict[str, Any] | None
+    announcement_mode: str
+    announcement_status: str
+    last_updated: str
 
 
 # ---------------------------------------------------------------------------
@@ -298,3 +356,169 @@ def list_referrals(
         page_size=page_size,
         total_pages=total_pages,
     )
+
+
+# ---------------------------------------------------------------------------
+# Competition Endpoints
+# ---------------------------------------------------------------------------
+
+
+def _enrich_comp_response(comp: ReferralCompetition, db: Session) -> ReferralCompetitionResponse:
+    winner_name = None
+    if comp.winner_user_id:
+        w = db.get(User, comp.winner_user_id)
+        if w:
+            winner_name = f"@{w.username}" if w.username else (w.first_name or f"User #{w.telegram_user_id or w.id}")
+
+    return ReferralCompetitionResponse(
+        id=comp.id,
+        name=comp.name,
+        description=comp.description,
+        status=comp.status,
+        starts_at=comp.starts_at,
+        ends_at=comp.ends_at,
+        target_referrals=comp.target_referrals,
+        reward_type=comp.reward_type,
+        reward_config=comp.reward_config or {},
+        announcement_mode=comp.announcement_mode,
+        winner_user_id=comp.winner_user_id,
+        winner_display_name=winner_name,
+        winner_reached_at=comp.winner_reached_at,
+        winner_referral_count=comp.winner_referral_count,
+        completed_at=comp.completed_at,
+        reward_status=comp.reward_status,
+        reward_reference=comp.reward_reference,
+        announcement_status=comp.announcement_status,
+        created_at=comp.created_at,
+        updated_at=comp.updated_at,
+    )
+
+
+@router.get("/competitions", response_model=list[ReferralCompetitionResponse], summary="List referral sprint competitions")
+def list_referral_competitions(
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> list[ReferralCompetitionResponse]:
+    svc = ReferralCompetitionService(db, settings=get_settings())
+    comps = svc.list_competitions()
+    return [_enrich_comp_response(c, db) for c in comps]
+
+
+@router.get("/competitions/current", response_model=ReferralCompetitionResponse | None, summary="Get current active or scheduled competition")
+def get_current_referral_competition(
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> ReferralCompetitionResponse | None:
+    svc = ReferralCompetitionService(db, settings=get_settings())
+    comp = svc.get_active_or_current_competition()
+    if not comp:
+        return None
+    return _enrich_comp_response(comp, db)
+
+
+@router.post("/competitions", response_model=ReferralCompetitionResponse, status_code=status.HTTP_201_CREATED, summary="Create a new referral competition")
+def create_referral_competition(
+    body: CreateReferralCompetitionRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> ReferralCompetitionResponse:
+    svc = ReferralCompetitionService(db, settings=get_settings())
+    try:
+        comp = svc.create_competition(
+            name=body.name,
+            target_referrals=body.target_referrals,
+            starts_at=body.starts_at,
+            ends_at=body.ends_at,
+            description=body.description,
+            reward_type=body.reward_type,
+            reward_config=body.reward_config,
+            announcement_mode=body.announcement_mode,
+            created_by=admin.id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    log_admin_audit(
+        db=db,
+        action="REFERRAL_COMPETITION_CREATED",
+        admin_user_id=admin.id,
+        resource_type="referral_competition",
+        resource_id=str(comp.id),
+        details={"name": comp.name, "target": comp.target_referrals},
+        ip_address=_get_client_ip(request),
+    )
+    return _enrich_comp_response(comp, db)
+
+
+@router.get("/competitions/{competition_id}", response_model=ReferralCompetitionResponse, summary="Get competition details")
+def get_referral_competition(
+    competition_id: int,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> ReferralCompetitionResponse:
+    comp = db.get(ReferralCompetition, competition_id)
+    if not comp:
+        raise HTTPException(status_code=404, detail="Referral competition not found")
+    svc = ReferralCompetitionService(db, settings=get_settings())
+    svc.sync_competition_status(comp)
+    return _enrich_comp_response(comp, db)
+
+
+@router.get("/competitions/{competition_id}/live", response_model=ReferralCompetitionLiveResponse, summary="Get authoritative live competition operations dashboard")
+def get_referral_competition_live(
+    competition_id: int,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> ReferralCompetitionLiveResponse:
+    svc = ReferralCompetitionService(db, settings=get_settings())
+    try:
+        data = svc.get_live_dashboard(competition_id)
+        return ReferralCompetitionLiveResponse(**data)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.get("/competitions/{competition_id}/leaderboard", summary="Get competition live leaderboard")
+def get_referral_competition_leaderboard(
+    competition_id: int,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    limit: int = Query(default=10, ge=1, le=50),
+) -> list[dict[str, Any]]:
+    comp = db.get(ReferralCompetition, competition_id)
+    if not comp:
+        raise HTTPException(status_code=404, detail="Referral competition not found")
+    svc = ReferralCompetitionService(db, settings=get_settings())
+    return svc.get_leaderboard(comp, limit=limit)
+
+
+@router.post("/competitions/{competition_id}/cancel", response_model=ReferralCompetitionResponse, summary="Cancel competition")
+def cancel_referral_competition(
+    competition_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> ReferralCompetitionResponse:
+    svc = ReferralCompetitionService(db, settings=get_settings())
+    try:
+        comp = svc.cancel_competition(competition_id, admin_user_id=admin.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return _enrich_comp_response(comp, db)
+
+
+@router.post("/competitions/{competition_id}/retry-reward", response_model=ReferralCompetitionResponse, summary="Retry competition winner reward distribution")
+def retry_referral_competition_reward(
+    competition_id: int,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> ReferralCompetitionResponse:
+    svc = ReferralCompetitionService(db, settings=get_settings())
+    try:
+        comp = svc.retry_winner_reward(competition_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Reward retry failed: {exc}")
+    return _enrich_comp_response(comp, db)

@@ -1295,6 +1295,62 @@ class ReferralChance(Base):
     promocode: Mapped["PromoCode | None"] = relationship()
 
 
+class ReferralCompetition(Base):
+    """Admin-configured Referral Sprint Competition.
+
+    The first participant whose valid referral count reaches target_referrals
+    strictly within [starts_at, ends_at] atomically wins the configured reward.
+    """
+
+    __tablename__ = "referral_competitions"
+    __table_args__ = (
+        Index("ix_referral_competitions_status", "status"),
+        Index("ix_referral_competitions_dates", "starts_at", "ends_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # status: SCHEDULED, ACTIVE, COMPLETED, EXPIRED, CANCELLED
+    status: Mapped[str] = mapped_column(String(30), default="SCHEDULED", server_default="SCHEDULED", nullable=False)
+
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    target_referrals: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    # reward_type: WALLET, GIVEAWAY, LUCKY_BOX, PROMO_CODE
+    reward_type: Mapped[str] = mapped_column(String(30), default="WALLET", server_default="WALLET", nullable=False)
+    reward_config: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
+
+    # announcement_mode: OFF, MANUAL_DRAFT, AUTO_BROADCAST
+    announcement_mode: Mapped[str] = mapped_column(String(30), default="MANUAL_DRAFT", server_default="MANUAL_DRAFT", nullable=False)
+
+    # Winner information
+    winner_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    winner_reached_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    winner_referral_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Reward execution tracking (idempotency & audit)
+    # reward_status: NONE, PENDING, GRANTED, FAILED
+    reward_status: Mapped[str] = mapped_column(String(30), default="NONE", server_default="NONE", nullable=False)
+    reward_reference: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+    # Announcement execution tracking
+    # announcement_status: NONE, DRAFT_CREATED, BROADCAST_SENT, FAILED
+    announcement_status: Mapped[str] = mapped_column(String(30), default="NONE", server_default="NONE", nullable=False)
+
+    # Metadata
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    winner: Mapped["User | None"] = relationship(foreign_keys=[winner_user_id])
+    creator: Mapped["AdminUser | None"] = relationship(foreign_keys=[created_by])
+
+
 # ---------------------------------------------------------------------------
 # Promo Code & Coupon Engine Models
 # ---------------------------------------------------------------------------
