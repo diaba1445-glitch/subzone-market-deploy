@@ -101,6 +101,7 @@ class BroadcastDraftService:
                     template_text=data["template_text"],
                     button_text_template=data["button_text_template"],
                     is_enabled=True,
+                    auto_broadcast=False,
                 )
                 self.db.add(p)
                 created = True
@@ -146,6 +147,7 @@ class BroadcastDraftService:
         template_text: str | None = None,
         button_text_template: str | None = None,
         is_enabled: bool | None = None,
+        auto_broadcast: bool | None = None,
     ) -> BroadcastPreset:
         """Update customized copy or enabled status for a preset."""
         preset = self.get_preset(event_type)
@@ -160,6 +162,8 @@ class BroadcastDraftService:
             preset.button_text_template = button_text_template.strip()
         if is_enabled is not None:
             preset.is_enabled = is_enabled
+        if auto_broadcast is not None:
+            preset.auto_broadcast = auto_broadcast
 
         self.db.commit()
         self.db.refresh(preset)
@@ -187,6 +191,7 @@ class BroadcastDraftService:
             template_text=defaults["template_text"],
             button_text_template=defaults["button_text_template"],
             is_enabled=True,
+            auto_broadcast=False,
         )
         self.db.add(p)
         self.db.commit()
@@ -208,8 +213,17 @@ class BroadcastDraftService:
         """Calculate effective available stock for broadcast presentation."""
         if not product.is_active or not product.store_visible or not product.availability:
             return 0
-        if product.stock_override is not None:
-            return max(0, product.stock_override)
+        meta = product.product_metadata or {}
+        if meta.get("stock_override") is not None:
+            try:
+                return max(0, int(meta["stock_override"]))
+            except (ValueError, TypeError):
+                pass
+        if getattr(product, "stock_override", None) is not None:
+            try:
+                return max(0, int(product.stock_override))
+            except (ValueError, TypeError):
+                pass
         try:
             from .effective_capacity import EffectiveCapacityService
 
@@ -313,6 +327,39 @@ class BroadcastDraftService:
         msg_text = self._render(preset.template_text, ctx)
         btn_text = self._render(preset.button_text_template, ctx)
 
+        if preset.auto_broadcast:
+            draft = existing or BroadcastDraft(
+                event_type="NEW_PRODUCT",
+                product_id=product.id,
+                status="PENDING_APPROVAL",
+            )
+            draft.event_type = "NEW_PRODUCT"
+            draft.message_text = msg_text
+            draft.button_text = btn_text
+            draft.button_url = ctx["deep_link"]
+            draft.image_url = ctx["image_url"] or draft.image_url
+            draft.snapshot_data = {
+                "product_name": product.display_name,
+                "current_price": str(product.customer_price),
+                "category_id": product.category_id,
+                "available_stock": ctx["available_quantity"],
+            }
+            draft.updated_at = datetime.now(UTC)
+            if not existing:
+                self.db.add(draft)
+            self.db.commit()
+            self.db.refresh(draft)
+
+            try:
+                self._execute_draft_delivery(draft, admin_user_id=None, is_auto=True, client_ip="system")
+            except Exception as exc:
+                logger.error("Auto broadcast delivery failed for product #%s (NEW_PRODUCT): %s", product.id, exc, exc_info=True)
+                draft.status = "FAILED"
+                draft.snapshot_data = {**(draft.snapshot_data or {}), "delivery_error": str(exc)}
+                self.db.commit()
+                raise
+            return draft
+
         if existing:
             # Update in-place
             existing.event_type = "NEW_PRODUCT"
@@ -380,6 +427,41 @@ class BroadcastDraftService:
             )
         )
 
+        if preset.auto_broadcast:
+            draft = existing or BroadcastDraft(
+                event_type="PRICE_DROP",
+                product_id=product.id,
+                status="PENDING_APPROVAL",
+            )
+            draft.event_type = "PRICE_DROP"
+            draft.message_text = msg_text
+            draft.button_text = btn_text
+            draft.button_url = ctx["deep_link"]
+            draft.image_url = ctx["image_url"] or draft.image_url
+            draft.snapshot_data = {
+                "product_name": product.display_name,
+                "old_price": str(old_price),
+                "new_price": str(new_price),
+                "discount_percent": ctx["discount_percent"],
+                "category_id": product.category_id,
+                "available_stock": ctx["available_quantity"],
+            }
+            draft.updated_at = datetime.now(UTC)
+            if not existing:
+                self.db.add(draft)
+            self.db.commit()
+            self.db.refresh(draft)
+
+            try:
+                self._execute_draft_delivery(draft, admin_user_id=None, is_auto=True, client_ip="system")
+            except Exception as exc:
+                logger.error("Auto broadcast delivery failed for price drop #%s: %s", product.id, exc, exc_info=True)
+                draft.status = "FAILED"
+                draft.snapshot_data = {**(draft.snapshot_data or {}), "delivery_error": str(exc)}
+                self.db.commit()
+                raise
+            return draft
+
         if existing:
             existing.event_type = "PRICE_DROP"
             existing.message_text = msg_text
@@ -424,41 +506,110 @@ class BroadcastDraftService:
         return draft
 
     def on_stock_replenished(self, product: Product) -> BroadcastDraft | None:
-        """Triggered when a previously unavailable product becomes available."""
+        """Triggered when a previously unavailable product becomes available/positive stock."""
         if not product.is_active or not product.store_visible or not product.availability:
+            return None
+
+        avail_qty = self._get_product_available_quantity(product)
+        if avail_qty <= 0:
             return None
 
         preset = self.get_preset("BACK_IN_STOCK")
         if not preset or not preset.is_enabled:
             return None
 
-        ctx = self._get_product_context(product)
-        msg_text = self._render(preset.template_text, ctx)
-        btn_text = self._render(preset.button_text_template, ctx)
+        # Database-backed idempotency & deduplication
+        RESTOCK_COOLDOWN_SECONDS = 3600 * 24  # 24 hours cooldown
+        now_dt = datetime.now(UTC)
 
-        existing = self.db.scalar(
+        # Check for recent SENT draft to avoid duplicate mass announcements for the same transition
+        recent_sent = self.db.scalar(
+            select(BroadcastDraft).where(
+                BroadcastDraft.product_id == product.id,
+                BroadcastDraft.event_type == "BACK_IN_STOCK",
+                BroadcastDraft.status == "SENT",
+            ).order_by(BroadcastDraft.created_at.desc())
+        )
+        if recent_sent and recent_sent.created_at:
+            created_tz = (
+                recent_sent.created_at
+                if recent_sent.created_at.tzinfo is not None
+                else recent_sent.created_at.replace(tzinfo=UTC)
+            )
+            if (now_dt - created_tz).total_seconds() < RESTOCK_COOLDOWN_SECONDS:
+                logger.info(
+                    "Skipping duplicate restock broadcast for product %s: sent within cooldown window (%s)",
+                    product.id,
+                    recent_sent.created_at,
+                )
+                return None
+
+        existing_pending = self.db.scalar(
             select(BroadcastDraft).where(
                 BroadcastDraft.product_id == product.id,
                 BroadcastDraft.status == "PENDING_APPROVAL",
             )
         )
 
-        if existing:
-            existing.event_type = "BACK_IN_STOCK"
-            existing.message_text = msg_text
-            existing.button_text = btn_text
-            existing.button_url = ctx["deep_link"]
-            existing.image_url = ctx["image_url"] or existing.image_url
-            existing.snapshot_data = {
+        ctx = self._get_product_context(product)
+        msg_text = self._render(preset.template_text, ctx)
+        btn_text = self._render(preset.button_text_template, ctx)
+
+        meta = dict(product.product_metadata or {})
+        meta["last_restock_broadcast_at"] = now_dt.isoformat()
+        product.product_metadata = meta
+
+        if preset.auto_broadcast:
+            draft = existing_pending or BroadcastDraft(
+                event_type="BACK_IN_STOCK",
+                product_id=product.id,
+                status="PENDING_APPROVAL",
+            )
+            draft.event_type = "BACK_IN_STOCK"
+            draft.message_text = msg_text
+            draft.image_url = ctx["image_url"] or draft.image_url
+            draft.button_text = btn_text
+            draft.button_url = ctx["deep_link"]
+            draft.snapshot_data = {
                 "product_name": product.display_name,
                 "current_price": str(product.customer_price),
-                "restocked_at": datetime.now(UTC).isoformat(),
+                "restocked_at": now_dt.isoformat(),
                 "available_stock": ctx["available_quantity"],
             }
-            existing.updated_at = datetime.now(UTC)
+            draft.updated_at = now_dt
+            if not existing_pending:
+                self.db.add(draft)
             self.db.commit()
-            self.db.refresh(existing)
-            return existing
+            self.db.refresh(draft)
+
+            try:
+                self._execute_draft_delivery(draft, admin_user_id=None, is_auto=True, client_ip="system")
+            except Exception as exc:
+                logger.error("Auto broadcast delivery failed for restock draft #%s: %s", draft.id, exc, exc_info=True)
+                draft.status = "FAILED"
+                draft.snapshot_data = {**(draft.snapshot_data or {}), "delivery_error": str(exc)}
+                self.db.commit()
+                raise
+            return draft
+
+        # Manual Mode
+        if existing_pending:
+            existing_pending.event_type = "BACK_IN_STOCK"
+            existing_pending.message_text = msg_text
+            existing_pending.button_text = btn_text
+            existing_pending.button_url = ctx["deep_link"]
+            existing_pending.image_url = ctx["image_url"] or existing_pending.image_url
+            existing_pending.snapshot_data = {
+                "product_name": product.display_name,
+                "current_price": str(product.customer_price),
+                "restocked_at": now_dt.isoformat(),
+                "available_stock": ctx["available_quantity"],
+            }
+            existing_pending.updated_at = now_dt
+            self.db.commit()
+            self.db.refresh(existing_pending)
+            logger.info("Updated existing pending draft #%s with restock event", existing_pending.id)
+            return existing_pending
 
         draft = BroadcastDraft(
             event_type="BACK_IN_STOCK",
@@ -471,13 +622,14 @@ class BroadcastDraftService:
             snapshot_data={
                 "product_name": product.display_name,
                 "current_price": str(product.customer_price),
-                "restocked_at": datetime.now(UTC).isoformat(),
+                "restocked_at": now_dt.isoformat(),
                 "available_stock": ctx["available_quantity"],
             },
         )
         self.db.add(draft)
         self.db.commit()
         self.db.refresh(draft)
+        logger.info("Created BACK_IN_STOCK broadcast draft #%s for product %s", draft.id, product.id)
         return draft
 
     def on_promotion_updated(self, promo_text: str) -> BroadcastDraft | None:
@@ -555,6 +707,74 @@ class BroadcastDraftService:
     # Admin Operations
     # -----------------------------------------------------------------------
 
+    def _update_dynamic_fields_in_custom_copy(self, current_text: str, ctx: dict[str, Any]) -> str:
+        """Selectively update dynamic price and stock fields in manually edited draft copy."""
+        import re
+
+        text = current_text
+        avail_stock = str(ctx["available_stock"])
+        curr_price = str(ctx["current_price"])
+        currency = str(ctx["currency"])
+        discount_percent = ctx.get("discount_percent", 0)
+
+        # 1. Update stock line:
+        stock_patterns = [
+            r"((?:🟢\s*)?<b>(?:Available|المتاح|متوفر|المخزون):</b>\s*)([^\n<]+(?:<[^>]+>[^\n<]*)*)",
+            r"((?:🟢\s*)?(?:Available|المتاح|متوفر|المخزون):\s*)([^\n<]+)",
+        ]
+        for pat in stock_patterns:
+            if re.search(pat, text, flags=re.IGNORECASE):
+                text = re.sub(pat, rf"\g<1>{avail_stock}", text, count=1, flags=re.IGNORECASE)
+                break
+
+        # 2. Update price line:
+        price_drop_pat = r"(💰\s*<b>(?:Price|السعر):</b>\s*<s>)([^<]+)(</s>\s*➡️\s*<b>)([^<]+)(</b>\s*\()(\d+)(%\s*OFF\))"
+        if re.search(price_drop_pat, text, flags=re.IGNORECASE):
+            old_price_str = str(ctx.get("old_price", curr_price))
+            text = re.sub(
+                price_drop_pat,
+                rf"\g<1>{old_price_str} {currency}\g<3>{curr_price} {currency}\g<5>{discount_percent}\g<7>",
+                text,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+        else:
+            std_price_patterns = [
+                r"(💰\s*<b>(?:Price|السعر):</b>\s*<b>)([^<]+)(</b>)",
+                r"(💰\s*<b>(?:Price|السعر):</b>\s*)([^\n<]+)",
+                r"(💰\s*(?:Price|السعر):\s*)([^\n<]+)",
+            ]
+            for pat in std_price_patterns:
+                if re.search(pat, text, flags=re.IGNORECASE):
+                    if r"<b>" in pat:
+                        text = re.sub(pat, rf"\g<1>{curr_price} {currency}\g<3>", text, count=1, flags=re.IGNORECASE)
+                    else:
+                        text = re.sub(pat, rf"\g<1>{curr_price} {currency}", text, count=1, flags=re.IGNORECASE)
+                    break
+
+        return text
+
+    def _update_button_price_in_custom_copy(
+        self, current_button_text: str | None, ctx: dict[str, Any], preset: BroadcastPreset | None
+    ) -> str | None:
+        """Selectively update price inside button text (e.g. 'Order Now (150.00 EGP)')."""
+        if not current_button_text:
+            return self._render(preset.button_text_template, ctx) if preset else None
+
+        import re
+
+        curr_price = str(ctx["current_price"])
+        currency = str(ctx["currency"])
+
+        paren_pat = r"\(\s*\d+(?:\.\d+)?\s*(?:[A-Za-z]+)?\s*\)"
+        if re.search(paren_pat, current_button_text):
+            return re.sub(paren_pat, f"({curr_price} {currency})", current_button_text, count=1)
+
+        if preset and "{current_price}" in preset.button_text_template:
+            return self._render(preset.button_text_template, ctx)
+
+        return current_button_text
+
     def refresh_draft(self, draft_id: int) -> BroadcastDraft:
         """Re-evaluate live product data and re-render template for a draft."""
         draft = self.db.get(BroadcastDraft, draft_id)
@@ -583,7 +803,7 @@ class BroadcastDraftService:
 
         # Extract old price if this was a price drop
         old_price = None
-        snap = draft.snapshot_data or {}
+        snap = dict(draft.snapshot_data or {})
         if snap.get("old_price"):
             try:
                 old_price = Decimal(str(snap["old_price"]))
@@ -591,41 +811,38 @@ class BroadcastDraftService:
                 pass
 
         ctx = self._get_product_context(product, old_price=old_price)
-        draft.message_text = self._render(preset.template_text, ctx)
-        draft.button_text = self._render(preset.button_text_template, ctx)
+
+        # Custom Copy vs Standard Template Requirement:
+        is_manually_edited = bool(snap.get("is_manually_edited")) or getattr(draft, "is_manually_edited", False)
+        if is_manually_edited:
+            draft.message_text = self._update_dynamic_fields_in_custom_copy(draft.message_text, ctx)
+            draft.button_text = self._update_button_price_in_custom_copy(draft.button_text, ctx, preset)
+        else:
+            draft.message_text = self._render(preset.template_text, ctx)
+            draft.button_text = self._render(preset.button_text_template, ctx)
+
         draft.button_url = ctx["deep_link"]
-        draft.image_url = ctx["image_url"]
+        if ctx.get("image_url"):
+            draft.image_url = ctx["image_url"]
 
         snap["current_price"] = str(product.customer_price)
         snap["product_name"] = product.display_name
         snap["available_stock"] = ctx["available_quantity"]
+        snap["discount_percent"] = ctx["discount_percent"]
         draft.snapshot_data = snap
         draft.updated_at = datetime.now(UTC)
         self.db.commit()
         self.db.refresh(draft)
         return draft
 
-    def approve_and_send(
+    def _execute_draft_delivery(
         self,
-        draft_id: int,
-        admin_user: AdminUser,
-        client_ip: str = "unknown",
+        draft: BroadcastDraft,
+        admin_user_id: int | None = None,
+        is_auto: bool = False,
+        client_ip: str = "system",
     ) -> dict[str, Any]:
-        """Validate live product parity, execute mass broadcast, update status, and log audit."""
-        draft = self.db.get(BroadcastDraft, draft_id)
-        if not draft:
-            raise ValueError(f"Draft {draft_id} not found")
-        if draft.status != "PENDING_APPROVAL":
-            raise ValueError(f"Draft {draft_id} cannot be approved (status: {draft.status})")
-
-        # Sanity check if linked to a product
-        if draft.product_id:
-            product = self.db.get(Product, draft.product_id)
-            if not product or not product.is_active or not product.store_visible:
-                draft.status = "SUPERSEDED"
-                self.db.commit()
-                raise ValueError("Product is no longer active or visible in store. Draft was superseded.")
-
+        """Unified delivery worker: dispatches draft to all Telegram users, records stats and audit."""
         # Audience list
         user_ids = list(
             self.db.scalars(
@@ -638,8 +855,8 @@ class BroadcastDraftService:
         if total == 0:
             draft.status = "SENT"
             draft.reviewed_at = datetime.now(UTC)
-            draft.reviewed_by = admin_user.id
-            draft.sent_stats = {"total": 0, "sent": 0, "failed": 0}
+            draft.reviewed_by = admin_user_id
+            draft.sent_stats = {"total": 0, "sent": 0, "failed": 0, "is_auto": is_auto}
             self.db.commit()
             return {"success": True, "total": 0, "sent": 0, "failed": 0}
 
@@ -704,6 +921,19 @@ class BroadcastDraftService:
                     )
                 sent_count += 1
             except TelegramApiError as exc:
+                err_str = str(exc).lower()
+                if "blocked" in err_str or "deactivated" in err_str:
+                    try:
+                        from sqlalchemy import update
+                        self.db.execute(
+                            update(User)
+                            .where(User.telegram_user_id == target_id)
+                            .values(is_bot_blocked=True, blocked_at=datetime.now(UTC))
+                        )
+                        self.db.commit()
+                    except Exception as db_exc:
+                        logger.warning("broadcast_update_blocked_user_failed target_id=%s exc=%s", target_id, db_exc)
+                        self.db.rollback()
                 logger.warning("broadcast_draft_failed target=%s exc=%s", target_id, exc)
                 fail_count += 1
             except Exception as exc:
@@ -716,29 +946,35 @@ class BroadcastDraftService:
         # Mark sent
         draft.status = "SENT"
         draft.reviewed_at = datetime.now(UTC)
-        draft.reviewed_by = admin_user.id
+        draft.reviewed_by = admin_user_id
         draft.sent_stats = {
             "total": total,
             "sent": sent_count,
             "failed": fail_count,
+            "is_auto": is_auto,
         }
         self.db.commit()
         self.db.refresh(draft)
 
-        # Log admin audit
+        # Log admin audit so it appears in Delivery History
+        action_name = "AUTO_BROADCAST_SENT" if is_auto else "ADMIN_BROADCAST"
         log_admin_audit(
             db=self.db,
-            action="ADMIN_BROADCAST_APPROVED",
-            admin_user_id=admin_user.id,
+            action=action_name,
+            admin_user_id=admin_user_id,
             resource_type="broadcast_draft",
             resource_id=str(draft.id),
             details={
                 "draft_id": draft.id,
                 "event_type": draft.event_type,
+                "preset": draft.event_type,
                 "product_id": draft.product_id,
                 "total": total,
                 "sent": sent_count,
                 "failed": fail_count,
+                "has_image": bool(photo_payload),
+                "message_preview": (draft.message_text or "")[:200],
+                "is_auto": is_auto,
             },
             ip_address=client_ip,
         )
@@ -749,4 +985,33 @@ class BroadcastDraftService:
             "total": total,
             "sent": sent_count,
             "failed": fail_count,
+            "is_auto": is_auto,
         }
+
+    def approve_and_send(
+        self,
+        draft_id: int,
+        admin_user: AdminUser,
+        client_ip: str = "unknown",
+    ) -> dict[str, Any]:
+        """Validate live product parity, execute mass broadcast, update status, and log audit."""
+        draft = self.db.get(BroadcastDraft, draft_id)
+        if not draft:
+            raise ValueError(f"Draft {draft_id} not found")
+        if draft.status != "PENDING_APPROVAL":
+            raise ValueError(f"Draft {draft_id} cannot be approved (status: {draft.status})")
+
+        # Sanity check if linked to a product
+        if draft.product_id:
+            product = self.db.get(Product, draft.product_id)
+            if not product or not product.is_active or not product.store_visible:
+                draft.status = "SUPERSEDED"
+                self.db.commit()
+                raise ValueError("Product is no longer active or visible in store. Draft was superseded.")
+
+        return self._execute_draft_delivery(
+            draft=draft,
+            admin_user_id=admin_user.id if admin_user else None,
+            is_auto=False,
+            client_ip=client_ip,
+        )

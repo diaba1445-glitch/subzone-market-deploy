@@ -1382,6 +1382,7 @@ class BroadcastPreset(Base):
     template_text: Mapped[str] = mapped_column(Text, nullable=False)
     button_text_template: Mapped[str] = mapped_column(String(100), default="🛒 Order Now", nullable=False)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
+    auto_broadcast: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 

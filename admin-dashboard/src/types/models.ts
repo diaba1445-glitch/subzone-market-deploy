@@ -764,6 +764,7 @@ export interface BroadcastPreset {
   template_text: string;
   button_text_template: string;
   is_enabled: boolean;
+  auto_broadcast: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -773,6 +774,7 @@ export interface BroadcastPresetUpdateRequest {
   template_text?: string;
   button_text_template?: string;
   is_enabled?: boolean;
+  auto_broadcast?: boolean;
 }
 
 export interface BroadcastDraftLiveParity {

@@ -98,6 +98,7 @@ class BroadcastPresetResponse(BaseModel):
     template_text: str
     button_text_template: str
     is_enabled: bool
+    auto_broadcast: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -109,6 +110,7 @@ class BroadcastPresetUpdateRequest(BaseModel):
     template_text: str | None = None
     button_text_template: str | None = None
     is_enabled: bool | None = None
+    auto_broadcast: bool | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -281,7 +283,7 @@ def get_broadcast_stats(
 
     recent_logs = db.scalars(
         select(AdminAuditLog)
-        .where(AdminAuditLog.action == "ADMIN_BROADCAST")
+        .where(AdminAuditLog.action.in_(["ADMIN_BROADCAST", "AUTO_BROADCAST_SENT"]))
         .order_by(AdminAuditLog.created_at.desc())
         .limit(10)
     ).all()
@@ -692,6 +694,7 @@ def update_broadcast_preset(
             template_text=body.template_text,
             button_text_template=body.button_text_template,
             is_enabled=body.is_enabled,
+            auto_broadcast=body.auto_broadcast,
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -705,6 +708,7 @@ def update_broadcast_preset(
         details={
             "event_type": event_type,
             "is_enabled": updated.is_enabled,
+            "auto_broadcast": updated.auto_broadcast,
         },
         ip_address=_get_client_ip(request),
     )

@@ -183,6 +183,10 @@ export default function BroadcastPage() {
   const [editPresetName, setEditPresetName] = useState("");
   const [editPresetTemplate, setEditPresetTemplate] = useState("");
   const [editPresetButtonTemplate, setEditPresetButtonTemplate] = useState("");
+  const [editPresetAutoBroadcast, setEditPresetAutoBroadcast] = useState(false);
+
+  const [isAutoBroadcastConfirmOpen, setIsAutoBroadcastConfirmOpen] = useState(false);
+  const [presetToEnableAuto, setPresetToEnableAuto] = useState<BroadcastPreset | null>(null);
 
   // Auto-grow helper for message textareas
   const autoGrowTextarea = (el: HTMLTextAreaElement | null) => {
@@ -550,6 +554,7 @@ export default function BroadcastPage() {
     setEditPresetName(preset.name);
     setEditPresetTemplate(preset.template_text);
     setEditPresetButtonTemplate(preset.button_text_template);
+    setEditPresetAutoBroadcast(preset.auto_broadcast ?? false);
     setIsEditPresetOpen(true);
   };
 
@@ -561,6 +566,7 @@ export default function BroadcastPage() {
         name: editPresetName,
         template_text: editPresetTemplate,
         button_text_template: editPresetButtonTemplate,
+        auto_broadcast: editPresetAutoBroadcast,
       },
     });
   };
@@ -570,6 +576,30 @@ export default function BroadcastPage() {
       eventType: preset.event_type,
       body: { is_enabled: !preset.is_enabled },
     });
+  };
+
+  const handleToggleAutoBroadcast = (preset: BroadcastPreset) => {
+    if (!preset.auto_broadcast) {
+      // Prompt user with confirmation modal when enabling Auto Broadcast
+      setPresetToEnableAuto(preset);
+      setIsAutoBroadcastConfirmOpen(true);
+    } else {
+      // Immediately switch back to Manual Approval without prompt
+      updatePresetMutation.mutate({
+        eventType: preset.event_type,
+        body: { auto_broadcast: false },
+      });
+    }
+  };
+
+  const handleConfirmEnableAutoBroadcast = () => {
+    if (!presetToEnableAuto) return;
+    updatePresetMutation.mutate({
+      eventType: presetToEnableAuto.event_type,
+      body: { auto_broadcast: true },
+    });
+    setIsAutoBroadcastConfirmOpen(false);
+    setPresetToEnableAuto(null);
   };
 
   const getEventBadge = (eventType: string) => {
@@ -927,11 +957,19 @@ export default function BroadcastPage() {
                               size="sm"
                               variant="secondary"
                               onClick={() => refreshDraftMutation.mutate(draft.id)}
-                              disabled={refreshDraftMutation.isPending}
+                              disabled={refreshDraftMutation.isPending && (refreshDraftMutation.variables as any) === draft.id}
                               className="w-full justify-start gap-2 text-xs"
                             >
-                              <RefreshCw className="w-3.5 h-3.5 text-cyan-400" />
-                              Sync Live Catalog Data
+                              <RefreshCw
+                                className={`w-3.5 h-3.5 text-cyan-400 ${
+                                  refreshDraftMutation.isPending && (refreshDraftMutation.variables as any) === draft.id
+                                    ? "animate-spin"
+                                    : ""
+                                }`}
+                              />
+                              {refreshDraftMutation.isPending && (refreshDraftMutation.variables as any) === draft.id
+                                ? "Syncing Live Catalog..."
+                                : "Sync Live Catalog Data"}
                             </Button>
                           )}
                         </div>
@@ -1004,18 +1042,52 @@ export default function BroadcastPage() {
                         </CardDescription>
                       </div>
 
-                      {/* Enable/Disable Toggle */}
-                      <button
-                        onClick={() => handleTogglePreset(preset)}
-                        className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase transition-all flex items-center gap-1 ${
-                          preset.is_enabled
-                            ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                            : "bg-slate-800 text-slate-400 border border-slate-700"
-                        }`}
-                      >
-                        <span className={`w-1.5 h-1.5 rounded-full ${preset.is_enabled ? "bg-emerald-400 animate-pulse" : "bg-slate-500"}`} />
-                        {preset.is_enabled ? "Active" : "Disabled"}
-                      </button>
+                      {/* Separate Controls: Trigger Status & Delivery Mode */}
+                      <div className="flex flex-col sm:flex-row items-end sm:items-center gap-2">
+                        {/* Control 1: Trigger Status (is_enabled) */}
+                        <div className="flex items-center gap-1.5 bg-slate-950/80 px-2 py-1 rounded-lg border border-slate-800/80">
+                          <span className="text-[10px] uppercase font-bold text-slate-400">Trigger</span>
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePreset(preset)}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase transition-all flex items-center gap-1 ${
+                              preset.is_enabled
+                                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30"
+                                : "bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700"
+                            }`}
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full ${preset.is_enabled ? "bg-emerald-400 animate-pulse" : "bg-slate-500"}`} />
+                            {preset.is_enabled ? "Enabled" : "Disabled"}
+                          </button>
+                        </div>
+
+                        {/* Control 2: Delivery Mode (auto_broadcast) */}
+                        <div className="flex items-center gap-1.5 bg-slate-950/80 px-2 py-1 rounded-lg border border-slate-800/80">
+                          <span className="text-[10px] uppercase font-bold text-slate-400">Delivery</span>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleAutoBroadcast(preset)}
+                            title={preset.auto_broadcast ? "Auto Broadcast enabled (sends immediately)" : "Manual Approval mode (creates pending draft)"}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase transition-all flex items-center gap-1 ${
+                              preset.auto_broadcast
+                                ? "bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30"
+                                : "bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 hover:bg-indigo-500/30"
+                            }`}
+                          >
+                            {preset.auto_broadcast ? (
+                              <>
+                                <Zap className="w-3 h-3 text-rose-400 animate-pulse" />
+                                Auto Broadcast
+                              </>
+                            ) : (
+                              <>
+                                <Clock className="w-3 h-3 text-indigo-400" />
+                                Manual Approval
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   </CardHeader>
 
@@ -1947,6 +2019,44 @@ export default function BroadcastPage() {
             />
           </div>
 
+          {/* Delivery Mode Setting */}
+          <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+            <div className="flex items-center justify-between">
+              <div>
+                <span className="text-xs font-semibold text-white block">Delivery Mode</span>
+                <span className="text-[11px] text-slate-400 block">
+                  Choose whether this trigger sends immediately or creates a draft for review
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditPresetAutoBroadcast(!editPresetAutoBroadcast)}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                  editPresetAutoBroadcast
+                    ? "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                    : "bg-indigo-500/20 text-indigo-300 border border-indigo-500/40"
+                }`}
+              >
+                {editPresetAutoBroadcast ? (
+                  <>
+                    <Zap className="w-3.5 h-3.5 text-rose-400" />
+                    Auto Broadcast
+                  </>
+                ) : (
+                  <>
+                    <Clock className="w-3.5 h-3.5 text-indigo-400" />
+                    Manual Approval
+                  </>
+                )}
+              </button>
+            </div>
+            {editPresetAutoBroadcast && (
+              <p className="text-[11px] text-amber-300 bg-amber-500/10 p-2 rounded-lg border border-amber-500/20">
+                ⚠️ Warning: Broadcasts will be sent directly to all customers without review.
+              </p>
+            )}
+          </div>
+
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
             <Button variant="secondary" size="sm" onClick={() => setIsEditPresetOpen(false)}>
               Cancel
@@ -2059,6 +2169,52 @@ export default function BroadcastPage() {
             >
               <Send className="w-4 h-4" />
               {broadcastMutation.isPending ? "Broadcasting..." : "Yes, Send Broadcast"}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* Auto Broadcast Confirmation Modal */}
+      <Dialog
+        isOpen={isAutoBroadcastConfirmOpen}
+        onClose={() => {
+          setIsAutoBroadcastConfirmOpen(false);
+          setPresetToEnableAuto(null);
+        }}
+        title="Confirm Auto Broadcast Delivery Mode"
+      >
+        <div className="space-y-4">
+          <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs flex items-start gap-2.5">
+            <AlertTriangle className="w-5 h-5 shrink-0 text-amber-400 mt-0.5" />
+            <div>
+              <span className="font-semibold block mb-0.5">Warning: Automated Live Dispatches</span>
+              Switching <b>{presetToEnableAuto?.name}</b> to <b>Auto Broadcast</b> means future product events will immediately dispatch broadcast messages to all <b>{stats?.total_registered_users ?? "registered"}</b> bot customers, without requiring manual approval.
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-400 leading-relaxed">
+            Ensure your preset template and button text are tested and production-ready before enabling automated broadcasting.
+          </p>
+
+          <div className="flex justify-end gap-3 pt-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setIsAutoBroadcastConfirmOpen(false);
+                setPresetToEnableAuto(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              onClick={handleConfirmEnableAutoBroadcast}
+              disabled={updatePresetMutation.isPending}
+              className="gap-2 bg-rose-600 hover:bg-rose-500 text-white shadow-md shadow-rose-950/50"
+            >
+              <Zap className="w-4 h-4" />
+              {updatePresetMutation.isPending ? "Updating..." : "Yes, Enable Auto Broadcast"}
             </Button>
           </div>
         </div>

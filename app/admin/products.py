@@ -638,6 +638,18 @@ def update_product(
     catalog_svc = CatalogService(db, settings=settings)
     changes: dict = {}
 
+    try:
+        from ..services.broadcast_draft_service import BroadcastDraftService
+        _pre_bds = BroadcastDraftService(db, settings=settings)
+        was_effective_available = (
+            product.is_active
+            and product.store_visible
+            and product.availability
+            and _pre_bds._get_product_available_quantity(product) > 0
+        )
+    except Exception:
+        was_effective_available = False
+
     # Name override / reset
     if body.reset_custom_name:
         old_name = product.custom_name
@@ -759,15 +771,24 @@ def update_product(
             if not product.is_active or not product.store_visible:
                 bds.on_product_archived_or_hidden(product_id)
             else:
-                # If name changed or restocked, refresh existing pending drafts
-                pending = db.scalars(
-                    select(BroadcastDraft).where(
-                        BroadcastDraft.product_id == product_id,
-                        BroadcastDraft.status == "PENDING_APPROVAL",
-                    )
-                ).all()
-                for d in pending:
-                    bds.refresh_draft(d.id)
+                is_effective_available = (
+                    product.is_active
+                    and product.store_visible
+                    and product.availability
+                    and bds._get_product_available_quantity(product) > 0
+                )
+                if not was_effective_available and is_effective_available:
+                    bds.on_stock_replenished(product)
+                else:
+                    # If name changed or general updates, refresh existing pending drafts
+                    pending = db.scalars(
+                        select(BroadcastDraft).where(
+                            BroadcastDraft.product_id == product_id,
+                            BroadcastDraft.status == "PENDING_APPROVAL",
+                        )
+                    ).all()
+                    for d in pending:
+                        bds.refresh_draft(d.id)
         except Exception as exc:
             import logging
             logging.getLogger(__name__).warning("Broadcast hook error in update_product: %s", exc)

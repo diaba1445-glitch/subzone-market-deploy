@@ -422,4 +422,206 @@ def test_refresh_all_pending_broadcast_drafts(auth_client, db, sample_catalog):
     assert draft.snapshot_data["available_stock"] == 42
 
 
+def test_preset_auto_broadcast_defaults_and_api(auth_client, db):
+    """Verify auto_broadcast defaults to False, is exposed by API, and can be updated."""
+    resp = auth_client.get("/api/v1/admin/broadcast/presets")
+    assert resp.status_code == 200
+    presets = resp.json()
+    for p in presets:
+        assert "auto_broadcast" in p
+        assert p["auto_broadcast"] is False
 
+    # Update auto_broadcast for BACK_IN_STOCK
+    resp = auth_client.put(
+        "/api/v1/admin/broadcast/presets/BACK_IN_STOCK",
+        json={"auto_broadcast": True},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["auto_broadcast"] is True
+
+    # Check persistence in database
+    preset_db = db.query(BroadcastPreset).filter_by(event_type="BACK_IN_STOCK").first()
+    assert preset_db is not None
+    assert preset_db.auto_broadcast is True
+
+    # Revert back
+    resp = auth_client.put(
+        "/api/v1/admin/broadcast/presets/BACK_IN_STOCK",
+        json={"auto_broadcast": False},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["auto_broadcast"] is False
+
+
+def test_auto_broadcast_immediate_dispatch(auth_client, db, sample_catalog):
+    """When is_enabled=True and auto_broadcast=True, trigger sends immediately without pending approval."""
+    prod = sample_catalog["product"]
+
+    # 1. Enable auto_broadcast on BACK_IN_STOCK preset
+    bds = BroadcastDraftService(db)
+    bds.update_preset("BACK_IN_STOCK", auto_broadcast=True, is_enabled=True)
+
+    # 2. Add recipients
+    user1 = User(telegram_user_id=303030, first_name="Auto 1")
+    user2 = User(telegram_user_id=404040, first_name="Auto 2")
+    db.add_all([user1, user2])
+    db.commit()
+
+    with patch("app.telegram.TelegramClient.send_message") as mock_send:
+        mock_send.return_value = {"message_id": 999}
+        result = bds.on_stock_replenished(prod)
+
+        assert result is not None
+        assert result.status == "SENT"
+        assert result.sent_stats is not None
+        assert result.sent_stats["sent"] == 2
+        assert mock_send.call_count == 2
+
+    # Check that it did NOT leave a PENDING_APPROVAL draft
+    pending = db.query(BroadcastDraft).filter_by(
+        product_id=prod.id,
+        status="PENDING_APPROVAL",
+    ).first()
+    assert pending is None
+
+    # Check delivery history log was created with AUTO_BROADCAST_SENT
+    from app.models import AdminAuditLog
+    log = db.query(AdminAuditLog).filter_by(action="AUTO_BROADCAST_SENT").first()
+    assert log is not None
+    assert log.details["sent"] == 2
+    assert log.details["preset"] == "BACK_IN_STOCK"
+
+
+def test_disabled_preset_does_not_broadcast(auth_client, db, sample_catalog):
+    """When is_enabled=False, no broadcast or draft should be created."""
+    prod = sample_catalog["product"]
+
+    bds = BroadcastDraftService(db)
+    bds.update_preset("BACK_IN_STOCK", is_enabled=False)
+
+    result = bds.on_stock_replenished(prod)
+    assert result is None
+
+    # Verify no drafts exist
+    draft = db.query(BroadcastDraft).filter_by(
+        product_id=prod.id,
+        event_type="BACK_IN_STOCK",
+    ).first()
+    assert draft is None
+
+
+def test_restock_idempotency_prevents_duplicate_broadcasts(auth_client, db, sample_catalog):
+    """A restock event must be idempotent: repeated calls generate exactly 1 broadcast."""
+    prod = sample_catalog["product"]
+    # Ensure fresh product metadata
+    prod.product_metadata = {}
+    db.commit()
+
+    bds = BroadcastDraftService(db)
+    bds.update_preset("BACK_IN_STOCK", is_enabled=True, auto_broadcast=False)
+
+    # First restock event
+    first_draft = bds.on_stock_replenished(prod)
+    assert first_draft is not None
+    assert first_draft.status == "PENDING_APPROVAL"
+
+    # Second immediate restock event for same product
+    second_draft = bds.on_stock_replenished(prod)
+    # Must coalesce/reuse the same draft, NOT create a second draft
+    assert second_draft.id == first_draft.id
+
+    all_drafts = db.query(BroadcastDraft).filter_by(
+        product_id=prod.id,
+        event_type="BACK_IN_STOCK",
+    ).all()
+    assert len(all_drafts) == 1
+
+    # Now simulate the draft was SENT
+    first_draft.status = "SENT"
+    first_draft.sent_at = db.query(BroadcastDraft).first().created_at
+    db.commit()
+
+    # Third restock within cooldown window
+    third_draft = bds.on_stock_replenished(prod)
+    # Should be None (cooldown active, already notified)
+    assert third_draft is None
+
+    sent_drafts = db.query(BroadcastDraft).filter_by(
+        product_id=prod.id,
+        event_type="BACK_IN_STOCK",
+        status="SENT",
+    ).all()
+    assert len(sent_drafts) == 1
+
+
+def test_sync_live_catalog_preserves_custom_copy(auth_client, db, sample_catalog):
+    """Sync should update price and stock numbers while strictly preserving custom admin text."""
+    prod = sample_catalog["product"]
+    prod.customer_price = Decimal("200.00")
+    prod.product_metadata = {"stock_override": 5}
+    db.commit()
+
+    bds = BroadcastDraftService(db)
+    draft = bds.on_stock_replenished(prod)
+    assert draft is not None
+
+    # Admin edits copy with custom marketing message
+    custom_text = (
+        "🔥 <b>EXCLUSIVE WEEKEND DEAL!</b> 🔥\n\n"
+        "Hey everyone, we secured special stock just for our VIP club!\n"
+        "🟢 Available: 5 in stock\n"
+        "💰 Price: 200.00 EGP\n\n"
+        "Hurry before it sells out!"
+    )
+    draft.message_text = custom_text
+    draft.button_text = "⚡ Order Now (200.00 EGP)"
+    draft.snapshot_data = {**(draft.snapshot_data or {}), "is_manually_edited": True}
+    db.commit()
+
+    # Now product updates: price drops to 150.00, stock increases to 25
+    prod.customer_price = Decimal("150.00")
+    prod.product_metadata = {"stock_override": 25}
+    db.commit()
+
+    # Admin clicks "Sync Live Catalog Data"
+    resp = auth_client.post(f"/api/v1/admin/broadcast/drafts/{draft.id}/refresh")
+    assert resp.status_code == 200
+    synced = resp.json()
+
+    # Custom headline and body MUST be preserved
+    assert "EXCLUSIVE WEEKEND DEAL!" in synced["message_text"]
+    assert "Hey everyone, we secured special stock just for our VIP club!" in synced["message_text"]
+    assert "Hurry before it sells out!" in synced["message_text"]
+
+    # Dynamic fields MUST be synchronized with live numbers
+    assert "25 in stock" in synced["message_text"]
+    assert "150.00 EGP" in synced["message_text"]
+    assert "⚡ Order Now (150.00 EGP)" in synced["button_text"]
+
+
+def test_restock_mutation_in_admin_products(auth_client, db, sample_catalog):
+    """Updating a product from out-of-stock (0) to in-stock (>0) triggers restock draft."""
+    prod = sample_catalog["product"]
+    # Mark out of stock
+    prod.product_metadata = {"stock_override": 0}
+    db.commit()
+
+    # Reset any existing drafts
+    db.query(BroadcastDraft).filter_by(product_id=prod.id).delete()
+    db.commit()
+
+    # Now admin updates stock override to 10
+    resp = auth_client.patch(
+        f"/api/v1/admin/products/{prod.id}",
+        json={"stock_override": 10},
+    )
+    assert resp.status_code == 200
+
+    # Verify a BACK_IN_STOCK draft was created
+    draft = db.query(BroadcastDraft).filter_by(
+        product_id=prod.id,
+        event_type="BACK_IN_STOCK",
+    ).first()
+    assert draft is not None
+    assert draft.status == "PENDING_APPROVAL"
+    assert "10 in stock" in draft.message_text

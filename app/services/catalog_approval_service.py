@@ -254,6 +254,23 @@ class CatalogApprovalService:
             if not effective_note and ov_dict.get("note"):
                 effective_note = str(ov_dict["note"]).strip()
 
+            # Track pre-change availability for restock detection
+            was_effective_available = False
+            if change.product_id:
+                _p_pre = self.db.get(Product, change.product_id)
+                if _p_pre:
+                    try:
+                        from ..services.broadcast_draft_service import BroadcastDraftService
+                        _bds_pre = BroadcastDraftService(self.db)
+                        was_effective_available = (
+                            _p_pre.is_active
+                            and _p_pre.store_visible
+                            and _p_pre.availability
+                            and _bds_pre._get_product_available_quantity(_p_pre) > 0
+                        )
+                    except Exception:
+                        was_effective_available = False
+
             # ------------------------------------------------------------------
             # Execute official catalog mutation based on change_type
             # ------------------------------------------------------------------
@@ -466,6 +483,17 @@ class CatalogApprovalService:
                 new_p = Decimal(str(change.proposed_data.get("customer_price", 0)))
                 if p and new_p < old_p:
                     bds.on_price_changed(p, old_price=old_p, new_price=new_p)
+
+            # Check for restock transition across any catalog update (PRICE_CHANGE, PRODUCT_UPDATE, etc.)
+            if change.product_id and change.change_type != "NEW_PRODUCT":
+                p = self.db.get(Product, change.product_id)
+                if p and p.is_active and p.store_visible:
+                    is_effective_available = (
+                        p.availability
+                        and bds._get_product_available_quantity(p) > 0
+                    )
+                    if not was_effective_available and is_effective_available:
+                        bds.on_stock_replenished(p)
         except Exception as exc:
             logger.warning("Failed to trigger auto broadcast draft for catalog change #%s: %s", change.id, exc)
 
