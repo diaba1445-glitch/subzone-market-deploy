@@ -277,6 +277,28 @@ def test_broadcast_legacy_tme_button_upgrades_to_miniapp(auth_client, db):
             assert f"product_id=42" in btn["web_app"]["url"]
 
 
+def test_broadcast_referral_button_upgrades_to_miniapp_web_app(auth_client, db):
+    """Test that t.me/?start=referral links automatically upgrade to direct Mini App web_app buttons."""
+    with patch("app.telegram.TelegramClient.send_message") as mock_send:
+        mock_send.return_value = {"message_id": 890}
+
+        resp = auth_client.post(
+            "/api/v1/admin/broadcast/preview",
+            data={
+                "message": "Referral sprint announcement",
+                "button_text": "👥 دعوة الأصدقاء",
+                "button_url": "https://t.me/SubZoneStoreBot?start=referral",
+            },
+        )
+        assert resp.status_code == 200
+        mock_send.assert_called_once()
+        markup = mock_send.call_args[1]["reply_markup"]
+        btn = markup["inline_keyboard"][0][0]
+        assert btn["text"] == "👥 دعوة الأصدقاء"
+        assert "web_app" in btn
+        assert "tab=referral" in btn["web_app"]["url"]
+
+
 def test_broadcast_get_button_destinations(auth_client, db):
     resp = auth_client.get("/api/v1/admin/broadcast/destinations")
     assert resp.status_code == 200
@@ -284,12 +306,19 @@ def test_broadcast_get_button_destinations(auth_client, db):
     assert "bot_username" in data
     assert "destinations" in data
     assert len(data["destinations"]) >= 10
-    dest_ids = [d["id"] for d in data["destinations"]]
-    assert "store" in dest_ids
-    assert "orders" in dest_ids
-    assert "wallet" in dest_ids
-    assert "giveaways" in dest_ids
-    assert "support" in dest_ids
+    dest_map = {d["id"]: d["url"] for d in data["destinations"]}
+    assert "store" in dest_map
+    assert "orders" in dest_map
+    assert "wallet" in dest_map
+    assert "giveaways" in dest_map
+    assert "support" in dest_map
+    assert "referral" in dest_map
+
+    # Ensure destinations point to Mini App URLs
+    if data["miniapp_url"]:
+        assert "/account?tab=referral" in dest_map["referral"]
+        assert "/wallet" in dest_map["wallet"]
+        assert "/orders" in dest_map["orders"]
 
 
 

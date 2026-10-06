@@ -129,6 +129,54 @@ export default function MarketAccountPage() {
     }
   }, [activeTab, walletHistory, isReady]);
 
+  // Deep-link / tab query parameter routing (e.g. ?tab=referral, ?tab=wallet, ?action=redeem)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const tabParam = (params.get("tab") || "").toLowerCase();
+      const actionParam = (params.get("action") || "").toLowerCase();
+      const scrollParam = (params.get("scroll") || "").toLowerCase();
+      const tgParam = (
+        params.get("tgWebAppStartParam") ||
+        params.get("start_param") ||
+        ""
+      ).toLowerCase();
+
+      const isReferral =
+        tabParam === "referral" ||
+        scrollParam === "referral" ||
+        tgParam === "referral" ||
+        window.location.hash === "#referral";
+
+      if (isReferral) {
+        setActiveTab("rewards");
+        setTimeout(() => {
+          const el = document.getElementById("referral-hub-card");
+          if (el) {
+            el.scrollIntoView({ behavior: "smooth", block: "center" });
+            el.classList.add("ring-2", "ring-indigo-400/80");
+            setTimeout(() => {
+              el.classList.remove("ring-2", "ring-indigo-400/80");
+            }, 2500);
+          }
+        }, 350);
+      } else if (tabParam === "wallet" || tgParam === "wallet") {
+        setActiveTab("wallet");
+      } else if (tabParam === "account" || tabParam === "profile" || tgParam === "account") {
+        setActiveTab("account");
+      } else if (tabParam === "rewards" || tgParam === "rewards") {
+        setActiveTab("rewards");
+      }
+
+      if (actionParam === "redeem" || tgParam === "redeem") {
+        setIsPromoModalOpen(true);
+      }
+    } catch {
+      // Ignore URL parsing errors
+    }
+  }, []);
+
   const rawLink = account?.referral_link || "";
   const isInvalidLink = !rawLink || /t\.me\/\d+(\?|$)/.test(rawLink);
   const safeBotUsername =
@@ -827,7 +875,10 @@ export default function MarketAccountPage() {
           </button>
 
           {/* Referral Hub Card (Invite Friends & Earn) */}
-          <div className="p-4 rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900/90 to-slate-950 border border-indigo-500/30 shadow-xl space-y-3.5">
+          <div
+            id="referral-hub-card"
+            className="p-4 rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900/90 to-slate-950 border border-indigo-500/30 shadow-xl space-y-3.5 transition-all"
+          >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-indigo-400 font-bold text-sm">
                 <Award className="w-4 h-4" />

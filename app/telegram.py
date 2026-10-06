@@ -7,6 +7,7 @@ import math
 import threading
 import time
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -532,6 +533,74 @@ def configure_bot_commands(settings: Settings, client: TelegramClient | None = N
     return report
 
 
+def resolve_miniapp_button_url(url: str, miniapp_base: str | None) -> str:
+    """
+    Resolve a button target URL into a direct Mini App destination URL if a Mini App base URL
+    is available and the target is a recognized deep link (e.g., prod_42, referral, wallet, etc.).
+    """
+    if not url or not miniapp_base:
+        return url
+    clean_url = url.strip()
+
+    # 1. Product deep link: ?start=prod_123 or ?startapp=prod_123
+    m_prod = re.search(r"[?&](?:start|startapp)=prod_(\d+)", clean_url)
+    if m_prod:
+        sep = "&" if "?" in miniapp_base else "?"
+        return f"{miniapp_base}{sep}product_id={m_prod.group(1)}"
+
+    # 2. Preset destinations: ?start=referral or ?startapp=referral
+    dest_map = {
+        "store": miniapp_base,
+        "market": miniapp_base,
+        "orders": f"{miniapp_base}/orders",
+        "myorders": f"{miniapp_base}/orders",
+        "wallet": f"{miniapp_base}/wallet",
+        "luck": f"{miniapp_base}/luck",
+        "arena": f"{miniapp_base}/luck",
+        "luckarena": f"{miniapp_base}/luck",
+        "giveaways": f"{miniapp_base}/giveaways",
+        "giveaway": f"{miniapp_base}/giveaways",
+        "offers": f"{miniapp_base}/campaigns",
+        "promotions": f"{miniapp_base}/campaigns",
+        "campaigns": f"{miniapp_base}/campaigns",
+        "redeem": f"{miniapp_base}/account?tab=rewards&action=redeem",
+        "promocode": f"{miniapp_base}/account?tab=rewards&action=redeem",
+        "code": f"{miniapp_base}/account?tab=rewards&action=redeem",
+        "referral": f"{miniapp_base}/account?tab=referral",
+        "referrals": f"{miniapp_base}/account?tab=referral",
+        "invite": f"{miniapp_base}/account?tab=referral",
+        "share": f"{miniapp_base}/account?tab=referral",
+        "tickets": f"{miniapp_base}/tickets",
+        "mytickets": f"{miniapp_base}/tickets",
+        "account": f"{miniapp_base}/account?tab=account",
+        "profile": f"{miniapp_base}/account?tab=account",
+    }
+    m_dest = re.search(r"[?&](?:start|startapp)=([a-zA-Z0-9_]+)", clean_url)
+    if m_dest:
+        dest_key = m_dest.group(1).lower()
+        if dest_key in dest_map:
+            return dest_map[dest_key]
+
+    return clean_url
+
+
+def build_miniapp_or_url_button(
+    text: str,
+    url: str,
+    miniapp_base: str | None = None,
+) -> dict[str, Any]:
+    """
+    Construct an inline keyboard button object. If the resolved URL points to the web app
+    (HTTPS and not t.me), it opens directly inside Telegram as a web_app button.
+    Otherwise, it is rendered as a standard external URL button.
+    """
+    clean_text = text.strip()
+    clean_url = resolve_miniapp_button_url(url.strip(), miniapp_base)
+    if clean_url.startswith("https://") and not clean_url.startswith("https://t.me/"):
+        return {"text": clean_text, "web_app": {"url": clean_url}}
+    return {"text": clean_text, "url": clean_url}
+
+
 def keyboard(rows: list[list[Any]]) -> dict[str, list[list[dict[str, Any]]]]:
     built_rows: list[list[dict[str, Any]]] = []
     for row in rows:
@@ -729,6 +798,30 @@ class TelegramBot:
                     clean_id = parts[1].split("_", 1)[1]
                     if clean_id.isdigit():
                         self._show_deep_link_product(chat_id, db, int(clean_id), user=user)
+                    else:
+                        self._show_store(chat_id, db, user=user)
+                elif len(parts) > 1:
+                    sub_cmd = parts[1].strip().lower()
+                    if sub_cmd in {"referral", "referrals", "invite", "share"}:
+                        self._show_referral_hub(chat_id, db, user)
+                    elif sub_cmd in {"wallet"}:
+                        self._show_wallet(chat_id, db, user)
+                    elif sub_cmd in {"orders", "myorders"}:
+                        self._show_orders(chat_id, db, uid)
+                    elif sub_cmd in {"tickets", "mytickets"}:
+                        self._show_tickets(chat_id, db, user)
+                    elif sub_cmd in {"luck", "arena", "luckarena"}:
+                        self._show_luck(chat_id, db, user)
+                    elif sub_cmd in {"offers", "promotions", "campaigns"}:
+                        self._show_offers(chat_id, db=db)
+                    elif sub_cmd in {"giveaways", "giveaway"}:
+                        self._show_giveaways(chat_id, db=db)
+                    elif sub_cmd in {"redeem", "promocode"}:
+                        self._prompt_promocode_redemption(chat_id, user)
+                    elif sub_cmd in {"account", "profile"}:
+                        self._show_account(chat_id, db, user)
+                    elif sub_cmd in {"support", "help"}:
+                        self._show_support(chat_id)
                     else:
                         self._show_store(chat_id, db, user=user)
                 else:
@@ -6690,6 +6783,12 @@ class TelegramBot:
         share_url = f"https://t.me/share/url?url={urllib.parse.quote(ref_link)}&text={urllib.parse.quote(share_msg)}"
         buttons.append([{"text": "📤 Share Link with Friends", "url": share_url}])
         buttons.append([("🛍️ Store", "store"), ("👤 Account", "account")])
+
+        miniapp_base = self.settings.get_effective_miniapp_url()
+        if miniapp_base:
+            lang = resolve_lang(user)
+            btn_hub_text = "🚀 فتح مركز الإحالات بالتطبيق" if lang == "ar" else "🚀 Open Referral Hub in Mini App"
+            buttons.insert(0, [{"text": btn_hub_text, "web_app": {"url": f"{miniapp_base}/account?tab=referral"}}])
 
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 

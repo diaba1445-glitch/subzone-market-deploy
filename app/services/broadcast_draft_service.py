@@ -18,7 +18,7 @@ from ..config import Settings, get_settings
 from ..models import AdminAuditLog, AdminUser, BroadcastDraft, BroadcastPreset, Category, Product, User
 from ..pricing import money
 from ..services.admin_audit import log_admin_audit
-from ..telegram import TelegramApiError, TelegramClient, get_bot_username
+from ..telegram import TelegramApiError, TelegramClient, build_miniapp_or_url_button, get_bot_username
 
 logger = logging.getLogger(__name__)
 
@@ -866,15 +866,7 @@ class BroadcastDraftService:
             clean_text = draft.button_text.strip()
             clean_url = draft.button_url.strip()
             miniapp_base = self.settings.get_effective_miniapp_url()
-            if miniapp_base:
-                import re
-                m = re.search(r"[?&](?:start|startapp)=prod_(\d+)", clean_url)
-                if m:
-                    clean_url = f"{miniapp_base}?product_id={m.group(1)}"
-            if clean_url.startswith("https://") and not clean_url.startswith("https://t.me/"):
-                button_obj = {"text": clean_text, "web_app": {"url": clean_url}}
-            else:
-                button_obj = {"text": clean_text, "url": clean_url}
+            button_obj = build_miniapp_or_url_button(clean_text, clean_url, miniapp_base)
             reply_markup = {
                 "inline_keyboard": [[button_obj]]
             }

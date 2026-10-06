@@ -474,3 +474,22 @@ def test_start_deep_link_product(db):
     assert f"product_id={prod.id}" in button["web_app"]["url"]
 
 
+def test_start_deep_link_referral(db):
+    """Verify /start referral renders Referral Hub with direct Mini App button."""
+    bot, client = _make_bot_and_client("999002")
+    user = {"id": 123457, "first_name": "ReferralTester"}
+    bot._handle_command(db, chat_id=123457, user=user, text="/start referral")
+
+    assert len(client.sent_messages) == 1
+    sent = client.sent_messages[0]
+    assert "Invite Friends" in sent["text"]
+    assert "Your Personal Invite Link" in sent["text"]
+
+    # Verify buttons contain direct Mini App button
+    kb = sent["reply_markup"]["inline_keyboard"]
+    all_btns = [btn for row in kb for btn in row]
+    miniapp_btns = [b for b in all_btns if "web_app" in b and "tab=referral" in b["web_app"]["url"]]
+    assert len(miniapp_btns) >= 1
+
+
+

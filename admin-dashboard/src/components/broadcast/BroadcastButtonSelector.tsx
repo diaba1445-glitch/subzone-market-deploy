@@ -36,29 +36,48 @@ export function BroadcastButtonSelector({
     staleTime: 1000 * 60 * 10,
   });
 
-  const destinations: BroadcastButtonDestination[] = destinationsData?.destinations || [
-    { id: "store", label_ar: "🛍️ فتح المتجر", label_en: "🛍️ Open Store", url: "https://t.me/?start=store", description: "Store Catalog" },
-    { id: "orders", label_ar: "📦 متابعة طلباتي", label_en: "📦 My Orders", url: "https://t.me/?start=orders", description: "My Orders" },
-    { id: "wallet", label_ar: "💳 شحن المحفظة", label_en: "💳 Wallet", url: "https://t.me/?start=wallet", description: "Wallet" },
-    { id: "luck", label_ar: "🎡 ساحة الحظ", label_en: "🎡 Luck Arena", url: "https://t.me/?start=luck", description: "Luck Arena" },
-    { id: "giveaways", label_ar: "🎁 السحوبات والجوائز", label_en: "🎁 Giveaways", url: "https://t.me/?start=giveaways", description: "Giveaways" },
-    { id: "offers", label_ar: "🔥 العروض والتخفيضات", label_en: "🔥 Special Offers", url: "https://t.me/?start=offers", description: "Special Offers" },
-    { id: "redeem", label_ar: "🎟️ استرداد كود الخصم", label_en: "🎟️ Redeem Promo Code", url: "https://t.me/?start=redeem", description: "Redeem Promo Code" },
-    { id: "referral", label_ar: "👥 دعوة الأصدقاء", label_en: "👥 Invite Friends", url: "https://t.me/?start=referral", description: "Referrals" },
-    { id: "tickets", label_ar: "🎫 تذاكر الدعم الفني", label_en: "🎫 Support Tickets", url: "https://t.me/?start=tickets", description: "Support Tickets" },
-    { id: "account", label_ar: "👤 تفاصيل الحساب", label_en: "👤 Account", url: "https://t.me/?start=account", description: "Account Profile" },
-    { id: "support", label_ar: "💬 الدعم الفني المباشر", label_en: "💬 Support", url: "https://t.me/", description: "Direct Support" },
-  ];
+  const miniappUrl = destinationsData?.miniapp_url || "";
+  const baseTg = destinationsData?.bot_username ? `https://t.me/${destinationsData.bot_username}` : "https://t.me";
+
+  const destinations: BroadcastButtonDestination[] = useMemo(() => {
+    if (destinationsData?.destinations?.length) {
+      return destinationsData.destinations;
+    }
+    return [
+      { id: "store", label_ar: "🛍️ فتح المتجر", label_en: "🛍️ Open Store", url: miniappUrl || `${baseTg}?start=store`, description: "Store Catalog" },
+      { id: "orders", label_ar: "📦 متابعة طلباتي", label_en: "📦 My Orders", url: miniappUrl ? `${miniappUrl}/orders` : `${baseTg}?start=orders`, description: "My Orders" },
+      { id: "wallet", label_ar: "💳 شحن المحفظة", label_en: "💳 Wallet", url: miniappUrl ? `${miniappUrl}/wallet` : `${baseTg}?start=wallet`, description: "Wallet" },
+      { id: "luck", label_ar: "🎡 ساحة الحظ", label_en: "🎡 Luck Arena", url: miniappUrl ? `${miniappUrl}/luck` : `${baseTg}?start=luck`, description: "Luck Arena" },
+      { id: "giveaways", label_ar: "🎁 السحوبات والجوائز", label_en: "🎁 Giveaways", url: miniappUrl ? `${miniappUrl}/giveaways` : `${baseTg}?start=giveaways`, description: "Giveaways" },
+      { id: "offers", label_ar: "🔥 العروض والتخفيضات", label_en: "🔥 Special Offers", url: miniappUrl ? `${miniappUrl}/campaigns` : `${baseTg}?start=offers`, description: "Special Offers" },
+      { id: "redeem", label_ar: "🎟️ استرداد كود الخصم", label_en: "🎟️ Redeem Promo Code", url: miniappUrl ? `${miniappUrl}/account?tab=rewards&action=redeem` : `${baseTg}?start=redeem`, description: "Redeem Promo Code" },
+      { id: "referral", label_ar: "👥 دعوة الأصدقاء", label_en: "👥 Invite Friends", url: miniappUrl ? `${miniappUrl}/account?tab=referral` : `${baseTg}?start=referral`, description: "Referrals" },
+      { id: "tickets", label_ar: "🎫 تذاكر الدعم الفني", label_en: "🎫 Support Tickets", url: miniappUrl ? `${miniappUrl}/tickets` : `${baseTg}?start=tickets`, description: "Support Tickets" },
+      { id: "account", label_ar: "👤 تفاصيل الحساب", label_en: "👤 Account", url: miniappUrl ? `${miniappUrl}/account?tab=account` : `${baseTg}?start=account`, description: "Account Profile" },
+      { id: "support", label_ar: "💬 الدعم الفني المباشر", label_en: "💬 Support", url: destinationsData?.support_url || `${baseTg}`, description: "Direct Support" },
+    ];
+  }, [destinationsData, miniappUrl, baseTg]);
 
   const products = productsData?.items || [];
-  const baseTg = destinationsData?.bot_username ? `https://t.me/${destinationsData.bot_username}` : "https://t.me";
 
   // Identify currently selected preset in dropdown
   const selectedPresetKey = useMemo(() => {
     if (!buttonUrl && !buttonText) return "";
 
     // Check destinations
-    const matchedDest = destinations.find((d) => d.url === buttonUrl);
+    const matchedDest = destinations.find((d) => {
+      if (d.url === buttonUrl) return true;
+      if (buttonUrl.includes(`start=${d.id}`) || buttonUrl.includes(`startapp=${d.id}`)) return true;
+      if (d.id === "referral" && (buttonUrl.includes("tab=referral") || buttonUrl.includes("start=referral"))) return true;
+      if (d.id === "wallet" && buttonUrl.endsWith("/wallet")) return true;
+      if (d.id === "orders" && buttonUrl.endsWith("/orders")) return true;
+      if (d.id === "luck" && buttonUrl.endsWith("/luck")) return true;
+      if (d.id === "giveaways" && buttonUrl.endsWith("/giveaways")) return true;
+      if (d.id === "offers" && buttonUrl.endsWith("/campaigns")) return true;
+      if (d.id === "tickets" && buttonUrl.endsWith("/tickets")) return true;
+      if (d.id === "account" && (buttonUrl.endsWith("/account") || buttonUrl.includes("tab=account"))) return true;
+      return false;
+    });
     if (matchedDest) return matchedDest.id;
 
     // Check product start=prod_

@@ -30,7 +30,7 @@ from ..models import AdminAuditLog, AdminUser, BroadcastDraft, BroadcastPreset, 
 from ..services.admin_audit import log_admin_audit
 from ..services.broadcast_draft_service import BroadcastDraftService
 from ..services.welcome_service import WelcomeService
-from ..telegram import TelegramApiError, TelegramClient, get_bot_username
+from ..telegram import TelegramApiError, TelegramClient, build_miniapp_or_url_button, get_bot_username
 
 logger = logging.getLogger(__name__)
 
@@ -226,26 +226,11 @@ def _build_reply_markup(
     if not clean_text or not clean_url:
         return None
 
-    # Upgrade product deep links to Mini App URL if configured
-    if settings is not None:
-        miniapp_base = settings.get_effective_miniapp_url()
-        if miniapp_base:
-            import re
-            m = re.search(r"[?&](?:start|startapp)=prod_(\d+)", clean_url)
-            if m:
-                clean_url = f"{miniapp_base}?product_id={m.group(1)}"
-
-    # If it's a web app URL (HTTPS and not t.me), open directly inside Telegram Mini App
-    if clean_url.startswith("https://") and not clean_url.startswith("https://t.me/"):
-        return {
-            "inline_keyboard": [
-                [{"text": clean_text, "web_app": {"url": clean_url}}]
-            ]
-        }
-
+    miniapp_base = settings.get_effective_miniapp_url() if settings is not None else None
+    button_obj = build_miniapp_or_url_button(clean_text, clean_url, miniapp_base)
     return {
         "inline_keyboard": [
-            [{"text": clean_text, "url": clean_url}]
+            [button_obj]
         ]
     }
 
@@ -333,63 +318,63 @@ def get_broadcast_button_destinations(
             id="orders",
             label_ar="📦 متابعة طلباتي",
             label_en="📦 My Orders",
-            url=f"{base_tg}?start=orders",
+            url=f"{miniapp_url}/orders" if miniapp_url else f"{base_tg}?start=orders",
             description="Opens customer order history and active orders",
         ),
         BroadcastButtonDestination(
             id="wallet",
             label_ar="💳 شحن المحفظة",
             label_en="💳 Wallet & Top-up",
-            url=f"{base_tg}?start=wallet",
+            url=f"{miniapp_url}/wallet" if miniapp_url else f"{base_tg}?start=wallet",
             description="Opens customer wallet balance and deposit flow",
         ),
         BroadcastButtonDestination(
             id="luck",
             label_ar="🎡 ساحة الحظ",
             label_en="🎡 Luck Arena",
-            url=f"{base_tg}?start=luck",
+            url=f"{miniapp_url}/luck" if miniapp_url else f"{base_tg}?start=luck",
             description="Opens luck wheel and spin arena",
         ),
         BroadcastButtonDestination(
             id="giveaways",
             label_ar="🎁 السحوبات والجوائز",
             label_en="🎁 Giveaways",
-            url=f"{base_tg}?start=giveaways",
+            url=f"{miniapp_url}/giveaways" if miniapp_url else f"{base_tg}?start=giveaways",
             description="Opens active giveaways and prize draws",
         ),
         BroadcastButtonDestination(
             id="offers",
             label_ar="🔥 العروض والتخفيضات",
             label_en="🔥 Special Offers",
-            url=f"{base_tg}?start=offers",
+            url=f"{miniapp_url}/campaigns" if miniapp_url else f"{base_tg}?start=offers",
             description="Opens active promotional offers and discounts",
         ),
         BroadcastButtonDestination(
             id="redeem",
             label_ar="🎟️ استرداد كود الخصم",
             label_en="🎟️ Redeem Promo Code",
-            url=f"{base_tg}?start=redeem",
+            url=f"{miniapp_url}/account?tab=rewards&action=redeem" if miniapp_url else f"{base_tg}?start=redeem",
             description="Opens coupon and voucher code redemption",
         ),
         BroadcastButtonDestination(
             id="referral",
             label_ar="👥 دعوة الأصدقاء",
             label_en="👥 Invite Friends",
-            url=f"{base_tg}?start=referral",
+            url=f"{miniapp_url}/account?tab=referral" if miniapp_url else f"{base_tg}?start=referral",
             description="Opens referral link sharing hub",
         ),
         BroadcastButtonDestination(
             id="tickets",
             label_ar="🎫 تذاكر الدعم الفني",
             label_en="🎫 Support Tickets",
-            url=f"{base_tg}?start=tickets",
+            url=f"{miniapp_url}/tickets" if miniapp_url else f"{base_tg}?start=tickets",
             description="Opens support tickets management",
         ),
         BroadcastButtonDestination(
             id="account",
             label_ar="👤 تفاصيل الحساب",
             label_en="👤 Account Profile",
-            url=f"{base_tg}?start=account",
+            url=f"{miniapp_url}/account?tab=account" if miniapp_url else f"{base_tg}?start=account",
             description="Opens customer profile and loyalty tier",
         ),
         BroadcastButtonDestination(

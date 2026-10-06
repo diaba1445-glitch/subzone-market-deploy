@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..models import AdminUser, AuditLog, NewUserWelcomeConfig, User
-from ..telegram import TelegramApiError, TelegramClient
+from ..telegram import TelegramApiError, TelegramClient, build_miniapp_or_url_button
 
 logger = logging.getLogger(__name__)
 
@@ -138,25 +138,11 @@ def build_welcome_reply_markup(
     if not clean_text or not clean_url:
         return None
 
-    # Upgrade product deep links to Mini App URL if configured
-    if settings is not None:
-        miniapp_base = settings.get_effective_miniapp_url()
-        if miniapp_base:
-            import re
-            m = re.search(r"[?&](?:start|startapp)=prod_(\d+)", clean_url)
-            if m:
-                clean_url = f"{miniapp_base}?product_id={m.group(1)}"
-
-    if clean_url.startswith("https://") and not clean_url.startswith("https://t.me/"):
-        return {
-            "inline_keyboard": [
-                [{"text": clean_text, "web_app": {"url": clean_url}}]
-            ]
-        }
-
+    miniapp_base = settings.get_effective_miniapp_url() if settings is not None else None
+    button_obj = build_miniapp_or_url_button(clean_text, clean_url, miniapp_base)
     return {
         "inline_keyboard": [
-            [{"text": clean_text, "url": clean_url}]
+            [button_obj]
         ]
     }
 
