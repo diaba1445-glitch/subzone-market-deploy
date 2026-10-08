@@ -99,6 +99,22 @@ export const PLATFORM_VISUALS: Record<string, PlatformVisual> = {
     label: "Canva Pro",
     fallbackImage: "https://images.unsplash.com/photo-1626785774573-4b799315345d?w=600&auto=format&fit=crop&q=80",
   },
+  adobe: {
+    platformKey: "adobe",
+    gradient: "from-red-950/70 via-rose-950/40 to-[#0c121d]",
+    badgeBg: "bg-red-500/20",
+    badgeText: "text-red-300",
+    label: "Adobe Creative Cloud",
+    fallbackImage: "https://images.unsplash.com/photo-1542744094-3a31727223ec?w=600&auto=format&fit=crop&q=80",
+  },
+  codex: {
+    platformKey: "codex",
+    gradient: "from-blue-950/70 via-indigo-950/40 to-[#0c121d]",
+    badgeBg: "bg-blue-500/20",
+    badgeText: "text-blue-300",
+    label: "OpenAI Codex",
+    fallbackImage: "https://images.unsplash.com/photo-1555066931-4365d14bab8c?w=600&auto=format&fit=crop&q=80",
+  },
 };
 
 const DEFAULT_VISUAL: PlatformVisual = {
@@ -139,6 +155,12 @@ export function getProductVisual(product: MarketProduct): PlatformVisual {
   if (name.includes("grok")) {
     return PLATFORM_VISUALS.grok;
   }
+  if (name.includes("adobe") || name.includes("photoshop") || name.includes("illustrator")) {
+    return PLATFORM_VISUALS.adobe;
+  }
+  if (name.includes("codex") || name.includes("token")) {
+    return PLATFORM_VISUALS.codex;
+  }
 
   return DEFAULT_VISUAL;
 }
@@ -161,5 +183,37 @@ export function getProductCoverUrl(product: MarketProduct): string {
   }
   const visual = getProductVisual(product);
   return visual.fallbackImage;
+}
+
+export function getAdminProductCoverUrl(product: {
+  broadcast_image_url?: string | null;
+  name: string;
+  custom_name?: string | null;
+}): string {
+  if (product.broadcast_image_url && product.broadcast_image_url.trim()) {
+    return normalizeUploadUrl(product.broadcast_image_url);
+  }
+  const name = (product.custom_name || product.name || "").toLowerCase();
+  for (const [pKey, visual] of Object.entries(PLATFORM_VISUALS)) {
+    if (name.includes(pKey)) {
+      return visual.fallbackImage;
+    }
+  }
+  if (name.includes("chatgpt") || name.includes("gpt") || name.includes("openai")) {
+    return PLATFORM_VISUALS.chatgpt.fallbackImage;
+  }
+  if (name.includes("gemini") || name.includes("google")) {
+    return PLATFORM_VISUALS.gemini.fallbackImage;
+  }
+  if (name.includes("claude") || name.includes("anthropic")) {
+    return PLATFORM_VISUALS.claude.fallbackImage;
+  }
+  if (name.includes("adobe") || name.includes("creative cloud") || name.includes("photoshop")) {
+    return PLATFORM_VISUALS.adobe.fallbackImage;
+  }
+  if (name.includes("codex") || name.includes("token")) {
+    return PLATFORM_VISUALS.codex.fallbackImage;
+  }
+  return DEFAULT_VISUAL.fallbackImage;
 }
 

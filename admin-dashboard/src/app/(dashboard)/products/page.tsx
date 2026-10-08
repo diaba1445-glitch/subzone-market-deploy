@@ -9,6 +9,7 @@ import {
   updateProduct,
   archiveProduct,
   reorderProductPosition,
+  reorderProducts,
   CreateProductPayload,
 } from "@/lib/api/products";
 import { getCatalogChanges } from "@/lib/api/approvals";
@@ -28,6 +29,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { ConditionedApprovalModal } from "@/components/approvals/ConditionedApprovalModal";
 import { TodaysPickManagerModal } from "@/components/products/TodaysPickManagerModal";
 import { MergeProductsModal } from "@/components/products/MergeProductsModal";
+import { VisualMerchandiserBoard } from "@/components/products/VisualMerchandiserBoard";
 import { ImageUploadInput } from "@/components/ui/ImageUploadInput";
 import { normalizeUploadUrl } from "@/lib/marketImages";
 import {
@@ -66,12 +68,12 @@ import {
 export default function ProductsPage() {
   const queryClient = useQueryClient();
 
-  // View mode: Storefront (Mixed Store Order) vs Inventory (Standard CRUD table)
-  const [viewMode, setViewMode] = useState<"storefront" | "inventory">("storefront");
+  // View mode: Visual Cards (Interactive Merchandiser) vs Table (Storefront / Inventory)
+  const [viewMode, setViewMode] = useState<"visual" | "storefront" | "inventory">("visual");
 
   // Filters and pagination state
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(50);
+  const [pageSize, setPageSize] = useState(100);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [categoryId, setCategoryId] = useState<number | undefined>(undefined);
@@ -238,6 +240,44 @@ export default function ProductsPage() {
     },
   });
 
+  // 8. Batch Reorder Mutation (Drag and Drop sequence updates)
+  const batchReorderMutation = useMutation({
+    mutationFn: (items: { id: number; display_order: number }[]) => reorderProducts(items),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      setSuccessMessage("Storefront order saved successfully.");
+      setTimeout(() => setSuccessMessage(null), 3000);
+    },
+    onError: (err: ApiError) => {
+      alert((err as ApiError)?.message || "Failed to update store order.");
+    },
+  });
+
+  // 9. Visibility Toggle Mutation
+  const updateVisibilityMutation = useMutation({
+    mutationFn: ({
+      id,
+      store_visible,
+      display_order,
+    }: {
+      id: number;
+      store_visible: boolean;
+      display_order?: number;
+    }) => updateProduct(id, { store_visible, display_order }),
+    onSuccess: (_, variables) => {
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      setSuccessMessage(
+        variables.store_visible
+          ? "Product published to storefront!"
+          : "Product hidden from storefront."
+      );
+      setTimeout(() => setSuccessMessage(null), 3000);
+    },
+    onError: (err: ApiError) => {
+      alert((err as ApiError)?.message || "Failed to update store visibility.");
+    },
+  });
+
   // Open Conditioned Approval for a product
   const handleOpenApprovalForProduct = async (p: AdminProductListItem) => {
     try {
@@ -397,26 +437,26 @@ export default function ProductsPage() {
           {/* View Mode Switch */}
           <div className="flex items-center p-1 rounded-xl bg-[#0b0e17] border border-slate-800 text-xs">
             <button
+              onClick={() => setViewMode("visual")}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-all ${
+                viewMode === "visual"
+                  ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-950/50 border border-indigo-500/30 font-semibold"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+              <span>Visual Cards (Drag & Drop)</span>
+            </button>
+            <button
               onClick={() => setViewMode("storefront")}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-all ${
-                viewMode === "storefront"
-                  ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-950/50 border border-indigo-500/30"
+                viewMode === "storefront" || viewMode === "inventory"
+                  ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-950/50 border border-indigo-500/30 font-semibold"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
               <ListOrdered className="w-3.5 h-3.5" />
-              <span>Storefront (Mixed Order)</span>
-            </button>
-            <button
-              onClick={() => setViewMode("inventory")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-all ${
-                viewMode === "inventory"
-                  ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-950/50 border border-indigo-500/30"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              <span>Table Inventory</span>
+              <span>Table View</span>
             </button>
           </div>
 
@@ -902,7 +942,39 @@ export default function ProductsPage() {
             </div>
           )}
 
-          <Card className="border-slate-800/80 bg-[#0d111a]/85 overflow-hidden shadow-2xl backdrop-blur-md">
+          {viewMode === "visual" ? (
+            <VisualMerchandiserBoard
+              products={products}
+              categories={categories}
+              providers={providers}
+              selectedProductIds={selectedProductIds}
+              onToggleSelectProduct={(id) => {
+                setSelectedProductIds((prev) =>
+                  prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+                );
+              }}
+              onToggleFeatured={(product) => {
+                toggleFeatureMutation.mutate({
+                  id: product.id,
+                  is_featured: !product.is_featured,
+                });
+              }}
+              onToggleVisibility={async (product, newVisible, newOrder) => {
+                await updateVisibilityMutation.mutateAsync({
+                  id: product.id,
+                  store_visible: newVisible,
+                  display_order: newOrder,
+                });
+              }}
+              onReorder={async (items) => {
+                await batchReorderMutation.mutateAsync(items);
+              }}
+              onOpenApproval={handleOpenApprovalForProduct}
+              onMoveSinglePosition={(product, delta) => handleMoveProduct(product, delta)}
+              isReordering={batchReorderMutation.isPending || updateVisibilityMutation.isPending}
+            />
+          ) : (
+            <Card className="border-slate-800/80 bg-[#0d111a]/85 overflow-hidden shadow-2xl backdrop-blur-md">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs sm:text-sm">
                 <thead className="bg-[#07090e]/80 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
@@ -1382,8 +1454,9 @@ export default function ProductsPage() {
               </Button>
             </div>
           </div>
-        </Card>
-      </>
+          </Card>
+          )}
+        </>
       )}
 
       {/* Jump Position Modal */}
