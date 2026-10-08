@@ -198,6 +198,7 @@ describe('Visual Merchandiser & Drag-and-Drop Catalog Logic', () => {
       name: 'Gemini Pro 18 Months (Provider B Route)',
       supplier_product_id: 'gp_route_b',
       provider_id: 2,
+      category_id: 5,
       customer_price: '145.00',
       supplier_cost: '90.00',
       currency: 'EGP',
