@@ -41,6 +41,7 @@ export default function MarketHomePage() {
   const [loading, setLoading] = useState(true);
   const [selectedCategory, setSelectedCategory] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [avatarFailed, setAvatarFailed] = useState(false);
 
   // Drawer and Checkout Modal states
   const [drawerProduct, setDrawerProduct] = useState<MarketProduct | null>(null);
@@ -197,24 +198,52 @@ export default function MarketHomePage() {
 
   const NextArrow = isRTL ? ArrowLeft : ArrowRight;
 
+  const userGreeting = user?.first_name
+    ? `${user.first_name} 👋`
+    : user?.username
+    ? `@${user.username} 👋`
+    : user?.id
+    ? `ID: ${user.id} 👋`
+    : t("market_subtitle");
+
+  const userInitial = (user?.first_name || user?.username || "")[0]?.toUpperCase();
+
   return (
     <div className="space-y-4">
       {/* Top Header */}
       <header className="flex items-center justify-between py-1">
         <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-600 via-purple-600 to-pink-500 flex items-center justify-center text-white shadow-md shadow-indigo-500/20">
-            <Sparkles className="w-4 h-4" />
+          <div className="relative shrink-0">
+            {user?.photo_url && !avatarFailed ? (
+              <div className="w-9 h-9 rounded-xl overflow-hidden shadow-md shadow-indigo-500/20 border border-white/10 bg-slate-800">
+                <img
+                  src={user.photo_url}
+                  alt={user?.first_name || "User Avatar"}
+                  className="w-full h-full object-cover"
+                  onError={() => setAvatarFailed(true)}
+                />
+              </div>
+            ) : (
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-600 via-purple-600 to-pink-500 flex items-center justify-center text-white font-extrabold text-sm shadow-md shadow-indigo-500/20 select-none">
+                {userInitial ? userInitial : <Sparkles className="w-4 h-4" />}
+              </div>
+            )}
+            {user?.is_premium && (
+              <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-amber-500 text-[8px] text-slate-950 font-bold flex items-center justify-center ring-2 ring-slate-900">
+                ★
+              </span>
+            )}
           </div>
-          <div>
-            <h1 className="font-extrabold text-sm tracking-tight text-white flex items-center gap-1.5">
-              <span>SUBZONE</span>
-              <span className="text-[9px] uppercase font-bold tracking-widest px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+          <div className="min-w-0">
+            <h1 className="font-extrabold text-sm tracking-tight text-white flex items-center gap-1.5 truncate">
+              <span>{userGreeting}</span>
+            </h1>
+            <div className="flex items-center gap-1.5 mt-0.5">
+              <span className="text-[11px] font-bold text-slate-300 tracking-tight">SUBZONE</span>
+              <span className="text-[9px] uppercase font-bold tracking-widest px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 leading-none">
                 STORE
               </span>
-            </h1>
-            <p className="text-[11px] text-slate-400">
-              {user?.first_name ? `${user.first_name} 👋` : t("market_subtitle")}
-            </p>
+            </div>
           </div>
         </div>
         <div className="flex items-center gap-1.5">

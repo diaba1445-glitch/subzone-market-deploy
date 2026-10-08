@@ -72,6 +72,7 @@ export default function MarketAccountPage() {
   const [walletHistoryLoading, setWalletHistoryLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
 
   // Active Tab: "rewards" | "wallet" | "account"
   const [activeTab, setActiveTab] = useState<"rewards" | "wallet" | "account">("rewards");
@@ -274,9 +275,20 @@ export default function MarketAccountPage() {
           <div className="flex items-center gap-3 min-w-0">
             {/* Avatar with glowing ring */}
             <div className="relative shrink-0">
-              <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-primary via-indigo-600 to-purple-600 flex items-center justify-center text-white font-extrabold text-lg shadow-lg shadow-primary/25 ring-2 ring-primary/30">
-                {displayName.slice(0, 1).toUpperCase()}
-              </div>
+              {user?.photo_url && !avatarFailed ? (
+                <div className="w-12 h-12 rounded-2xl overflow-hidden shadow-lg shadow-primary/25 ring-2 ring-primary/30 bg-slate-800">
+                  <img
+                    src={user.photo_url}
+                    alt={displayName}
+                    className="w-full h-full object-cover"
+                    onError={() => setAvatarFailed(true)}
+                  />
+                </div>
+              ) : (
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-primary via-indigo-600 to-purple-600 flex items-center justify-center text-white font-extrabold text-lg shadow-lg shadow-primary/25 ring-2 ring-primary/30">
+                  {displayName.slice(0, 1).toUpperCase()}
+                </div>
+              )}
               {user?.is_premium && (
                 <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-500 text-[9px] text-slate-950 font-bold flex items-center justify-center ring-2 ring-slate-900">
                   ★

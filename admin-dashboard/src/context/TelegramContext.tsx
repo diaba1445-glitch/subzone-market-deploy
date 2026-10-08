@@ -13,6 +13,7 @@ interface TelegramUser {
   username?: string;
   language_code?: string;
   is_premium?: boolean;
+  photo_url?: string;
 }
 
 interface TelegramContextValue {
@@ -363,6 +364,9 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
           setIsAuthenticated(true);
           if (prof.language_code) {
             setLangState(prof.language_code.toLowerCase().startsWith("ar") ? "ar" : "en");
+          }
+          if (prof.photo_url) {
+            setUser((prev) => (prev ? { ...prev, photo_url: prev.photo_url || prof.photo_url || undefined } : prev));
           }
         })
         .catch((err) => {

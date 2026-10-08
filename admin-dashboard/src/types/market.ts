@@ -145,6 +145,7 @@ export interface MarketCustomerProfile {
   first_name: string | null;
   last_name: string | null;
   language_code: string | null;
+  photo_url?: string | null;
   token: string;
 }
 

@@ -142,6 +142,7 @@ class CustomerProfileResponse(BaseModel):
     first_name: str | None = None
     last_name: str | None = None
     language_code: str | None = None
+    photo_url: str | None = None
     token: str
 
 
@@ -429,6 +430,7 @@ def authenticate_telegram_customer(
         first_name=user.first_name,
         last_name=user.last_name,
         language_code=user.language_code or "ar",
+        photo_url=user_dict.get("photo_url"),
         token=token,
     )
 
