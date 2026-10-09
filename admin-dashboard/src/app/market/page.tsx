@@ -177,10 +177,14 @@ export default function MarketHomePage() {
     setIsPaused(false);
   };
 
+  const [activeCardId, setActiveCardId] = useState<number | null>(null);
+
   const handleOpenProduct = (product: MarketProduct) => {
     haptic.selection();
+    setActiveCardId(product.id);
     setDrawerProduct(product);
     setIsDrawerOpen(true);
+    setTimeout(() => setActiveCardId(null), 350);
   };
 
   const handleProceedToCheckout = (plan: {
@@ -510,14 +514,22 @@ export default function MarketHomePage() {
               <div
                 key={p.id}
                 onClick={() => handleOpenProduct(p)}
-                className="group relative cursor-pointer overflow-hidden rounded-2xl bg-[#0e1320] border border-slate-800/90 hover:border-indigo-500/50 transition-all duration-200 hover:shadow-xl hover:shadow-indigo-500/10 active:scale-[0.98] flex flex-col justify-between"
+                className={clsx(
+                  "group relative cursor-pointer overflow-hidden rounded-2xl bg-[#0e1320] border transition-all duration-200 ease-out flex flex-col justify-between select-none active:scale-[0.97]",
+                  activeCardId === p.id
+                    ? "scale-[0.96] border-indigo-400 shadow-xl shadow-indigo-500/25 ring-2 ring-indigo-500/40"
+                    : "border-slate-800/90 hover:border-indigo-500/50 hover:shadow-xl hover:shadow-indigo-500/10"
+                )}
               >
                 {/* Top Image Container (matching reference screenshot) */}
                 <div className="relative w-full h-32 sm:h-36 overflow-hidden bg-slate-950/80 rounded-t-2xl">
                   <img
                     src={coverImg}
                     alt={p.display_name}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    className={clsx(
+                      "w-full h-full object-cover transition-transform duration-500 ease-out",
+                      activeCardId === p.id ? "scale-110" : "group-hover:scale-105"
+                    )}
                     loading="lazy"
                     onError={(e) => {
                       (e.target as HTMLElement).style.display = "none";

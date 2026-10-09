@@ -65,6 +65,34 @@ export function ProductDrawer({
   const [inputs, setInputs] = useState<Record<string, string>>({});
   const [inputErrors, setInputErrors] = useState<Record<string, string>>({});
 
+  // Animation lifecycle
+  const [isRendered, setIsRendered] = useState(isOpen);
+  const [isClosing, setIsClosing] = useState(false);
+  const [imageFailed, setImageFailed] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setIsRendered(true);
+      setIsClosing(false);
+      setImageFailed(false);
+    } else if (isRendered) {
+      setIsClosing(true);
+      const timer = setTimeout(() => {
+        setIsRendered(false);
+        setIsClosing(false);
+      }, 240);
+      return () => clearTimeout(timer);
+    }
+  }, [isOpen, isRendered]);
+
+  const handleClose = () => {
+    haptic.impact("light");
+    setIsClosing(true);
+    setTimeout(() => {
+      onClose();
+    }, 220);
+  };
+
   useEffect(() => {
     if (product && isOpen) {
       setQuantity(1);
@@ -73,6 +101,7 @@ export function ProductDrawer({
       setPromoError(null);
       setInputs({});
       setInputErrors({});
+      setImageFailed(false);
       setLoadingDetails(true);
 
       getMarketProductDetails(product.id)
@@ -82,7 +111,7 @@ export function ProductDrawer({
     }
   }, [product, isOpen]);
 
-  if (!isOpen || !product) return null;
+  if (!isRendered || !product) return null;
 
   const unitPrice = parseFloat(product.price);
   const subtotal = unitPrice * quantity;
@@ -154,10 +183,27 @@ export function ProductDrawer({
   const NextArrow = isRTL ? ArrowLeft : ArrowRight;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/70 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="w-full max-w-lg bg-[#0d121f] border-t sm:border border-slate-800 rounded-t-3xl sm:rounded-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in slide-in-from-bottom duration-300">
+    <div
+      onClick={handleClose}
+      className={clsx(
+        "fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/75 backdrop-blur-md transition-opacity select-none",
+        isClosing ? "animate-backdrop-out" : "animate-backdrop-in"
+      )}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={clsx(
+          "w-full max-w-lg bg-[#0d121f] border-t sm:border border-slate-800/90 rounded-t-3xl sm:rounded-2xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden",
+          isClosing ? "animate-drawer-out" : "animate-drawer-in"
+        )}
+      >
+        {/* Mobile Drag Indicator Pill */}
+        <div className="pt-2 sm:hidden flex justify-center bg-[#101727]/80">
+          <div className="w-12 h-1.5 rounded-full bg-slate-700/60" />
+        </div>
+
         {/* Header */}
-        <div className="flex items-center justify-between p-4 border-b border-slate-800/80 bg-[#101727]/80">
+        <div className="flex items-center justify-between p-4 border-b border-slate-800/80 bg-[#101727]/80 animate-content-reveal">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-indigo-500/10 border border-indigo-500/30 flex items-center justify-center text-indigo-400 font-bold text-sm">
               {product.display_name.slice(0, 2).toUpperCase()}
@@ -172,10 +218,7 @@ export function ProductDrawer({
             </div>
           </div>
           <button
-            onClick={() => {
-              haptic.impact("light");
-              onClose();
-            }}
+            onClick={handleClose}
             className="p-2 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
           >
             <X className="w-5 h-5" />
@@ -185,16 +228,25 @@ export function ProductDrawer({
         {/* Scrollable Body */}
         <div className="p-4 overflow-y-auto space-y-4 text-sm">
           {/* Top Banner Cover Image */}
-          <div className="relative w-full h-36 rounded-2xl overflow-hidden bg-slate-900 border border-slate-800/80 shadow-inner">
-            <img
-              src={getProductCoverUrl(product)}
-              alt={product.display_name}
-              className="w-full h-full object-cover"
-              onError={(e) => {
-                (e.target as HTMLElement).style.display = "none";
-              }}
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#0d121f] via-[#0d121f]/30 to-transparent" />
+          <div className="relative w-full h-36 rounded-2xl overflow-hidden bg-slate-900 border border-slate-800/80 shadow-inner animate-content-reveal [animation-delay:60ms]">
+            {!imageFailed ? (
+              <img
+                src={getProductCoverUrl(product)}
+                alt={product.display_name}
+                className="w-full h-full object-cover"
+                onError={() => setImageFailed(true)}
+              />
+            ) : (
+              <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-indigo-950/70 via-slate-900 to-slate-950 p-4 text-center">
+                <div className="w-10 h-10 rounded-xl bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400 font-bold text-base mb-1 shadow-inner">
+                  {product.display_name.slice(0, 2).toUpperCase()}
+                </div>
+                <span className="text-xs font-semibold text-slate-300">
+                  {product.display_name}
+                </span>
+              </div>
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-[#0d121f] via-[#0d121f]/30 to-transparent pointer-events-none" />
             <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between">
               <span className="text-[11px] font-mono uppercase tracking-wider text-slate-300 bg-black/60 backdrop-blur-md px-2.5 py-1 rounded-lg border border-white/10">
                 {product.category_name || "Digital Product"}
@@ -213,7 +265,7 @@ export function ProductDrawer({
           </div>
 
           {/* Badges Bar */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 animate-content-reveal [animation-delay:100ms]">
             {product.duration && (
               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700/60">
                 <Clock className="w-3.5 h-3.5 text-indigo-400" />
@@ -392,7 +444,7 @@ export function ProductDrawer({
           </div>
 
           {/* Pricing Summary */}
-          <div className="p-3.5 bg-slate-900/80 rounded-xl border border-slate-800/90 space-y-2">
+          <div className="p-3.5 bg-slate-900/80 rounded-xl border border-slate-800/90 space-y-2 animate-content-reveal [animation-delay:140ms]">
             {product.original_price && parseFloat(product.original_price) > 0 && (
               <div className="flex justify-between text-xs text-slate-400">
                 <span>{isRTL ? "السعر قبل الخصم" : "Original Price"}</span>
@@ -427,7 +479,7 @@ export function ProductDrawer({
         </div>
 
         {/* Footer Action */}
-        <div className="p-4 border-t border-slate-800/80 bg-[#101727]/90 safe-area-bottom">
+        <div className="p-4 border-t border-slate-800/80 bg-[#101727]/90 safe-area-bottom animate-content-reveal [animation-delay:180ms]">
           <button
             type="button"
             disabled={!product.in_stock || product.available_quantity <= 0}

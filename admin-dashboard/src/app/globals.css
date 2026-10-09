@@ -46,3 +46,102 @@ body {
 .safe-area-top {
   padding-top: max(12px, env(safe-area-inset-top, 12px));
 }
+
+/* ==========================================================================
+   Storefront Product Opening & Sheet Animations
+   ========================================================================== */
+
+@keyframes drawerSlideUp {
+  0% {
+    transform: translateY(100%);
+    opacity: 0.5;
+  }
+  100% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes drawerSlideDown {
+  0% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(100%);
+    opacity: 0;
+  }
+}
+
+@keyframes modalBackdropFadeIn {
+  0% {
+    opacity: 0;
+    backdrop-filter: blur(0px);
+  }
+  100% {
+    opacity: 1;
+    backdrop-filter: blur(8px);
+  }
+}
+
+@keyframes modalBackdropFadeOut {
+  0% {
+    opacity: 1;
+    backdrop-filter: blur(8px);
+  }
+  100% {
+    opacity: 0;
+    backdrop-filter: blur(0px);
+  }
+}
+
+@keyframes contentStaggerFadeUp {
+  0% {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes cardPressTap {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(0.96);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* Modal / Drawer animation utility classes */
+.animate-drawer-in {
+  animation: drawerSlideUp 340ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.animate-drawer-out {
+  animation: drawerSlideDown 240ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
+  will-change: transform, opacity;
+}
+
+.animate-backdrop-in {
+  animation: modalBackdropFadeIn 260ms ease-out forwards;
+}
+
+.animate-backdrop-out {
+  animation: modalBackdropFadeOut 220ms ease-in forwards;
+}
+
+.animate-content-reveal {
+  animation: contentStaggerFadeUp 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-card-press {
+  animation: cardPressTap 300ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
