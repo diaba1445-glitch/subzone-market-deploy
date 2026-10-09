@@ -30,6 +30,11 @@ const nextConfig: NextConfig = {
         permanent: false,
       },
       {
+        source: "/account",
+        destination: "/market/account",
+        permanent: false,
+      },
+      {
         source: "/tickets",
         destination: "/market/tickets",
         permanent: false,

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { TelegramProvider, useTelegram } from "@/context/TelegramContext";
 import { MarketErrorBoundary } from "@/components/market/MarketErrorBoundary";
-import { ShoppingBag, Package, Gift, Trophy, Globe, Wallet } from "lucide-react";
+import { ShoppingBag, Package, Trophy, Globe, Wallet, User } from "lucide-react";
 import clsx from "clsx";
 
 function MarketBottomNav() {
@@ -43,8 +43,8 @@ function MarketBottomNav() {
     },
     {
       href: "/market/account",
-      label: t("nav_rewards"),
-      icon: Gift,
+      label: t("nav_account"),
+      icon: User,
       active: pathname === "/market/account",
     },
   ];

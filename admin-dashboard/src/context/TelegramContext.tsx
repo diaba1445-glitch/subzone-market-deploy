@@ -46,6 +46,7 @@ const translations: Record<Language, Record<string, string>> = {
     nav_orders: "طلباتي",
     nav_rewards: "المكافآت",
     nav_profile: "حسابي",
+    nav_account: "حسابي",
 
     // Market Header
     market_title: "ساب زون ماركت",
@@ -190,6 +191,7 @@ const translations: Record<Language, Record<string, string>> = {
     nav_orders: "Orders",
     nav_rewards: "Rewards",
     nav_profile: "Account",
+    nav_account: "Account",
 
     // Market Header
     market_title: "SubZone Market",
