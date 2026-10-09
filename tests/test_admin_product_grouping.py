@@ -1017,3 +1017,35 @@ def test_33_api_key_auth_request_succeeds(client: TestClient, db: Session, catal
     )
     assert resp.status_code == 201
     assert resp.json()["name"] == "API Key Merge"
+
+
+def test_34_master_product_admin_stock_reflects_aggregated_child_capacity(auth_client: TestClient, db: Session, catalog_setup):
+    """Scenario 34: Admin products list and detail reflect aggregated child capacity for master products."""
+    resp = auth_client.post(
+        "/api/v1/admin/products/merge",
+        headers=_headers(auth_client),
+        json={"name": "Stock Parity Master", "customer_price": "120.00", "child_product_ids": [101, 102]},
+    )
+    assert resp.status_code == 201
+    master_id = resp.json()["master_product_id"]
+
+    # 1. GET /api/v1/admin/products
+    list_resp = auth_client.get("/api/v1/admin/products", headers=_headers(auth_client))
+    assert list_resp.status_code == 200
+    items = list_resp.json()["items"]
+    master_item = next(it for it in items if it["id"] == master_id)
+
+    # Master product must NOT show out of stock when children have stock!
+    assert master_item["availability"] is True
+    assert master_item["is_purchasable"] is True
+    assert (master_item["purchasable_quantity"] or 0) > 0
+    assert (master_item["stock"] or 0) > 0
+
+    # 2. GET /api/v1/admin/products/{master_id}
+    detail_resp = auth_client.get(f"/api/v1/admin/products/{master_id}", headers=_headers(auth_client))
+    assert detail_resp.status_code == 200
+    detail = detail_resp.json()
+    assert detail["availability"] is True
+    assert detail["is_purchasable"] is True
+    assert (detail["purchasable_quantity"] or 0) > 0
+    assert (detail["stock"] or 0) > 0

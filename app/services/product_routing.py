@@ -173,6 +173,7 @@ class ProductRoutingService:
         quantity: int = 1,
         *,
         live: bool = False,
+        allow_hidden: bool = False,
     ) -> EffectiveCapacity:
         """Aggregate effective capacity across all eligible active child products."""
         from .effective_capacity import (
@@ -203,7 +204,7 @@ class ProductRoutingService:
         is_purchasable = (
             aggregate_stock > 0
             and has_purchasable_child
-            and bool(master_product.store_visible and master_product.is_active)
+            and bool((master_product.store_visible or allow_hidden) and master_product.is_active)
         )
         effective_reason = REASON_OK if is_purchasable else REASON_SUPPLIER_CAPACITY_ZERO
 

@@ -589,22 +589,31 @@ export function VisualMerchandiserBoard({
 
                           {/* Live Stock Badge */}
                           <div className="shrink-0">
-                            {!product.availability || (product.purchasable_quantity ?? 0) <= 0 ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] text-rose-400 bg-rose-500/10 px-2 py-0.5 rounded-md border border-rose-500/20 font-medium">
-                                <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
-                                <span>Out of Stock</span>
-                              </span>
-                            ) : (product.purchasable_quantity ?? 0) <= 10 ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] text-amber-300 bg-amber-500/10 px-2 py-0.5 rounded-md border border-amber-500/25 font-semibold">
-                                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-                                <span>{product.purchasable_quantity} left</span>
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-500/20 font-medium">
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                                <span>In Stock ({product.purchasable_quantity})</span>
-                              </span>
-                            )}
+                            {(() => {
+                              const liveStock = product.stock_override ?? product.purchasable_quantity ?? product.stock ?? 0;
+                              if (!product.availability || liveStock <= 0) {
+                                return (
+                                  <span className="inline-flex items-center gap-1 text-[10px] text-rose-400 bg-rose-500/10 px-2 py-0.5 rounded-md border border-rose-500/20 font-medium">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
+                                    <span>Out of Stock</span>
+                                  </span>
+                                );
+                              }
+                              if (liveStock <= 10) {
+                                return (
+                                  <span className="inline-flex items-center gap-1 text-[10px] text-amber-300 bg-amber-500/10 px-2 py-0.5 rounded-md border border-amber-500/25 font-semibold">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                                    <span>{liveStock} left</span>
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-500/20 font-medium">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                                  <span>In Stock ({liveStock})</span>
+                                </span>
+                              );
+                            })()}
                           </div>
                         </div>
 

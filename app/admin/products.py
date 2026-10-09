@@ -28,7 +28,7 @@ from ..schemas import (
     AdminGroupingDiagnosticsOverviewResponse,
 )
 from ..services.admin_audit import log_admin_audit
-from ..services.capacity import SupplierCapacityService
+from ..services.capacity import SupplierCapacityService, ProductCapacity
 from ..services.catalog import CatalogService
 from ..services.product_group_admin import ProductGroupAdminService
 from ..services.product_group_monitoring import ProductGroupMonitoringService
@@ -93,7 +93,30 @@ def list_products(
     settings = get_settings()
     capacity_svc = SupplierCapacityService(db, settings)
     all_active_products = list(db.scalars(select(Product).where(Product.is_active.is_(True))))
-    active_capacities = capacity_svc.get_category_capacities(all_active_products)
+    active_capacities = capacity_svc.get_category_capacities(all_active_products, allow_hidden=True)
+
+    for p in all_active_products:
+        if p.stock_override is not None:
+            override_val = max(0, p.stock_override)
+            cap = active_capacities.get(p.id)
+            if cap:
+                cap.available_quantity = override_val
+                cap.supplier_stock = override_val
+                cap.supplier_available = override_val > 0
+                cap.is_purchasable = override_val > 0
+            else:
+                active_capacities[p.id] = ProductCapacity(
+                    product_id=p.id,
+                    product_name=p.name,
+                    supplier_product_id=p.supplier_product_id,
+                    supplier_cost_usdt=Decimal("0"),
+                    supplier_stock=override_val,
+                    supplier_available=override_val > 0,
+                    balance_usdt=Decimal("999999"),
+                    balance_capacity=override_val,
+                    available_quantity=override_val,
+                    is_purchasable=override_val > 0,
+                )
 
     avail_ids = [
         pid for pid, c in active_capacities.items()
@@ -249,6 +272,12 @@ def list_products(
             item.is_purchasable = cap.is_purchasable
         else:
             item.stock = _extract_stock(p)
+        if p.stock_override is not None:
+            override_val = max(0, p.stock_override)
+            item.stock = override_val
+            item.purchasable_quantity = override_val
+            item.availability = override_val > 0
+            item.is_purchasable = override_val > 0
         items.append(item)
 
     return AdminProductListResponse(
@@ -299,7 +328,7 @@ def get_product(
     enriched_changes = [_enrich_change_response(ch) for ch in pending_changes]
 
     resp = AdminProductDetailResponse.model_validate(product)
-    cap = SupplierCapacityService(db, settings).get_product_capacity(product)
+    cap = SupplierCapacityService(db, settings).get_product_capacity(product, allow_hidden=True)
     master_cnt = 0
     m_id: int | None = None
     m_name: str | None = None
@@ -333,6 +362,14 @@ def get_product(
             "balance_capacity": cap.balance_capacity,
             "purchasable_quantity": cap.available_quantity,
             "is_purchasable": cap.is_purchasable,
+        })
+    if product.stock_override is not None:
+        override_val = max(0, product.stock_override)
+        extra_fields.update({
+            "availability": override_val > 0,
+            "stock": override_val,
+            "purchasable_quantity": override_val,
+            "is_purchasable": override_val > 0,
         })
     return resp.model_copy(update=extra_fields)
 

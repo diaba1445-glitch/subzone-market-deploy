@@ -734,6 +734,24 @@ class SupplierCapacityService:
         allow_hidden: bool = False,
     ) -> ProductCapacity:
         """Fetch or query capacity for a single product (used in checkout / preflight)."""
+        if getattr(product, "is_master", False):
+            from .product_routing import ProductRoutingService
+            routing_svc = ProductRoutingService(self.db, self.settings)
+            m_cap = routing_svc.get_master_capacity(product, live=live, allow_hidden=allow_hidden)
+            in_stock = bool(m_cap.supplier_stock is not None and m_cap.supplier_stock > 0)
+            return ProductCapacity(
+                product_id=product.id,
+                product_name=product.name,
+                supplier_product_id=product.supplier_product_id,
+                supplier_cost_usdt=m_cap.supplier_cost_usdt,
+                supplier_stock=m_cap.supplier_stock,
+                supplier_available=in_stock,
+                balance_usdt=Decimal("999999"),
+                balance_capacity=m_cap.effective_quantity,
+                available_quantity=m_cap.effective_quantity,
+                is_purchasable=m_cap.is_purchasable,
+                reason=m_cap.effective_reason if not m_cap.is_purchasable else None,
+            )
         slug = self._resolve_provider_slug(product)
         snapshot = self.get_capacity_snapshot(force_refresh=live, provider_slug=slug)
         return self._compute_product_capacity_from_snapshot(product, snapshot, allow_hidden=allow_hidden)
@@ -744,16 +762,40 @@ class SupplierCapacityService:
         allow_hidden: bool = False,
     ) -> dict[int, ProductCapacity]:
         """Fetch snapshot once per provider and compute capacity for every product in the list."""
-        provider_slugs = {self._resolve_provider_slug(p) for p in products}
+        provider_slugs = {self._resolve_provider_slug(p) for p in products if not getattr(p, "is_master", False)}
         snapshots: dict[str, CapacitySnapshot | None] = {}
         for s in provider_slugs:
             snapshots[s] = self.get_capacity_snapshot(force_refresh=False, provider_slug=s)
 
         capacities: dict[int, ProductCapacity] = {}
+        master_products: list[Product] = []
         for p in products:
+            if getattr(p, "is_master", False):
+                master_products.append(p)
+                continue
             slug = self._resolve_provider_slug(p)
             snap = snapshots.get(slug)
             capacities[p.id] = self._compute_product_capacity_from_snapshot(p, snap, allow_hidden=allow_hidden)
+
+        if master_products:
+            from .product_routing import ProductRoutingService
+            routing_svc = ProductRoutingService(self.db, self.settings)
+            for mp in master_products:
+                m_cap = routing_svc.get_master_capacity(mp, live=False, allow_hidden=allow_hidden)
+                in_stock = bool(m_cap.supplier_stock is not None and m_cap.supplier_stock > 0)
+                capacities[mp.id] = ProductCapacity(
+                    product_id=mp.id,
+                    product_name=mp.name,
+                    supplier_product_id=mp.supplier_product_id,
+                    supplier_cost_usdt=m_cap.supplier_cost_usdt,
+                    supplier_stock=m_cap.supplier_stock,
+                    supplier_available=in_stock,
+                    balance_usdt=Decimal("999999"),
+                    balance_capacity=m_cap.effective_quantity,
+                    available_quantity=m_cap.effective_quantity,
+                    is_purchasable=m_cap.is_purchasable,
+                    reason=m_cap.effective_reason if not m_cap.is_purchasable else None,
+                )
 
         ix_snap = snapshots.get(self._INSIGHTX_SLUG)
         balance_usdt = ix_snap.balance_usdt if ix_snap else Decimal("0")
