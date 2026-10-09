@@ -27,8 +27,11 @@ import {
   ExternalLink,
   ShieldCheck,
   Tag,
+  ArrowUpDown,
+  Hash,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import { Dialog } from "@/components/ui/Dialog";
 
 interface VisualMerchandiserBoardProps {
   products: AdminProductListItem[];
@@ -79,6 +82,14 @@ export function VisualMerchandiserBoard({
   const [dropTargetId, setDropTargetId] = useState<number | null>(null);
   const [dropPosition, setDropPosition] = useState<"before" | "after">("before");
   const [isProcessingDrop, setIsProcessingDrop] = useState(false);
+
+  // Change Order / Jump Position Modal State
+  const [orderingProduct, setOrderingProduct] = useState<{
+    product: AdminProductListItem;
+    currentRank: number;
+  } | null>(null);
+  const [targetRankInput, setTargetRankInput] = useState<string>("");
+  const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
 
   const getProviderName = (providerId?: number) => {
     if (!providerId) return "Unknown";
@@ -343,6 +354,50 @@ export function VisualMerchandiserBoard({
     }
   };
 
+  // Move product to specific rank X
+  const handleMoveToRank = async (product: AdminProductListItem, targetRank: number) => {
+    const currentIndex = localVisible.findIndex((p) => p.id === product.id);
+    if (currentIndex === -1) return;
+    const targetIndex = Math.max(0, Math.min(targetRank - 1, localVisible.length - 1));
+    if (currentIndex === targetIndex) {
+      setOrderingProduct(null);
+      return;
+    }
+
+    setIsSubmittingOrder(true);
+    try {
+      const updated = [...localVisible];
+      const [moved] = updated.splice(currentIndex, 1);
+      updated.splice(targetIndex, 0, moved);
+
+      setLocalVisible(updated);
+
+      const reorderPayload = updated.map((p, idx) => ({
+        id: p.id,
+        display_order: idx + 1,
+      }));
+      await onReorder(reorderPayload);
+      setOrderingProduct(null);
+    } catch (err) {
+      console.error("Failed to reorder product to target rank:", err);
+      // Revert to snapshot on failure
+      setLocalVisible(products.filter((p) => p.store_visible && !p.master_product_id));
+    } finally {
+      setIsSubmittingOrder(false);
+    }
+  };
+
+  const handleConfirmOrderChange = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!orderingProduct) return;
+    const target = parseInt(targetRankInput, 10);
+    if (isNaN(target) || target < 1 || target > localVisible.length) {
+      alert(`Please enter a valid position between 1 and ${localVisible.length}.`);
+      return;
+    }
+    handleMoveToRank(orderingProduct.product, target);
+  };
+
   return (
     <div className="space-y-4">
       {/* Visual Merchandiser Helper Banner */}
@@ -487,10 +542,20 @@ export function VisualMerchandiserBoard({
                             title="Select for batch merge"
                           />
 
-                          {/* Position Badge */}
-                          <span className="inline-flex items-center justify-center font-black text-[11px] font-mono px-2 py-0.5 rounded-md bg-indigo-600/90 text-white shadow-md shadow-indigo-950/50 border border-indigo-400/30 backdrop-blur-md">
-                            #{rank}
-                          </span>
+                          {/* Position Badge with Change Order Click */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOrderingProduct({ product, currentRank: rank });
+                              setTargetRankInput(String(rank));
+                            }}
+                            className="group/badge inline-flex items-center justify-center gap-1 font-black text-[11px] font-mono px-2 py-0.5 rounded-md bg-indigo-600/90 hover:bg-indigo-500 text-white shadow-md shadow-indigo-950/50 border border-indigo-400/30 backdrop-blur-md transition-all hover:scale-105 cursor-pointer"
+                            title={`Current position #${rank}. Click to change order to X`}
+                          >
+                            <span>#{rank}</span>
+                            <ArrowUpDown className="w-2.5 h-2.5 opacity-60 group-hover/badge:opacity-100 transition-opacity" />
+                          </button>
                         </div>
 
                         {/* Top-Right: Badges (Today's Pick / Delivery / Master) */}
@@ -684,6 +749,18 @@ export function VisualMerchandiserBoard({
                                 >
                                   <ArrowDown className="w-3 h-3" />
                                 </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setOrderingProduct({ product, currentRank: rank });
+                                    setTargetRankInput(String(rank));
+                                  }}
+                                  className="px-1.5 py-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-indigo-300 text-[10px] font-mono font-bold flex items-center gap-0.5 border border-slate-800 hover:border-slate-700 transition-colors"
+                                  title="Change order to X"
+                                >
+                                  <span>#X</span>
+                                </button>
                               </>
                             )}
 
@@ -862,6 +939,41 @@ export function VisualMerchandiserBoard({
                               {providerName}
                             </span>
                           </div>
+
+                          {/* Live Available Stock Badge */}
+                          <div className="flex items-center justify-between gap-1 pt-1">
+                            {(() => {
+                              const liveStock = product.stock_override ?? product.purchasable_quantity ?? product.stock ?? 0;
+                              if (!product.availability || liveStock <= 0) {
+                                return (
+                                  <span className="inline-flex items-center gap-1 text-[9px] text-rose-400 bg-rose-500/10 px-1.5 py-0.5 rounded border border-rose-500/20 font-medium">
+                                    <span className="w-1 h-1 rounded-full bg-rose-400" />
+                                    <span>Out of Stock (0)</span>
+                                  </span>
+                                );
+                              }
+                              if (liveStock <= 10) {
+                                return (
+                                  <span className="inline-flex items-center gap-1 text-[9px] text-amber-300 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/25 font-semibold">
+                                    <span className="w-1 h-1 rounded-full bg-amber-400 animate-pulse" />
+                                    <span>{liveStock} in stock</span>
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span className="inline-flex items-center gap-1 text-[9px] text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20 font-medium">
+                                  <span className="w-1 h-1 rounded-full bg-emerald-400" />
+                                  <span>{liveStock} in stock</span>
+                                </span>
+                              );
+                            })()}
+
+                            {product.balance_capacity !== null && product.balance_capacity !== undefined && (
+                              <span className="text-[9px] font-mono text-slate-500" title="Purchasable via source wallet balance">
+                                {product.purchasable_quantity ?? product.balance_capacity} via balance
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
 
@@ -909,6 +1021,133 @@ export function VisualMerchandiserBoard({
           )}
         </div>
       </div>
+
+      {/* Change Order to X Dialog */}
+      <Dialog
+        isOpen={!!orderingProduct}
+        onClose={() => {
+          if (!isSubmittingOrder) setOrderingProduct(null);
+        }}
+        title="Change Order Position"
+        description={
+          orderingProduct
+            ? `Choose the storefront position for "${orderingProduct.product.custom_name || orderingProduct.product.name}".`
+            : undefined
+        }
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setOrderingProduct(null)}
+              disabled={isSubmittingOrder}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={handleConfirmOrderChange}
+              loading={isSubmittingOrder}
+              className="bg-indigo-600 hover:bg-indigo-500 text-white shadow-md shadow-indigo-950/50 border border-indigo-400/30"
+            >
+              Move to #{targetRankInput || "X"}
+            </Button>
+          </div>
+        }
+      >
+        <form onSubmit={handleConfirmOrderChange} className="space-y-4">
+          <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 text-xs text-slate-300 flex items-center justify-between">
+            <div>
+              <span className="text-slate-400">Current Position:</span>{" "}
+              <span className="font-bold font-mono text-indigo-400 text-sm">
+                #{orderingProduct?.currentRank}
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-400">
+              Total Visible: <strong className="text-slate-200">{localVisible.length}</strong> products
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-slate-300">
+              New Position (between 1 and {localVisible.length}):
+            </label>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const val = Math.max(1, (parseInt(targetRankInput, 10) || 1) - 1);
+                  setTargetRankInput(String(val));
+                }}
+                className="w-10 h-10 rounded-lg bg-slate-900 border border-slate-700 hover:bg-slate-800 text-slate-200 font-bold text-lg flex items-center justify-center transition-colors"
+                title="Decrease position"
+              >
+                -
+              </button>
+              <input
+                type="number"
+                min={1}
+                max={localVisible.length}
+                value={targetRankInput}
+                onChange={(e) => setTargetRankInput(e.target.value)}
+                autoFocus
+                className="flex-1 h-10 rounded-lg bg-slate-950 border border-slate-700 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 text-center font-mono font-bold text-lg text-white"
+                placeholder={`1 - ${localVisible.length}`}
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const val = Math.min(localVisible.length, (parseInt(targetRankInput, 10) || 1) + 1);
+                  setTargetRankInput(String(val));
+                }}
+                className="w-10 h-10 rounded-lg bg-slate-900 border border-slate-700 hover:bg-slate-800 text-slate-200 font-bold text-lg flex items-center justify-center transition-colors"
+                title="Increase position"
+              >
+                +
+              </button>
+            </div>
+          </div>
+
+          {/* Quick Presets */}
+          <div className="space-y-1.5 pt-1">
+            <span className="text-[11px] text-slate-400 block font-medium">Quick Presets:</span>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setTargetRankInput("1")}
+                className="px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold bg-slate-900 hover:bg-indigo-950/60 border border-slate-800 hover:border-indigo-500/40 text-slate-300 hover:text-indigo-300 transition-colors"
+              >
+                #1 (Top)
+              </button>
+              {localVisible.length >= 5 && (
+                <button
+                  type="button"
+                  onClick={() => setTargetRankInput("5")}
+                  className="px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold bg-slate-900 hover:bg-indigo-950/60 border border-slate-800 hover:border-indigo-500/40 text-slate-300 hover:text-indigo-300 transition-colors"
+                >
+                  #5
+                </button>
+              )}
+              {localVisible.length >= 10 && (
+                <button
+                  type="button"
+                  onClick={() => setTargetRankInput("10")}
+                  className="px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold bg-slate-900 hover:bg-indigo-950/60 border border-slate-800 hover:border-indigo-500/40 text-slate-300 hover:text-indigo-300 transition-colors"
+                >
+                  #10
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setTargetRankInput(String(localVisible.length))}
+                className="px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold bg-slate-900 hover:bg-indigo-950/60 border border-slate-800 hover:border-indigo-500/40 text-slate-300 hover:text-indigo-300 transition-colors"
+              >
+                #{localVisible.length} (Last)
+              </button>
+            </div>
+          </div>
+        </form>
+      </Dialog>
     </div>
   );
 }
