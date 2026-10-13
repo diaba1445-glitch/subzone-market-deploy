@@ -217,8 +217,8 @@ class TestBootstrapSQLiteSmoke:
         )
         assert result3.returncode == 0
         output = result3.stdout + result3.stderr
-        assert "0057_new_user_welcome_system" in output, (
-            f"Expected HEAD (0057_new_user_welcome_system) in alembic current output:\n{output}"
+        assert "0060_referral_competition" in output, (
+            f"Expected HEAD (0060_referral_competition) in alembic current output:\n{output}"
         )
 
     def test_5_alembic_current_and_heads_are_consistent(self, tmp_path):
@@ -242,8 +242,8 @@ class TestBootstrapSQLiteSmoke:
         )
         assert result.returncode == 0
         output = result.stdout + result.stderr
-        assert "0057_new_user_welcome_system" in output, (
-            f"Expected single HEAD 0057_new_user_welcome_system:\n{output}"
+        assert "0060_referral_competition" in output, (
+            f"Expected single HEAD 0060_referral_competition:\n{output}"
         )
 
 

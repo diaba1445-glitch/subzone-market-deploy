@@ -7563,12 +7563,18 @@ class TelegramPollingWorker:
                 updates = await asyncio.to_thread(self.client.get_updates, offset)
                 for update in updates:
                     offset = int(update["update_id"]) + 1
-                    await asyncio.to_thread(self.bot.handle_update, update)
+                    try:
+                        await asyncio.to_thread(self.bot.handle_update, update)
+                    except Exception:
+                        logger.exception("telegram_update_error: update_id=%s", update.get("update_id"))
             except TelegramApiError:
                 logger.exception("telegram_polling_failed")
                 await asyncio.sleep(5)
             except asyncio.CancelledError:
                 raise
+            except Exception:
+                logger.exception("telegram_polling_unexpected_error")
+                await asyncio.sleep(5)
 
     async def stop(self) -> None:
         self._stop.set()

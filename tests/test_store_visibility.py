@@ -270,7 +270,19 @@ def test_customer_cannot_change_visibility(db, visibility_env):
 
 def test_hidden_product_excluded_from_catalog_list(db, visibility_env):
     """CatalogService.list_products() excludes products where store_visible=False."""
-    supplier = FakeSupplier()
+    single_item = [
+        {
+            "id": "item-vis-1",
+            "name": "Gemini Pro 18 Months",
+            "supplier_cost": "10.00",
+            "currency": "USDT",
+            "availability": True,
+            "duration": "18 Months",
+            "delivery_type": "Instant Code",
+            "category": "AI Subscriptions",
+        }
+    ]
+    supplier = FakeSupplier(single_item)
     catalog = CatalogService(db, supplier, visibility_env)
     _sync_and_approve(catalog, db)
     product = db.query(Product).filter(Product.supplier_product_id == "item-vis-1").one()

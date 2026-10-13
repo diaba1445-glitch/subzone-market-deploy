@@ -506,6 +506,7 @@ class TestProviderWalletFunding:
         """
         from app.models import Product
         product = MagicMock(spec=Product)
+        product.id = 1
         product.provider = insightx_provider
         product.product_metadata = {}
 
@@ -723,6 +724,7 @@ class TestExistingBehaviorUnchanged:
         from app.models import Product
 
         product = MagicMock(spec=Product)
+        product.id = 1
         product.provider = MagicMock()
         product.provider.slug = "insightx"
         product.product_metadata = {}
@@ -892,6 +894,7 @@ class TestBinanceJitIsolationPhase1:
         # An independently-created ProviderWalletFunding instance still works normally
         # (simulating an in-flight order that was already assigned PROVIDER_WALLET mode)
         product = MagicMock(spec=Product)
+        product.id = 1
         product.provider = MagicMock()
         product.provider.slug = "insightx"
         product.product_metadata = {}

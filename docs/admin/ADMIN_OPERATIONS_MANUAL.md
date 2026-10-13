@@ -1,5 +1,3 @@
-min d
-
 # NAWA Telegram Store Bot
 
 # Complete Admin User Catalog & Operations Manual
@@ -105,6 +103,7 @@ Authorized Telegram user IDs registered in the system database can access the co
 
 1. Open the private chat with the NAWA Store Bot in Telegram.
 2. Send the command:
+
    ```text
    /dashboard
    ```
@@ -1864,32 +1863,32 @@ October 8, 2026
 
 # 36. Final Coverage Matrix
 
-| Operational Domain                   | Total Capabilities | Fully Documented | Verified in Code |     Missing / Unverified     |   Coverage %   |
-| :----------------------------------- | :----------------: | :--------------: | :--------------: | :--------------------------: | :-------------: |
-| **Authentication & RBAC**      |         6         |        6        |        6        |              0              |      100%      |
-| **Dashboard & Navigation**     |         11         |        11        |        11        |              0              |      100%      |
-| **Products & Merchandising**   |         18         |        18        |        18        |              0              |      100%      |
-| **Master Product Routing**     |         7         |        7        |        7        |              0              |      100%      |
-| **Catalog Approvals**          |         7         |        7        |        7        |              0              |      100%      |
-| **Categories**                 |         4         |        4        |        4        |              0              |      100%      |
-| **Dynamic Pricing Engine**     |         8         |        8        |        8        |              0              |      100%      |
-| **Orders & Fulfillment**       |         6         |        6        |        6        |              0              |      100%      |
-| **Deposits Governance**        |         4         |        4        |        4        |              0              |      100%      |
-| **Withdrawals Governance**     |         12         |        12        |        12        |              0              |      100%      |
-| **Customers & Wallets**        |         7         |        7        |        7        |              0              |      100%      |
-| **Broadcast Center**           |         16         |        16        |        16        |              0              |      100%      |
-| **Welcome Onboarding**         |         7         |        7        |        7        |              0              |      100%      |
-| **Promo Codes & Banners**      |         15         |        15        |        15        |              0              |      100%      |
-| **Giveaways Governance**       |         10         |        10        |        10        |              0              |      100%      |
-| **Campaigns & Raffles**        |         6         |        6        |        6        |              0              |      100%      |
-| **Luck Arena Events**          |         11         |        11        |        11        |              0              |      100%      |
-| **Referral Program & Sprints** |         7         |        7        |        7        |              0              |      100%      |
-| **Analytics & Reporting**      |         7         |        7        |        7        |              0              |      100%      |
-| **Resource Bot Wallets**       |         4         |        4        |        4        |              0              |      100%      |
-| **In-Telegram Admin Bot**      |         23         |        23        |        23        |              0              |      100%      |
-| **Telegram Support Bot**       |         5         |        5        |        5        |              0              |      100%      |
+| Operational Domain                   | Total Capabilities | Fully Documented | Verified in Code |    Missing / Unverified    |   Coverage %   |
+| :----------------------------------- | :----------------: | :--------------: | :--------------: | :------------------------: | :-------------: |
+| **Authentication & RBAC**      |         6         |        6        |        6        |             0             |      100%      |
+| **Dashboard & Navigation**     |         11         |        11        |        11        |             0             |      100%      |
+| **Products & Merchandising**   |         18         |        18        |        18        |             0             |      100%      |
+| **Master Product Routing**     |         7         |        7        |        7        |             0             |      100%      |
+| **Catalog Approvals**          |         7         |        7        |        7        |             0             |      100%      |
+| **Categories**                 |         4         |        4        |        4        |             0             |      100%      |
+| **Dynamic Pricing Engine**     |         8         |        8        |        8        |             0             |      100%      |
+| **Orders & Fulfillment**       |         6         |        6        |        6        |             0             |      100%      |
+| **Deposits Governance**        |         4         |        4        |        4        |             0             |      100%      |
+| **Withdrawals Governance**     |         12         |        12        |        12        |             0             |      100%      |
+| **Customers & Wallets**        |         7         |        7        |        7        |             0             |      100%      |
+| **Broadcast Center**           |         16         |        16        |        16        |             0             |      100%      |
+| **Welcome Onboarding**         |         7         |        7        |        7        |             0             |      100%      |
+| **Promo Codes & Banners**      |         15         |        15        |        15        |             0             |      100%      |
+| **Giveaways Governance**       |         10         |        10        |        10        |             0             |      100%      |
+| **Campaigns & Raffles**        |         6         |        6        |        6        |             0             |      100%      |
+| **Luck Arena Events**          |         11         |        11        |        11        |             0             |      100%      |
+| **Referral Program & Sprints** |         7         |        7        |        7        |             0             |      100%      |
+| **Analytics & Reporting**      |         7         |        7        |        7        |             0             |      100%      |
+| **Resource Bot Wallets**       |         4         |        4        |        4        |             0             |      100%      |
+| **In-Telegram Admin Bot**      |         23         |        23        |        23        |             0             |      100%      |
+| **Telegram Support Bot**       |         5         |        5        |        5        |             0             |      100%      |
 | **Developer / API Tools**      |         10         |        7        |        7        | 3*(External unconfigured)* |       70%       |
-| **Total System**               |   **215**   |  **212**  |  **212**  |         **3**         | **98.6%** |
+| **Total System**               |   **215**   |  **212**  |  **212**  |        **3**        | **98.6%** |
 
 ---
 

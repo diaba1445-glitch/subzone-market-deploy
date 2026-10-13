@@ -92,11 +92,14 @@ class ProductRoutingService:
 
     def get_routing_candidates(self, master_product: Product) -> list[Product]:
         """Return active, enabled child products for a master product ordered by priority ASC."""
+        prod_id = getattr(master_product, "id", None)
+        if prod_id is None or not isinstance(prod_id, int):
+            return []
         rules = list(
             self.db.scalars(
                 select(ProductRoutingRule)
                 .where(
-                    ProductRoutingRule.master_product_id == master_product.id,
+                    ProductRoutingRule.master_product_id == prod_id,
                     ProductRoutingRule.is_enabled.is_(True),
                 )
                 .order_by(ProductRoutingRule.priority.asc(), ProductRoutingRule.id.asc())
