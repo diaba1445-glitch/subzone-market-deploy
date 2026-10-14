@@ -590,3 +590,41 @@ def test_multiple_customers_sequential_total_customers_count(db: Session, settin
     assert d3.payload["total_customers"] == 3
 
 
+@pytest.mark.asyncio
+async def test_purchase_worker_does_not_claim_new_customer_notifications(db: Session, settings: Settings):
+    from app.services.purchase_notifications import deliver_pending_purchase_notifications
+
+    now = datetime.now(UTC)
+    user = User(telegram_user_id=777888, username="test_new_cust", registered_at=now, last_activity_at=now)
+    db.add(user)
+    db.commit()
+
+    delivery = enqueue_new_customer_notification(db, user, settings)
+    db.commit()
+    assert delivery is not None
+    assert delivery.status == "PENDING"
+    assert delivery.attempts == 0
+
+    mock_support = MagicMock()
+    # Execute purchase notification worker
+    await deliver_pending_purchase_notifications(db, mock_support, settings)
+
+    # Verification: Purchase worker MUST NOT touch or fail NEW_CUSTOMER
+    db.refresh(delivery)
+    assert delivery.status == "PENDING"
+    assert delivery.attempts == 0
+    assert delivery.last_error is None
+
+    # Customer notification worker CAN now claim and deliver it cleanly
+    mock_support.create_forum_topic.return_value = 555
+    mock_support.send_message.return_value = {"message_id": 99001}
+    delivered = await deliver_pending_customer_notifications(db, mock_support, settings)
+    assert delivered == 1
+
+    db.refresh(delivery)
+    assert delivery.status == "SENT"
+    assert delivery.attempts == 1
+    assert delivery.telegram_message_id == 99001
+
+
+

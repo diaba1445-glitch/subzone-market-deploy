@@ -348,3 +348,29 @@ def test_referral_welcome_webapp_button_and_verified_reward(db, sample_data):
     assert "web_app" in primary_btn
     assert "/market/giveaways?id=1" in primary_btn["web_app"]["url"]
     assert "callback_data" not in primary_btn
+
+
+def test_run_giveaway_completion_broadcast_nonexistent_gw_marks_failed(engine, db: Session):
+    from app.services.giveaway_service import _run_giveaway_completion_broadcast
+
+    settings = Settings()
+    delivery = NotificationDelivery(
+        giveaway_id=888888,
+        notification_type="GIVEAWAY_COMPLETION_BROADCAST",
+        channel="telegram_broadcast",
+        recipient="all_users",
+        idempotency_key="giveaway:888888:COMPLETION_BROADCAST",
+        status="CLAIMED",
+    )
+    db.add(delivery)
+    db.commit()
+
+    SessionMaker = sessionmaker(bind=engine)
+    with patch("app.db.SessionLocal", side_effect=SessionMaker):
+        _run_giveaway_completion_broadcast(888888, settings, delivery_id=delivery.id)
+
+    db.refresh(delivery)
+    assert delivery.status == "FAILED"
+    assert delivery.last_error == "Giveaway not found"
+
+

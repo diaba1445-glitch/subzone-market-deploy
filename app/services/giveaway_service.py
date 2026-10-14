@@ -1438,6 +1438,23 @@ def _run_giveaway_completion_broadcast(
         gw = db.get(Giveaway, giveaway_id)
         if not gw:
             logger.warning("giveaway_completion_broadcast_gw_not_found gw_id=%s", giveaway_id)
+            if not delivery_id:
+                delivery_id = db.scalar(
+                    select(NotificationDelivery.id).where(
+                        NotificationDelivery.idempotency_key == f"giveaway:{giveaway_id}:COMPLETION_BROADCAST"
+                    )
+                )
+            if delivery_id:
+                db.execute(
+                    update(NotificationDelivery)
+                    .where(NotificationDelivery.id == delivery_id)
+                    .values(
+                        status="FAILED",
+                        last_error="Giveaway not found",
+                        payload={"giveaway_id": giveaway_id, "error": "Giveaway not found"},
+                    )
+                )
+                db.commit()
             return
 
         prizes_delivered = (

@@ -145,7 +145,7 @@ async def deliver_pending_purchase_notifications(
     candidate_ids: list[int] = list(db.scalars(
         select(NotificationDelivery.id).where(
             NotificationDelivery.channel == PURCHASE_NOTIFICATION_CHANNEL,
-            NotificationDelivery.notification_type.notin_(["GIVEAWAY_TICKET_ATTEMPT", "LUCK_EVENT_ATTEMPT"]),
+            NotificationDelivery.notification_type.notin_(["GIVEAWAY_TICKET_ATTEMPT", "LUCK_EVENT_ATTEMPT", "NEW_CUSTOMER"]),
             NotificationDelivery.idempotency_key.isnot(None),
             or_(
                 and_(
