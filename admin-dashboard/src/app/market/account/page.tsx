@@ -330,33 +330,23 @@ export default function MarketAccountPage() {
               </button>
             </div>
 
-            {/* Currency Toggle: [ EGP | USD ] */}
-            <div className="flex items-center p-0.5 bg-slate-950/80 rounded-xl border border-white/10 text-[10px] font-mono font-bold">
+            {/* Currency Switcher Toggle */}
+            <div className="flex items-center p-0.5 bg-slate-950/80 rounded-xl border border-white/10 text-xs">
               <button
                 type="button"
                 onClick={() => {
                   haptic.selection();
-                  setCurrency("EGP");
+                  setCurrency(currency === "EGP" ? "USD" : "EGP");
                 }}
-                className={`px-2 py-0.5 rounded-lg transition-colors ${
-                  currency === "EGP" ? "bg-indigo-600 text-white shadow-sm" : "text-slate-400 hover:text-slate-200"
-                }`}
-                title="EGP Currency"
+                className={clsx(
+                  "px-2.5 py-1 rounded-lg font-mono font-bold transition-all active:scale-95 flex items-center gap-1",
+                  currency === "USD"
+                    ? "bg-emerald-600 text-white shadow-sm"
+                    : "text-slate-300 hover:text-white"
+                )}
+                title="Switch Currency (EGP / USD)"
               >
-                EGP
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  haptic.selection();
-                  setCurrency("USD");
-                }}
-                className={`px-2 py-0.5 rounded-lg transition-colors ${
-                  currency === "USD" ? "bg-emerald-600 text-white shadow-sm" : "text-slate-400 hover:text-slate-200"
-                }`}
-                title="USD Currency"
-              >
-                USD
+                <span>{currency === "EGP" ? "EGP (ج.م)" : "USD ($)"}</span>
               </button>
             </div>
 

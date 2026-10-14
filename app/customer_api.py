@@ -510,7 +510,7 @@ def get_market_config(
         support_url=support_url,
         miniapp_url=settings.get_effective_miniapp_url(),
         wallets=wallets,
-        effective_usd_to_egp_rate=effective_fx,
+        effective_usd_to_egp_rate=effective_fx or Decimal("50.00"),
         rate_mode=rate_mode,
         cryptobot_enabled=cb_enabled,
     )
@@ -604,10 +604,11 @@ def get_market_products(
         avail_qty = cap.effective_quantity if cap else (10 if in_stock else 0)
         effective_price = resolve_final_price(p)
 
+        display_fx = effective_fx or Decimal("50.00")
         if p.manual_usdt_price is not None and p.manual_usdt_price > Decimal("0"):
             price_usdt = money(p.manual_usdt_price)
-        elif effective_fx is not None and effective_fx > Decimal("0"):
-            price_usdt = (effective_price / effective_fx).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
+        elif display_fx is not None and display_fx > Decimal("0"):
+            price_usdt = (effective_price / display_fx).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
         else:
             price_usdt = None
 
@@ -714,10 +715,11 @@ def get_market_product_details(
 
     pricing_svc = PricingSettingsService(db)
     effective_fx = pricing_svc.get_effective_fx_rate(settings)
+    display_fx = effective_fx or Decimal("50.00")
     if product.manual_usdt_price is not None and product.manual_usdt_price > Decimal("0"):
         price_usdt = money(product.manual_usdt_price)
-    elif effective_fx is not None and effective_fx > Decimal("0"):
-        price_usdt = (effective_price / effective_fx).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
+    elif display_fx is not None and display_fx > Decimal("0"):
+        price_usdt = (effective_price / display_fx).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
     else:
         price_usdt = None
 

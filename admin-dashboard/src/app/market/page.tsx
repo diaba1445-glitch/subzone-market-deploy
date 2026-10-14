@@ -263,37 +263,23 @@ export default function MarketHomePage() {
             {lang === "ar" ? "EN" : "عربي"}
           </button>
 
-          {/* Currency Switcher: [ EGP | USD ] */}
-          <div className="flex items-center bg-slate-800/80 rounded-full p-0.5 border border-white/10 text-[10px] font-mono font-bold shadow-sm">
-            <button
-              type="button"
-              onClick={() => {
-                haptic.selection();
-                setCurrency("EGP");
-              }}
-              className={clsx(
-                "px-2 py-0.5 rounded-full transition-colors",
-                currency === "EGP" ? "bg-indigo-600 text-white shadow-sm" : "text-slate-400 hover:text-slate-200"
-              )}
-              title="EGP Currency"
-            >
-              EGP
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                haptic.selection();
-                setCurrency("USD");
-              }}
-              className={clsx(
-                "px-2 py-0.5 rounded-full transition-colors",
-                currency === "USD" ? "bg-emerald-600 text-white shadow-sm" : "text-slate-400 hover:text-slate-200"
-              )}
-              title="USD Currency"
-            >
-              USD
-            </button>
-          </div>
+          {/* Currency Switcher Toggle */}
+          <button
+            type="button"
+            onClick={() => {
+              haptic.selection();
+              setCurrency(currency === "EGP" ? "USD" : "EGP");
+            }}
+            className={clsx(
+              "px-2.5 py-1 rounded-full text-[11px] font-mono font-bold border transition-all uppercase shadow-sm flex items-center gap-1 active:scale-95",
+              currency === "USD"
+                ? "bg-emerald-600/90 hover:bg-emerald-500 text-white border-emerald-400/40 shadow-emerald-500/20"
+                : "bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white border-white/10"
+            )}
+            title="Switch Currency (EGP / USD)"
+          >
+            <span className="font-extrabold">{currency === "EGP" ? "EGP (ج.م)" : "USD ($)"}</span>
+          </button>
 
           <div className="hidden xs:flex items-center gap-1 text-[11px] text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
             <ShieldCheck className="w-3.5 h-3.5" />

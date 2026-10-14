@@ -226,8 +226,8 @@ export function DepositModal({
   }, [activeDeposit, isCompleted, haptic, isRTL, onSuccess, queryClient]);
 
   const isCrypto = walletMethod === "cryptobot";
-  const fxRate = marketConfig?.effective_usd_to_egp_rate ? Number(marketConfig.effective_usd_to_egp_rate) : null;
-  const payableUsdt = fxRate && fxRate > 0 ? (numericAmount / fxRate).toFixed(2) : null;
+  const fxRate = marketConfig?.effective_usd_to_egp_rate ? Number(marketConfig.effective_usd_to_egp_rate) : 50;
+  const payableUsdt = (numericAmount / (fxRate > 0 ? fxRate : 50)).toFixed(2);
 
   // Client validation
   const validationError = useMemo((): string | null => {

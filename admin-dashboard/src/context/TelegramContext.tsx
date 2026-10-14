@@ -357,6 +357,18 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (typeof window === "undefined") return;
 
+    // Load saved preferences first (both in Telegram and browser preview)
+    try {
+      const savedCurr = localStorage.getItem("subzone_currency") as Currency;
+      if (savedCurr === "USD" || savedCurr === "EGP") {
+        setCurrencyState(savedCurr);
+      }
+      const savedLang = localStorage.getItem("subzone_lang") as Language;
+      if (savedLang === "ar" || savedLang === "en") {
+        setLangState(savedLang);
+      }
+    } catch {}
+
     getMarketConfig()
       .then((cfg) => setMarketConfig(cfg))
       .catch((err) => console.warn("Market config load failed:", err));
@@ -375,9 +387,12 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
       const tgUser = tg.initDataUnsafe?.user;
       if (tgUser) {
         setUser(tgUser);
-        // Requirement 2: use user's telegram client language
-        const detectedLang = tgUser.language_code?.toLowerCase().startsWith("ar") ? "ar" : "en";
-        setLangState(detectedLang);
+        // Requirement 2: use user's telegram client language if no saved preference
+        const hasSavedLang = localStorage.getItem("subzone_lang");
+        if (!hasSavedLang) {
+          const detectedLang = tgUser.language_code?.toLowerCase().startsWith("ar") ? "ar" : "en";
+          setLangState(detectedLang);
+        }
       }
 
       // Authenticate with backend
@@ -385,7 +400,8 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
         .then((prof) => {
           setProfile(prof);
           setIsAuthenticated(true);
-          if (prof.language_code) {
+          const hasSavedLang = localStorage.getItem("subzone_lang");
+          if (!hasSavedLang && prof.language_code) {
             setLangState(prof.language_code.toLowerCase().startsWith("ar") ? "ar" : "en");
           }
           if (prof.photo_url) {
@@ -402,16 +418,6 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
     } else {
       // Running standalone outside Telegram (dev/browser preview)
       setIsInTelegram(false);
-      // Check for saved preference
-      const savedLang = localStorage.getItem("subzone_lang") as Language;
-      if (savedLang) setLangState(savedLang);
-
-      const savedCurr = localStorage.getItem("subzone_currency") as Currency;
-      if (savedCurr === "USD" || savedCurr === "EGP") setCurrencyState(savedCurr);
-
-      getMarketConfig()
-        .then((cfg) => setMarketConfig(cfg))
-        .catch((err) => console.warn("Market config load failed:", err));
 
       // Dev mock user — treated as authenticated for local development
       setUser({
@@ -444,18 +450,19 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
       if (currency === "USD") {
         if (usdtAmount !== undefined && usdtAmount !== null) {
           const num = typeof usdtAmount === "number" ? usdtAmount : parseFloat(String(usdtAmount));
-          if (!isNaN(num)) {
+          if (!isNaN(num) && num > 0) {
             return `$${num % 1 === 0 ? num.toFixed(0) : num.toFixed(2)}`;
           }
         }
         if (egpAmount !== undefined && egpAmount !== null) {
           const egpNum = typeof egpAmount === "number" ? egpAmount : parseFloat(String(egpAmount));
-          const fx = marketConfig?.effective_usd_to_egp_rate ? Number(marketConfig.effective_usd_to_egp_rate) : null;
-          if (!isNaN(egpNum) && fx && fx > 0) {
-            const converted = egpNum / fx;
+          const fx = marketConfig?.effective_usd_to_egp_rate ? Number(marketConfig.effective_usd_to_egp_rate) : 50;
+          if (!isNaN(egpNum)) {
+            const converted = egpNum / (fx > 0 ? fx : 50);
             return `$${converted.toFixed(2)}`;
           }
         }
+        return "$0.00";
       }
 
       if (egpAmount === null || egpAmount === undefined) {
