@@ -3,14 +3,32 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime, timedelta
 
+from decimal import Decimal
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, select, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
 
 from .config import get_settings
 from .db import get_db
-from .models import AuditLog, Category, Order, Payment, PricingRule, Product, Provider, RefundTransaction, SupplierOrder
+from .models import (
+    AuditLog,
+    Category,
+    Order,
+    Payment,
+    PaymentEvent,
+    PaymentTransaction,
+    PricingRule,
+    Product,
+    Provider,
+    RefundTransaction,
+    SupplierOrder,
+    WalletDeposit,
+)
+from .pricing import money
+from .state_machine import OrderStatus
+from .services.purchase_notifications import enqueue_purchase_notification
 from .providers.insightx import InsightXProvider
 from .providers.payment_gateway import Sha7nawyPaymentProvider
 from .providers.registry import get_supplier_provider
@@ -133,6 +151,423 @@ async def payment_webhook(request: Request, db: Session = Depends(get_db)) -> di
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Invalid JSON webhook body") from exc
     return _payment_webhook(request, db)
+
+
+def _process_cryptobot_order(
+    db: Session,
+    settings: Any,
+    order: Order,
+    event: PaymentEvent,
+    claimed_amount: Decimal,
+    invoice_data: dict[str, Any],
+) -> dict:
+    event_id = event.event_id
+    if order.user_id is None:
+        logger.error("cryptobot_order_missing_owner: order_id=%s", order.internal_order_id)
+        event.status = "FAILED_INVALID_OWNER"
+        db.commit()
+        raise HTTPException(status_code=400, detail="Order has no owner")
+
+    payment = order.payment
+    if payment is None or payment.wallet_method != "cryptobot":
+        event.status = "IGNORED_METHOD_MISMATCH"
+        db.commit()
+        return {"ok": True, "ignored": True, "reason": "method_mismatch"}
+
+    invoice_id = invoice_data.get("invoice_id")
+    if not payment.gateway_reference or str(payment.gateway_reference) != str(invoice_id):
+        logger.warning(
+            "cryptobot_order_invoice_mismatch: order_id=%s expected_inv=%s got_inv=%s",
+            order.internal_order_id, payment.gateway_reference, invoice_id,
+        )
+        event.status = "FAILED_INVOICE_MISMATCH"
+        db.commit()
+        raise HTTPException(status_code=400, detail="Invoice ID mismatch for order")
+
+    event.payment_id = payment.id
+
+    if order.status in {OrderStatus.CANCELLED.value, OrderStatus.FAILED.value, OrderStatus.REFUNDED.value}:
+        event.event_type = f"LATE_PAYMENT_ON_{order.status}_ORDER"
+        event.status = "QUARANTINED_LATE_PAYMENT"
+        payment.status = "FAILED"
+        payment.provider_status = f"paid_after_{order.status.lower()}"
+        event.processed_at = datetime.now(UTC)
+        db.add(AuditLog(
+            order_id=order.id,
+            actor_type="cryptobot_webhook",
+            actor_id="cryptobot",
+            event_type="LATE_PAYMENT_QUARANTINED",
+            from_state=order.status,
+            to_state=order.status,
+            details=f"Late payment of {claimed_amount} USDT received on {order.status} order (invoice {invoice_id})",
+        ))
+        db.commit()
+        logger.warning(
+            "cryptobot_webhook_order_terminal_quarantined: order_id=%s status=%s payment_id=%s claimed_amount=%s",
+            order.internal_order_id, order.status, payment.id, claimed_amount,
+        )
+        if getattr(settings, "telegram_bot_token", None) and getattr(settings, "admin_telegram_ids", None):
+            try:
+                from .telegram import TelegramClient
+                client = TelegramClient(settings)
+                alert_text = (
+                    f"⚠️ <b>Late CryptoBot Payment Quarantined</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"Order: <code>{order.internal_order_id}</code>\n"
+                    f"Order Status: <b>{order.status}</b>\n"
+                    f"Amount: <code>{claimed_amount} USDT</code>\n"
+                    f"Invoice ID: <code>{invoice_id}</code>\n\n"
+                    f"<i>Payment quarantined without supplier fulfillment. Please review in admin panel.</i>"
+                )
+                for admin_id in settings.admin_telegram_ids:
+                    try:
+                        client.send_message(admin_id, alert_text)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+        return {"ok": True, "ignored": True, "reason": "order_terminal_quarantined", "event_id": event_id}
+
+    if order.status in {
+        OrderStatus.PAYMENT_CONFIRMED.value,
+        OrderStatus.FULFILLMENT_PENDING.value,
+        OrderStatus.FULFILLMENT_PROCESSING.value,
+        OrderStatus.FULFILLED.value,
+    }:
+        event.status = "PROCESSED_COMPLETED"
+        event.processed_at = datetime.now(UTC)
+        db.commit()
+        return {"ok": True, "duplicate": True, "order_id": order.internal_order_id}
+
+    expected_crypto = payment.crypto_amount
+    if expected_crypto is not None and claimed_amount.quantize(Decimal("0.01")) != expected_crypto.quantize(Decimal("0.01")):
+        logger.warning(
+            "cryptobot_amount_mismatch: order_id=%s expected=%s got=%s",
+            order.internal_order_id, expected_crypto, claimed_amount,
+        )
+        payment.status = "FAILED"
+        payment.provider_status = "failed_amount_mismatch"
+        event.status = "FAILED_AMOUNT_MISMATCH"
+        event.error = f"Crypto amount mismatch: expected={expected_crypto} got={claimed_amount}"
+        # Do not set event.processed_at to avoid poisoning idempotency ledger against recovery
+        db.commit()
+        raise HTTPException(status_code=400, detail="Crypto amount mismatch")
+
+    now = datetime.now(UTC)
+    payment.status = "COMPLETED"
+    payment.provider_status = "paid"
+    payment.raw_response = invoice_data
+
+    if order.status in {OrderStatus.PAYMENT_CREATED.value, OrderStatus.PAYMENT_PENDING.value, OrderStatus.PENDING_PAYMENT.value}:
+        old_status = order.status
+        order.status = OrderStatus.PAYMENT_CONFIRMED.value
+        order.payment_confirmed_at = now
+        db.add(AuditLog(order_id=order.id, actor_type="cryptobot_webhook", actor_id="cryptobot", event_type="PAYMENT_CONFIRMED", from_state=old_status, to_state=order.status))
+
+    if order.status == OrderStatus.PAYMENT_CONFIRMED.value:
+        old_status = order.status
+        order.status = OrderStatus.FULFILLMENT_PENDING.value
+        db.add(AuditLog(order_id=order.id, actor_type="cryptobot_webhook", actor_id="cryptobot", event_type="FULFILLMENT_PENDING", from_state=old_status, to_state=order.status))
+
+    if db.scalar(select(PaymentTransaction).where(PaymentTransaction.payment_id == payment.id)) is None:
+        db.add(PaymentTransaction(
+            order_id=order.id,
+            payment_id=payment.id,
+            amount=payment.amount,
+            payment_fee=order.payment_fee,
+            currency=order.currency,
+            status="COMPLETED",
+            gateway_transaction_id=payment.gateway_transaction_id,
+        ))
+
+    event.event_type = "PAID"
+    event.status = "PROCESSED_COMPLETED"
+    event.processed_at = now
+    db.commit()
+
+    sender = None
+    if settings.telegram_bot_token:
+        from .telegram import TelegramClient
+        sender = TelegramClient(settings)
+    notifications = NotificationService(db, sender)
+    notifications.notify(order, "PAYMENT_CONFIRMED", f"Payment confirmed via CryptoBot (USDT)\n\nOrder: {order.internal_order_id}\nPreparing your product...")
+
+    enqueue_purchase_notification(db, order.id, settings)
+
+    try:
+        from .services.referral_service import ReferralService
+        ReferralService(db, settings).handle_order_completed(order)
+    except Exception:
+        logger.warning("Failed to evaluate referral conversion for order %s", order.id, exc_info=True)
+
+    if getattr(order, "promocode_id", None):
+        try:
+            from .services.promocode_service import PromoCodeService
+            PromoCodeService(db, settings).record_usage(
+                promocode_id=order.promocode_id, user_id=order.user_id,
+                order_id=order.id, discount_amount=order.discount_amount,
+            )
+        except Exception:
+            logger.warning("Failed to record promocode usage for order %s", order.id, exc_info=True)
+
+    return {"ok": True, "duplicate": False, "event_id": event_id, "order_id": order.internal_order_id}
+
+
+def _process_cryptobot_deposit(
+    db: Session,
+    settings: Any,
+    deposit: WalletDeposit,
+    event: PaymentEvent,
+    claimed_amount: Decimal,
+    invoice_data: dict[str, Any],
+) -> dict:
+    from .services.deposit_service import DepositService
+
+    event_id = event.event_id
+    if deposit.customer_id is None or deposit.wallet_id is None:
+        logger.error("cryptobot_deposit_missing_owner: deposit_id=%s", deposit.internal_deposit_id)
+        event.status = "FAILED_INVALID_OWNER"
+        db.commit()
+        raise HTTPException(status_code=400, detail="Deposit has no owner")
+
+    if deposit.wallet is None or deposit.wallet.customer_id != deposit.customer_id:
+        logger.error("cryptobot_deposit_owner_mismatch: deposit=%s cust=%s", deposit.internal_deposit_id, deposit.customer_id)
+        event.status = "FAILED_OWNER_MISMATCH"
+        db.commit()
+        raise HTTPException(status_code=400, detail="Deposit wallet owner mismatch")
+
+    if deposit.wallet_method != "cryptobot":
+        event.status = "IGNORED_METHOD_MISMATCH"
+        db.commit()
+        return {"ok": True, "ignored": True, "reason": "method_mismatch"}
+
+    invoice_id = invoice_data.get("invoice_id")
+    if not deposit.gateway_reference or str(deposit.gateway_reference) != str(invoice_id):
+        logger.warning(
+            "cryptobot_deposit_invoice_mismatch: deposit_id=%s expected_inv=%s got_inv=%s",
+            deposit.internal_deposit_id, deposit.gateway_reference, invoice_id,
+        )
+        event.status = "FAILED_INVOICE_MISMATCH"
+        db.commit()
+        raise HTTPException(status_code=400, detail="Invoice ID mismatch for deposit")
+
+    if deposit.status == "COMPLETED":
+        event.status = "PROCESSED_COMPLETED"
+        event.processed_at = datetime.now(UTC)
+        db.commit()
+        return {"ok": True, "duplicate": True, "event_id": event_id, "deposit_id": deposit.internal_deposit_id}
+
+    if deposit.status in {"CANCELLED", "FAILED"}:
+        event.event_type = "LATE_DEPOSIT_ON_CANCELLED"
+        event.status = "QUARANTINED_LATE_DEPOSIT"
+        deposit.provider_status = f"paid_after_{deposit.status.lower()}"
+        event.processed_at = datetime.now(UTC)
+        db.commit()
+        logger.warning(
+            "cryptobot_webhook_deposit_terminal: deposit_id=%s status=%s claimed_amount=%s",
+            deposit.internal_deposit_id, deposit.status, claimed_amount,
+        )
+        if getattr(settings, "telegram_bot_token", None) and getattr(settings, "admin_telegram_ids", None):
+            try:
+                from .telegram import TelegramClient
+                client = TelegramClient(settings)
+                alert_text = (
+                    f"⚠️ <b>Late CryptoBot Deposit Quarantined</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"Deposit: <code>{deposit.internal_deposit_id}</code>\n"
+                    f"Status: <b>{deposit.status}</b>\n"
+                    f"Amount: <code>{claimed_amount} USDT</code>\n"
+                    f"Invoice ID: <code>{invoice_id}</code>\n\n"
+                    f"<i>Deposit was not credited because status is {deposit.status}. Please review.</i>"
+                )
+                for admin_id in settings.admin_telegram_ids:
+                    try:
+                        client.send_message(admin_id, alert_text)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+        return {"ok": True, "ignored": True, "reason": "deposit_terminal_quarantined", "event_id": event_id}
+
+    expected_crypto = deposit.deposit_amount_crypto
+    if expected_crypto is not None and claimed_amount.quantize(Decimal("0.01")) != expected_crypto.quantize(Decimal("0.01")):
+        logger.warning(
+            "cryptobot_deposit_amount_mismatch: deposit_id=%s expected=%s got=%s",
+            deposit.internal_deposit_id, expected_crypto, claimed_amount,
+        )
+        event.status = "FAILED_AMOUNT_MISMATCH"
+        event.error = f"Crypto amount mismatch: expected={expected_crypto} got={claimed_amount}"
+        # Do not set event.processed_at to avoid poisoning idempotency ledger against recovery
+        db.commit()
+        raise HTTPException(status_code=400, detail="Crypto amount mismatch")
+
+    sender = None
+    if settings.telegram_bot_token:
+        from .telegram import TelegramClient
+        sender = TelegramClient(settings)
+    notifications = NotificationService(db, sender)
+
+    deposit_svc = DepositService(db, settings, notifications)
+    deposit_svc.complete_deposit(deposit, claimed_amount=deposit.amount, event=event)
+    deposit.provider_status = "paid"
+    deposit.raw_response = invoice_data
+    event.event_type = "DEPOSIT_PAID"
+    event.status = "PROCESSED_COMPLETED"
+    event.processed_at = datetime.now(UTC)
+    db.commit()
+
+    return {"ok": True, "duplicate": False, "event_id": event_id, "deposit_id": deposit.internal_deposit_id}
+
+
+def _cryptobot_webhook(request: Request, db: Session, settings: Settings | None = None) -> dict:
+    if settings is None:
+        settings = get_settings()
+    from .providers.cryptobot import CryptoBotProvider
+
+    provider = CryptoBotProvider(settings)
+    raw = getattr(request.state, "raw_body", None)
+    if raw is None:
+        raise HTTPException(status_code=400, detail="Webhook raw body was not loaded")
+
+    signature = request.headers.get("crypto-pay-api-signature")
+    if not signature:
+        logger.warning("cryptobot_webhook_missing_signature")
+        raise HTTPException(status_code=401, detail="Missing webhook signature")
+
+    if not provider.verify_webhook_signature(raw, signature):
+        logger.warning("cryptobot_webhook_invalid_signature")
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
+    payload = getattr(request.state, "webhook_payload", None)
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid webhook payload")
+
+    update_type = payload.get("update_type")
+    invoice_data = payload.get("payload")
+    if not isinstance(invoice_data, dict):
+        return {"ok": True, "ignored": True}
+
+    if update_type != "invoice_paid":
+        return {"ok": True, "ignored": True, "reason": f"unhandled_update_type_{update_type}"}
+
+    invoice_id = invoice_data.get("invoice_id")
+    if not invoice_id:
+        raise HTTPException(status_code=400, detail="Missing invoice_id in webhook payload")
+
+    claimed_status = (invoice_data.get("status") or "").lower()
+    claimed_asset = (invoice_data.get("asset") or invoice_data.get("paid_asset") or "").upper()
+    claimed_amount_str = invoice_data.get("amount") or invoice_data.get("paid_amount")
+    custom_payload = str(invoice_data.get("payload") or "").strip()
+
+    event_id = f"cryptobot_{invoice_id}_{payload.get('update_id', 'paid')}"
+
+    # Idempotency check via PaymentEvent: only completed events short-circuit
+    event = db.scalar(select(PaymentEvent).where(PaymentEvent.event_id == event_id))
+    if event and event.status in {"PROCESSED_COMPLETED", "PAID"}:
+        return {"ok": True, "duplicate": True, "event_id": event_id}
+
+    if event is None:
+        event = PaymentEvent(
+            event_id=event_id,
+            event_type="cryptobot.invoice_paid",
+            status="RECEIVED",
+            payload=payload,
+            gateway_transaction_id=str(invoice_id),
+            gateway_reference=str(invoice_id),
+        )
+        db.add(event)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            event = db.scalar(select(PaymentEvent).where(PaymentEvent.event_id == event_id))
+            if event and event.status in {"PROCESSED_COMPLETED", "PAID"}:
+                return {"ok": True, "duplicate": True, "event_id": event_id}
+
+    if claimed_status != "paid":
+        event.status = "IGNORED_UNSUPPORTED_STATUS"
+        db.commit()
+        return {"ok": True, "ignored": True, "reason": f"status_{claimed_status}"}
+
+    if claimed_asset != "USDT":
+        event.status = "FAILED_UNSUPPORTED_ASSET"
+        db.commit()
+        return {"ok": True, "ignored": True, "reason": "unsupported_asset"}
+
+    try:
+        claimed_amount = Decimal(str(claimed_amount_str))
+    except Exception:
+        event.status = "FAILED_INVALID_AMOUNT"
+        db.commit()
+        raise HTTPException(status_code=400, detail="Invalid crypto amount in webhook")
+
+    # Routing: Order vs Deposit
+    if custom_payload.startswith("deposit:"):
+        dep_id = custom_payload[len("deposit:"):].strip()
+        deposit = db.scalar(
+            select(WalletDeposit).where(WalletDeposit.internal_deposit_id == dep_id).with_for_update()
+        )
+        if deposit is None:
+            deposit = db.scalar(
+                select(WalletDeposit).where(WalletDeposit.gateway_reference == str(invoice_id)).with_for_update()
+            )
+        if deposit is None:
+            event.status = "IGNORED_UNKNOWN_DEPOSIT"
+            db.commit()
+            return {"ok": True, "ignored": True, "reason": "deposit_not_found"}
+
+        return _process_cryptobot_deposit(db, settings, deposit, event, claimed_amount, invoice_data)
+
+    elif custom_payload.startswith("order:"):
+        ord_ref = custom_payload[len("order:"):].strip()
+        order = db.scalar(
+            select(Order).where(Order.internal_order_id == ord_ref).with_for_update()
+        )
+        if order is None:
+            payment = db.scalar(
+                select(Payment).where(Payment.gateway_reference == str(invoice_id)).with_for_update()
+            )
+            if payment:
+                order = db.scalar(select(Order).where(Order.id == payment.order_id).with_for_update())
+
+        if order is None or order.payment is None:
+            event.status = "IGNORED_UNKNOWN_ORDER"
+            db.commit()
+            return {"ok": True, "ignored": True, "reason": "order_not_found"}
+
+        return _process_cryptobot_order(db, settings, order, event, claimed_amount, invoice_data)
+
+    else:
+        # Fallback by invoice_id reference
+        payment = db.scalar(
+            select(Payment).where(Payment.gateway_reference == str(invoice_id)).with_for_update()
+        )
+        if payment:
+            order = db.scalar(select(Order).where(Order.id == payment.order_id).with_for_update())
+            if order:
+                return _process_cryptobot_order(db, settings, order, event, claimed_amount, invoice_data)
+
+        deposit = db.scalar(
+            select(WalletDeposit).where(WalletDeposit.gateway_reference == str(invoice_id)).with_for_update()
+        )
+        if deposit:
+            return _process_cryptobot_deposit(db, settings, deposit, event, claimed_amount, invoice_data)
+
+        event.status = "IGNORED_UNKNOWN_REFERENCE"
+        db.commit()
+        return {"ok": True, "ignored": True, "reason": "reference_not_found"}
+
+
+@router.post("/api/v1/webhooks/cryptobot")
+@router.post("/webhooks/cryptobot")
+async def cryptobot_webhook(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(get_settings)) -> dict:
+    try:
+        raw = await request.body()
+        request.state.raw_body = raw
+        request.state.webhook_payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON webhook body") from exc
+    return _cryptobot_webhook(request, db, settings)
 
 
 @admin_router.get("/products", response_model=list[ProductResponse])

@@ -901,6 +901,7 @@ class CatalogService:
             "override_active": product.customer_price_override_egp is not None,
             "store_visible": product.store_visible,
             "supplier_available": product.availability,
+            "manual_usdt_price": product.manual_usdt_price,
         }
 
     def set_product_visibility(

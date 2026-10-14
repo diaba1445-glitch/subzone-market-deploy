@@ -162,6 +162,10 @@ class Product(Base):
     # Non-NULL → use this value as the final customer price.
     # MUST still pass profitability validation. Cannot be set below MIN_PROFIT threshold.
     customer_price_override_egp: Mapped[Decimal | None] = mapped_column(money, nullable=True)
+    # manual_usdt_price: optional admin override for CryptoBot checkout.
+    # NULL     → dynamic calculation based on customer_price / effective_usd_to_egp_rate.
+    # Non-NULL → fixed price in USDT charged at CryptoBot checkout.
+    manual_usdt_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     currency: Mapped[str] = mapped_column(String(3), default="EGP", nullable=False)
     availability: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     # store_visible: admin-controlled visibility in customer store.
@@ -526,7 +530,11 @@ class Payment(Base):
     amount: Mapped[Decimal] = mapped_column(money, nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     wallet_method: Mapped[str] = mapped_column(String(20), nullable=False)
-    wallet_number_last4: Mapped[str] = mapped_column(String(4), nullable=False)
+    wallet_number_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    crypto_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    crypto_currency: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    exchange_rate_snapshot: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    rate_source: Mapped[str | None] = mapped_column(String(32), nullable=True)
     provider_transaction_id: Mapped[str | None] = mapped_column(String(255))
     provider_status: Mapped[str | None] = mapped_column(String(40))
     raw_response: Mapped[dict | None] = mapped_column(JSON)
@@ -744,6 +752,14 @@ class PricingSettings(Base):
     estimated_gateway_fee_percent: Mapped[Decimal] = mapped_column(money, nullable=False)
     # Risk reserve in EGP added per unit to protect against price drift and losses.
     risk_reserve_egp: Mapped[Decimal] = mapped_column(money, nullable=False, default=0)
+
+    # USD/EGP exchange rate engine fields
+    manual_usd_to_egp_rate: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    live_usd_to_egp_rate: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    rate_mode: Mapped[str] = mapped_column(String(20), default="MANUAL", server_default="MANUAL", nullable=False)
+    admin_spread_egp: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), server_default="0.00", nullable=False)
+    live_rate_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    live_rate_source: Mapped[str | None] = mapped_column(String(50), nullable=True)
 
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
     # Telegram user ID of the admin who made the last change, stored as a string.
@@ -2306,7 +2322,7 @@ class WalletDeposit(Base):
             name="chk_deposit_status_valid",
         ),
         CheckConstraint(
-            "wallet_method IN ('vf_cash', 'or_cash', 'et_cash')",
+            "wallet_method IN ('vf_cash', 'or_cash', 'et_cash', 'cryptobot')",
             name="chk_deposit_wallet_method",
         ),
         UniqueConstraint("internal_deposit_id", name="uq_deposit_internal_id"),
@@ -2338,7 +2354,11 @@ class WalletDeposit(Base):
     currency: Mapped[str] = mapped_column(String(3), default="EGP", server_default="EGP", nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="PENDING", server_default="PENDING", nullable=False)
     wallet_method: Mapped[str] = mapped_column(String(20), nullable=False)
-    wallet_number_last4: Mapped[str] = mapped_column(String(4), nullable=False)
+    wallet_number_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    deposit_amount_crypto: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    crypto_asset: Mapped[str | None] = mapped_column(String(10), default="USDT", server_default="USDT", nullable=True)
+    exchange_rate_snapshot: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    rate_source: Mapped[str | None] = mapped_column(String(32), nullable=True)
     gateway_transaction_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     gateway_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
     provider_status: Mapped[str | None] = mapped_column(String(40), nullable=True)
@@ -2353,6 +2373,22 @@ class WalletDeposit(Base):
     customer: Mapped["User"] = relationship(back_populates="deposits")
     wallet: Mapped["UserWallet"] = relationship(back_populates="deposits")
     wallet_tx: Mapped["WalletTransaction | None"] = relationship()
+
+    @property
+    def crypto_amount(self) -> Decimal | None:
+        return self.deposit_amount_crypto
+
+    @crypto_amount.setter
+    def crypto_amount(self, value: Decimal | None) -> None:
+        self.deposit_amount_crypto = value
+
+    @property
+    def crypto_currency(self) -> str | None:
+        return self.crypto_asset
+
+    @crypto_currency.setter
+    def crypto_currency(self, value: str | None) -> None:
+        self.crypto_asset = value
 
 
 # ---------------------------------------------------------------------------

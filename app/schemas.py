@@ -355,6 +355,14 @@ class AdminPricingSettingsResponse(BaseModel):
     source: str  # "database" | "env_defaults"
     updated_at: datetime | None = None
     updated_by: str | None = None
+    manual_usd_to_egp_rate: Decimal | None = None
+    live_usd_to_egp_rate: Decimal | None = None
+    rate_mode: str = "MANUAL"
+    admin_spread_egp: Decimal = Decimal("0.00")
+    effective_usd_to_egp_rate: Decimal | None = None
+    live_rate_updated_at: datetime | None = None
+    live_rate_source: str | None = None
+    cryptobot_enabled: bool = False
 
 
 class AdminPricingSettingsUpdateRequest(BaseModel):
@@ -363,6 +371,9 @@ class AdminPricingSettingsUpdateRequest(BaseModel):
     min_profit_egp: Decimal | None = Field(default=None, ge=0)
     gateway_fee_percent: Decimal | None = Field(default=None, ge=0, le=Decimal("99.99"))
     risk_reserve_egp: Decimal | None = Field(default=None, ge=0)
+    manual_usd_to_egp_rate: Decimal | None = Field(default=None, gt=0)
+    rate_mode: str | None = Field(default=None)
+    admin_spread_egp: Decimal | None = Field(default=None)
 
 
 class AdminProductPriceBreakdownResponse(BaseModel):
@@ -383,6 +394,7 @@ class AdminProductPriceBreakdownResponse(BaseModel):
     override_active: bool
     store_visible: bool
     supplier_available: bool
+    manual_usdt_price: Decimal | None = None
 
 
 class AdminProductPriceOverrideRequest(BaseModel):
@@ -392,6 +404,8 @@ class AdminProductPriceOverrideRequest(BaseModel):
     - Set override_price_egp to null to clear the override and revert to suggested price.
     """
     override_price_egp: Decimal | None = Field(default=None, gt=0)
+    manual_usdt_price: Decimal | None = Field(default=None, gt=0)
+    clear_manual_usdt_price: bool = False
 
 
 # ---------------------------------------------------------------------------

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import threading
 import uuid
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 
 logger = logging.getLogger(__name__)
 
@@ -389,8 +390,10 @@ class OrderService:
         return session
 
     def set_checkout_payment_details(self, session_id: str, method: str) -> CheckoutSession:
-        if method not in {"vf_cash", "or_cash", "et_cash", "subzone_wallet"}:
+        if method not in {"vf_cash", "or_cash", "et_cash", "subzone_wallet", "cryptobot"}:
             raise CheckoutError("Unsupported wallet method")
+        if method == "cryptobot" and (not self.settings.cryptobot_enabled or not self.settings.cryptobot_is_configured()):
+            raise CheckoutError("CryptoBot payments are currently disabled.")
         session = self.db.get(CheckoutSession, session_id)
         if session is None or session.state != "ACTIVE" or _is_expired(session.expires_at):
             raise CheckoutError("Checkout session expired; please start again")
@@ -649,8 +652,9 @@ class OrderService:
             raise CheckoutError("Checkout session expired; please start again")
         if not session.wallet_method:
             raise CheckoutError("Choose a wallet and enter its number first")
-        if not re.fullmatch(r"\d{11}", wallet_number):
-            raise CheckoutError("Wallet number must be 11 digits")
+        if session.wallet_method != "cryptobot":
+            if not wallet_number or not re.fullmatch(r"\d{11}", wallet_number):
+                raise CheckoutError("Wallet number must be 11 digits")
         product = self.db.get(Product, session.product_id)
         if product is None or not product.is_active or not product.availability:
             raise CheckoutError("This product is currently unavailable")
@@ -753,13 +757,14 @@ class OrderService:
         )
         self.db.add(order)
         self.db.flush()
+        last4 = wallet_number[-4:] if wallet_number and len(wallet_number) >= 4 else None
         self.db.add(Payment(
             order_id=order.id,
             idempotency_key=order.internal_order_id,
             amount=final_customer_amount,
             currency=product.currency,
             wallet_method=session.wallet_method,
-            wallet_number_last4=wallet_number[-4:],
+            wallet_number_last4=last4,
             status="PENDING",
         ))
         session.state = "ORDER_CREATED"
@@ -774,18 +779,36 @@ class OrderService:
         log_event(__import__("logging").getLogger(__name__), "ORDER_CREATED", order_id=order.internal_order_id, telegram_user_id=user.telegram_user_id)
         return order
 
-    def create_payment_request(self, order_id: int, wallet_number: str, provider: PaymentProvider) -> tuple[Order, Payment, str]:
+    def create_payment_request(self, order_id: int, wallet_number: str, provider: PaymentProvider | Any) -> tuple[Order, Payment, str]:
         return self._create_payment_request(order_id, wallet_number, provider)
 
-    def _create_payment_request(self, order_id: int, wallet_number: str, provider: PaymentProvider) -> tuple[Order, Payment, str]:
-        if not re.fullmatch(r"\d{11}", wallet_number):
-            raise CheckoutError("Wallet number must be 11 digits")
+    def _create_payment_request(self, order_id: int, wallet_number: str, provider: PaymentProvider | Any) -> tuple[Order, Payment, str]:
         order = self.db.scalar(select(Order).where(Order.id == order_id).with_for_update())
         if order is None or order.payment is None:
             raise CheckoutError("Order/payment not found")
+        if order.status in {
+            OrderStatus.CANCELLED.value,
+            OrderStatus.FAILED.value,
+            OrderStatus.REFUNDED.value,
+            OrderStatus.PAYMENT_CONFIRMED.value,
+            OrderStatus.FULFILLMENT_PENDING.value,
+            OrderStatus.FULFILLMENT_PROCESSING.value,
+            OrderStatus.FULFILLED.value,
+        }:
+            raise CheckoutError(f"Cannot initiate payment for order in status {order.status}.")
         payment = order.payment
         if payment.gateway_transaction_id:
+            if payment.wallet_method == "cryptobot" and payment.raw_response:
+                pay_url = payment.raw_response.get("bot_invoice_url") or payment.raw_response.get("pay_url")
+                if pay_url:
+                    return order, payment, pay_url
             return order, payment, "Payment request already created. Await confirmation."
+
+        if payment.wallet_method == "cryptobot":
+            return self._create_cryptobot_payment_request(order, payment, provider)
+
+        if not re.fullmatch(r"\d{11}", wallet_number):
+            raise CheckoutError("Wallet number must be 11 digits")
         if payment.amount < self.settings.payment_gateway_min_amount or payment.amount > self.settings.payment_gateway_max_amount:
             raise CheckoutError(f"Payment amount must be between {self.settings.payment_gateway_min_amount} and {self.settings.payment_gateway_max_amount} {payment.currency}")
         if order.status == OrderStatus.PENDING_PAYMENT.value:
@@ -811,6 +834,89 @@ class OrderService:
             # Log the full error internally for operators.
             __import__("logging").getLogger(__name__).error(
                 "payment_request_failed: order_id=%s error=%s", order_id, exc, exc_info=True
+            )
+            order.failure_reason = "Payment initiation failed. Please try again or contact support."
+            if order.status in {OrderStatus.PAYMENT_CREATED.value, OrderStatus.PENDING_PAYMENT.value}:
+                self._transition(order, OrderStatus.FAILED, "system", "PAYMENT_CREATED")
+            self.db.commit()
+            raise
+
+    def _create_cryptobot_payment_request(
+        self,
+        order: Order,
+        payment: Payment,
+        provider: Any,
+    ) -> tuple[Order, Payment, str]:
+        if not self.settings.cryptobot_enabled or not self.settings.cryptobot_is_configured():
+            raise CheckoutError("CryptoBot payment gateway is currently disabled.")
+
+        product = order.product
+        pricing_svc = PricingSettingsService(self.db)
+        effective_fx = pricing_svc.get_effective_fx_rate(self.settings)
+
+        if product and product.manual_usdt_price is not None and product.manual_usdt_price > Decimal("0"):
+            crypto_amount = money(product.manual_usdt_price * Decimal(str(order.quantity)))
+            rate_source = "PRODUCT_USDT_OVERRIDE"
+            rate_snapshot = effective_fx
+        else:
+            if effective_fx is None:
+                raise CheckoutError(
+                    "USDT pricing is currently unavailable. Please configure an exchange rate or choose another payment method."
+                )
+            crypto_amount = (payment.amount / effective_fx).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
+            row = pricing_svc.get_current()
+            mode = (row.rate_mode if row else "MANUAL").upper()
+            rate_source = f"{mode}_PINNED"
+            rate_snapshot = effective_fx
+
+        if order.status == OrderStatus.PENDING_PAYMENT.value:
+            self._transition(order, OrderStatus.PAYMENT_CREATED, "system", "PAYMENT_CREATED")
+
+        try:
+            from ..providers.cryptobot import CryptoBotProvider
+            cb_client = provider if hasattr(provider, "create_invoice") else CryptoBotProvider(self.settings)
+
+            invoice = None
+            # Check for existing active invoice with matching payload to avoid duplicates on timeout/retry
+            if hasattr(cb_client, "get_invoices"):
+                try:
+                    active_invs = cb_client.get_invoices(status="active", count=50)
+                    exp_payload = f"order:{order.internal_order_id}"
+                    for inv in active_invs:
+                        if inv.payload == exp_payload and inv.asset == "USDT" and inv.amount == crypto_amount:
+                            invoice = inv
+                            break
+                except Exception as query_exc:
+                    logger.warning("Could not query active invoices for order %s: %s", order.internal_order_id, query_exc)
+
+            if invoice is None:
+                invoice = cb_client.create_invoice(
+                    amount=crypto_amount,
+                    asset="USDT",
+                    description=f"Subzone order {order.internal_order_id}",
+                    payload=f"order:{order.internal_order_id}",
+                )
+
+            payment.crypto_amount = crypto_amount
+            payment.crypto_currency = "USDT"
+            payment.exchange_rate_snapshot = rate_snapshot
+            payment.rate_source = rate_source
+            payment.gateway_transaction_id = str(invoice.invoice_id)
+            payment.gateway_reference = str(invoice.invoice_id)
+            payment.provider_status = invoice.status
+            payment.raw_response = invoice.raw
+            payment.status = "PENDING"
+
+            target = OrderStatus.PAYMENT_PENDING
+            if order.status != target.value:
+                self._transition(order, target, "system", "PAYMENT_CREATED")
+
+            self.db.commit()
+            pay_link = invoice.bot_invoice_url or invoice.pay_url
+            return order, payment, pay_link
+        except Exception as exc:
+            __import__("logging").getLogger(__name__).error(
+                "cryptobot_payment_request_failed: order_id=%s error=%s", order.id, exc, exc_info=True
             )
             order.failure_reason = "Payment initiation failed. Please try again or contact support."
             if order.status in {OrderStatus.PAYMENT_CREATED.value, OrderStatus.PENDING_PAYMENT.value}:

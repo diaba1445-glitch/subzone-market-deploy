@@ -265,7 +265,12 @@ async def request_rate_limit(request: Request, call_next):
             return JSONResponse(status_code=429, content={"detail": "Admin rate limit exceeded"})
 
     # --- Tier 3: Payment webhooks are signature-verified; skip rate limiting ---
-    elif path in {"/webhooks/payment", "/api/webhooks/payment"}:
+    elif path in {
+        "/webhooks/payment",
+        "/api/webhooks/payment",
+        "/api/v1/webhooks/cryptobot",
+        "/webhooks/cryptobot",
+    }:
         pass
 
     # --- Tier 4: Telegram Mini App market routes ---

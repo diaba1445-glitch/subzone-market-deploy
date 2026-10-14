@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from ..admin_dependencies import get_current_admin
 from ..config import Settings, get_settings
 from ..db import get_db
-from ..models import AdminUser
+from ..models import AdminUser, Product
 from ..pricing import money
 from ..schemas import (
     AdminProductPriceBreakdownResponse,
@@ -44,6 +44,7 @@ def get_pricing_settings(
     svc = PricingSettingsService(db)
     row = svc.get_current()
     effective = svc.get_effective(settings)
+    effective_fx = svc.get_effective_fx_rate(settings)
 
     return AdminPricingSettingsResponse(
         default_markup_percent=effective.markup_value,
@@ -53,6 +54,14 @@ def get_pricing_settings(
         source=effective.source,
         updated_at=row.updated_at if row else None,
         updated_by=row.updated_by if row else None,
+        manual_usd_to_egp_rate=row.manual_usd_to_egp_rate if row else None,
+        live_usd_to_egp_rate=row.live_usd_to_egp_rate if row else None,
+        rate_mode=row.rate_mode if row else "MANUAL",
+        admin_spread_egp=row.admin_spread_egp if (row and row.admin_spread_egp is not None) else Decimal("0.00"),
+        effective_usd_to_egp_rate=effective_fx,
+        live_rate_updated_at=row.live_rate_updated_at if row else None,
+        live_rate_source=row.live_rate_source if row else None,
+        cryptobot_enabled=bool(settings.cryptobot_enabled and settings.cryptobot_api_token),
     )
 
 
@@ -69,8 +78,9 @@ def update_pricing_settings(
     Reuses PricingSettingsService which validates numeric bounds and
     records a legacy AuditLog entry per changed field.
     """
-    # Require at least one field
-    if all(v is None for v in [body.markup_percent, body.min_profit_egp, body.gateway_fee_percent, body.risk_reserve_egp]):
+    fx_fields = [body.manual_usd_to_egp_rate, body.rate_mode, body.admin_spread_egp]
+    pricing_fields = [body.markup_percent, body.min_profit_egp, body.gateway_fee_percent, body.risk_reserve_egp]
+    if all(v is None for v in pricing_fields + fx_fields):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="At least one pricing field must be provided.",
@@ -88,6 +98,9 @@ def update_pricing_settings(
             min_profit_egp=body.min_profit_egp,
             gateway_fee_percent=body.gateway_fee_percent,
             risk_reserve_egp=body.risk_reserve_egp,
+            manual_usd_to_egp_rate=body.manual_usd_to_egp_rate,
+            rate_mode=body.rate_mode,
+            admin_spread_egp=body.admin_spread_egp,
             settings=settings,
         )
     except ValueError as exc:
@@ -97,6 +110,7 @@ def update_pricing_settings(
         )
 
     new_effective = svc.get_effective(settings)
+    effective_fx = svc.get_effective_fx_rate(settings)
 
     # Phase 1 admin audit log (in addition to the legacy AuditLog from PricingSettingsService)
     log_admin_audit(
@@ -130,7 +144,34 @@ def update_pricing_settings(
         source=new_effective.source,
         updated_at=row.updated_at,
         updated_by=row.updated_by,
+        manual_usd_to_egp_rate=row.manual_usd_to_egp_rate,
+        live_usd_to_egp_rate=row.live_usd_to_egp_rate,
+        rate_mode=row.rate_mode,
+        admin_spread_egp=row.admin_spread_egp if row.admin_spread_egp is not None else Decimal("0.00"),
+        effective_usd_to_egp_rate=effective_fx,
+        live_rate_updated_at=row.live_rate_updated_at,
+        live_rate_source=row.live_rate_source,
+        cryptobot_enabled=bool(settings.cryptobot_enabled and settings.cryptobot_api_token),
     )
+
+
+@router.post("/settings/refresh-fx", response_model=AdminPricingSettingsResponse, summary="Refresh live USD/EGP FX rate")
+def refresh_pricing_fx(
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> AdminPricingSettingsResponse:
+    from ..services.exchange_rate_service import ExchangeRateService
+    fx_svc = ExchangeRateService(db, settings)
+    try:
+        refreshed_rate = fx_svc.refresh_live_rate(admin_telegram_id=admin.id if admin.id else 0)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"error": "FX_REFRESH_FAILED", "message": str(exc)},
+        )
+    return get_pricing_settings(db=db, admin=admin, settings=settings)
 
 
 @router.post("/settings/reset", status_code=status.HTTP_200_OK, summary="Reset pricing settings to .env defaults")
@@ -174,6 +215,14 @@ def reset_pricing_settings(
         source=new_effective.source,
         updated_at=None,
         updated_by=None,
+        manual_usd_to_egp_rate=None,
+        live_usd_to_egp_rate=None,
+        rate_mode="MANUAL",
+        admin_spread_egp=Decimal("0.00"),
+        effective_usd_to_egp_rate=None,
+        live_rate_updated_at=None,
+        live_rate_source=None,
+        cryptobot_enabled=bool(settings.cryptobot_enabled and settings.cryptobot_api_token),
     )
 
 
@@ -208,6 +257,7 @@ def set_product_price_override(
     - Set override_price_egp to a value to apply a manual override.
     - Set override_price_egp to null to clear the override and revert to the
       pricing-engine suggested price.
+    - Set manual_usdt_price to override USDT price for CryptoBot checkout.
 
     The backend validates profitability using the canonical pricing formula
     (supplier_cost + gateway_fee + risk_reserve + min_profit <= override_price).
@@ -224,24 +274,36 @@ def set_product_price_override(
 
     old_price = old_breakdown.get("final_customer_price_egp")
 
-    if body.override_price_egp is None:
-        # Clear override
-        try:
-            catalog_svc.clear_price_override(product_id)
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
-    else:
-        # Set override â€” validates profitability server-side
-        try:
-            _product, _bd = catalog_svc.set_price_override(product_id, money(body.override_price_egp))
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail={
-                    "error": "MINIMUM_PROFIT_VIOLATION",
-                    "message": str(exc),
-                },
-            )
+    prod = db.get(Product, product_id)
+    if prod is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Product {product_id} not found")
+
+    if body.clear_manual_usdt_price:
+        prod.manual_usdt_price = None
+        db.commit()
+    elif body.manual_usdt_price is not None:
+        prod.manual_usdt_price = money(body.manual_usdt_price)
+        db.commit()
+
+    if "override_price_egp" in body.model_fields_set:
+        if body.override_price_egp is None:
+            # Clear override
+            try:
+                catalog_svc.clear_price_override(product_id)
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+        else:
+            # Set override — validates profitability server-side
+            try:
+                _product, _bd = catalog_svc.set_price_override(product_id, money(body.override_price_egp))
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail={
+                        "error": "MINIMUM_PROFIT_VIOLATION",
+                        "message": str(exc),
+                    },
+                )
 
     new_breakdown = catalog_svc.get_price_breakdown_for_admin(product_id)
     new_price = new_breakdown.get("final_customer_price_egp")

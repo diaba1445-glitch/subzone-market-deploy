@@ -134,6 +134,7 @@ class PricingSettingsService:
         """Return a human-readable dict of effective pricing for admin display."""
         ep = self.get_effective(settings)
         db_row = self.get_current()
+        effective_fx = self.get_effective_fx_rate(settings)
         return {
             "source": ep.source,
             "markup_type": ep.markup_type,
@@ -141,9 +142,97 @@ class PricingSettingsService:
             "min_profit_egp": ep.min_profit,
             "estimated_gateway_fee_percent": ep.gateway_fee_percent,
             "risk_reserve_egp": ep.risk_reserve,
+            "manual_usd_to_egp_rate": db_row.manual_usd_to_egp_rate if db_row else None,
+            "live_usd_to_egp_rate": db_row.live_usd_to_egp_rate if db_row else None,
+            "rate_mode": db_row.rate_mode if db_row else "MANUAL",
+            "admin_spread_egp": db_row.admin_spread_egp if db_row else Decimal("0.00"),
+            "effective_fx_rate": effective_fx,
+            "fx_available": effective_fx is not None,
+            "live_rate_updated_at": db_row.live_rate_updated_at if db_row else None,
+            "live_rate_source": db_row.live_rate_source if db_row else None,
             "last_updated_at": db_row.updated_at if db_row else None,
             "last_updated_by": db_row.updated_by if db_row else "system (env defaults)",
         }
+
+    # ------------------------------------------------------------------
+    # Exchange rate engine
+    # ------------------------------------------------------------------
+
+    def get_effective_fx_rate(self, settings: Settings | None = None) -> Decimal | None:
+        """Return the effective USD/EGP exchange rate for pricing and conversions.
+
+        Rules:
+          - If row is absent: return None (fail closed).
+          - If rate_mode == 'MANUAL':
+              Return manual_usd_to_egp_rate if positive, finite Decimal.
+              Return None if missing, zero, negative, malformed, or non-finite.
+          - If rate_mode == 'AUTO_LIVE':
+              Check live_usd_to_egp_rate and live_rate_updated_at.
+              If either is missing, return None (fail closed).
+              If rate is not positive or not finite, return None.
+              Check staleness: if older than fx_stale_threshold_hours (default 4h),
+              return None (stale feed - fail closed).
+              Check bounds: if settings provided and rate outside [fx_rate_min_egp, fx_rate_max_egp],
+              return None (sanity check - fail closed).
+              Compute effective = live_rate + admin_spread_egp.
+              Return money(effective) if > 0 and finite, else None.
+          - Any other mode: return None.
+        """
+        row = self.get_current()
+        if row is None:
+            return None
+
+        mode = (row.rate_mode or "MANUAL").upper()
+        if mode == "MANUAL":
+            rate = row.manual_usd_to_egp_rate
+            if rate is None:
+                return None
+            try:
+                dec = Decimal(str(rate))
+                if dec <= Decimal("0") or not dec.is_finite():
+                    return None
+                return money(dec)
+            except Exception:
+                return None
+
+        elif mode == "AUTO_LIVE":
+            live_rate = row.live_usd_to_egp_rate
+            updated_at = row.live_rate_updated_at
+            if live_rate is None or updated_at is None:
+                return None
+
+            try:
+                live_dec = Decimal(str(live_rate))
+                if live_dec <= Decimal("0") or not live_dec.is_finite():
+                    return None
+            except Exception:
+                return None
+
+            # Staleness check
+            now = datetime.now(UTC)
+            updated_utc = updated_at if updated_at.tzinfo else updated_at.replace(tzinfo=UTC)
+            stale_threshold_hours = settings.fx_stale_threshold_hours if settings else 4
+            age_seconds = (now - updated_utc).total_seconds()
+            if age_seconds < 0 or age_seconds > (stale_threshold_hours * 3600):
+                return None
+
+            # Sanity bounds check
+            if settings is not None:
+                if live_dec < settings.fx_rate_min_egp or live_dec > settings.fx_rate_max_egp:
+                    return None
+
+            spread = Decimal(str(row.admin_spread_egp or "0.00"))
+            effective = live_dec + spread
+            if effective <= Decimal("0") or not effective.is_finite():
+                return None
+            return money(effective)
+
+        return None
+
+    def is_cryptobot_pricing_available(self, settings: Settings | None = None) -> bool:
+        """Return True if an effective exchange rate is currently configured and valid."""
+        return self.get_effective_fx_rate(settings=settings) is not None
+
 
     # ------------------------------------------------------------------
     # Write (admin only — caller must verify admin identity before calling)
@@ -157,6 +246,11 @@ class PricingSettingsService:
         min_profit_egp: Decimal | None = None,
         gateway_fee_percent: Decimal | None = None,
         risk_reserve_egp: Decimal | None = None,
+        manual_usd_to_egp_rate: Decimal | None = None,
+        live_usd_to_egp_rate: Decimal | None = None,
+        rate_mode: str | None = None,
+        admin_spread_egp: Decimal | None = None,
+        live_rate_source: str | None = None,
         settings: Settings | None = None,
     ) -> PricingSettings:
         """Update one or more global pricing settings.
@@ -190,6 +284,16 @@ class PricingSettingsService:
             _validate_range(gateway_fee_percent, _FEE_MIN, _FEE_MAX, "gateway_fee_percent")
         if risk_reserve_egp is not None:
             _validate_range(risk_reserve_egp, _RESERVE_MIN, _RESERVE_MAX, "risk_reserve_egp")
+        if manual_usd_to_egp_rate is not None:
+            if manual_usd_to_egp_rate <= Decimal("0") or not manual_usd_to_egp_rate.is_finite():
+                raise ValueError(f"manual_usd_to_egp_rate must be positive and finite (got {manual_usd_to_egp_rate})")
+        if rate_mode is not None:
+            clean_mode = rate_mode.strip().upper()
+            if clean_mode not in {"MANUAL", "AUTO_LIVE"}:
+                raise ValueError(f"rate_mode must be 'MANUAL' or 'AUTO_LIVE' (got {rate_mode})")
+        if admin_spread_egp is not None:
+            if not admin_spread_egp.is_finite():
+                raise ValueError("admin_spread_egp must be finite")
 
         now = datetime.now(UTC)
         admin_str = str(admin_telegram_id)
@@ -230,6 +334,26 @@ class PricingSettingsService:
                 old = row.risk_reserve_egp
                 row.risk_reserve_egp = money(risk_reserve_egp)
                 changes.append({"field": "risk_reserve_egp", "old": str(old), "new": str(money(risk_reserve_egp))})
+            if manual_usd_to_egp_rate is not None:
+                old = row.manual_usd_to_egp_rate
+                row.manual_usd_to_egp_rate = money(manual_usd_to_egp_rate)
+                changes.append({"field": "manual_usd_to_egp_rate", "old": str(old) if old else None, "new": str(money(manual_usd_to_egp_rate))})
+            if live_usd_to_egp_rate is not None:
+                old = row.live_usd_to_egp_rate
+                row.live_usd_to_egp_rate = money(live_usd_to_egp_rate)
+                row.live_rate_updated_at = now
+                changes.append({"field": "live_usd_to_egp_rate", "old": str(old) if old else None, "new": str(money(live_usd_to_egp_rate))})
+            if rate_mode is not None:
+                clean_mode = rate_mode.strip().upper()
+                old = row.rate_mode
+                row.rate_mode = clean_mode
+                changes.append({"field": "rate_mode", "old": old, "new": clean_mode})
+            if admin_spread_egp is not None:
+                old = row.admin_spread_egp
+                row.admin_spread_egp = money(admin_spread_egp)
+                changes.append({"field": "admin_spread_egp", "old": str(old) if old else None, "new": str(money(admin_spread_egp))})
+            if live_rate_source is not None:
+                row.live_rate_source = live_rate_source
             row.updated_at = now
             row.updated_by = admin_str
 

@@ -201,7 +201,7 @@ class PromoValidateResponse(BaseModel):
 class MarketCheckoutRequest(BaseModel):
     product_id: int
     quantity: int = Field(default=1, ge=1, le=100)
-    wallet_method: str = Field(..., pattern=r"^(vf_cash|or_cash|et_cash|subzone_wallet)$")
+    wallet_method: str = Field(..., pattern=r"^(vf_cash|or_cash|et_cash|subzone_wallet|cryptobot)$")
     wallet_number: str | None = None
     promocode: str | None = None
     collected_inputs: dict[str, Any] = Field(default_factory=dict)
@@ -210,7 +210,7 @@ class MarketCheckoutRequest(BaseModel):
     @classmethod
     def validate_wallet_number(cls, v: str | None, info: ValidationInfo) -> str | None:
         wallet_method = info.data.get("wallet_method")
-        if wallet_method == "subzone_wallet":
+        if wallet_method in {"subzone_wallet", "cryptobot"}:
             return v or ""
         if not v or not re.fullmatch(r"^\d{11}$", v.strip()):
             raise ValueError("Wallet phone number must be exactly 11 digits")
@@ -228,6 +228,10 @@ class MarketCheckoutResponse(BaseModel):
     gateway_reference: str | None = None
     message: str
     instructions: str
+    pay_url: str | None = None
+    crypto_amount: Decimal | None = None
+    crypto_currency: str | None = None
+    exchange_rate_snapshot: Decimal | None = None
     created_at: datetime
 
 
@@ -776,6 +780,38 @@ def customer_checkout(
                 gateway_reference=None,
                 message="تم الدفع بنجاح من رصيد محفظتك وطلبك قيد التنفيذ.",
                 instructions="تم خصم قيمة الطلب من محفظتك وتأكيد الدفع فوراً.",
+                created_at=order.created_at,
+            )
+
+        if body.wallet_method == "cryptobot":
+            if not settings.cryptobot_enabled or not settings.cryptobot_is_configured():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="CryptoBot payments are currently disabled.",
+                )
+            from .providers.cryptobot import CryptoBotProvider
+            cryptobot_provider = CryptoBotProvider(settings)
+            order = order_svc.create_order_from_checkout(session.id, "")
+            order, payment, pay_url = order_svc.create_payment_request(order.id, "", cryptobot_provider)
+            instructions = (
+                f"يرجى فتح رابط الدفع عبر CryptoBot لتحويل {payment.crypto_amount} {payment.crypto_currency or 'USDT'}.\n"
+                f"Please open the CryptoBot link to transfer {payment.crypto_amount} {payment.crypto_currency or 'USDT'}."
+            )
+            return MarketCheckoutResponse(
+                order_id=order.id,
+                internal_order_id=order.internal_order_id,
+                status=order.status,
+                customer_amount=payment.amount,
+                currency=payment.currency,
+                wallet_method=body.wallet_method,
+                wallet_number="CRYPTOBOT",
+                gateway_reference=payment.gateway_reference,
+                message="CryptoBot invoice created.",
+                instructions=instructions,
+                pay_url=pay_url,
+                crypto_amount=payment.crypto_amount,
+                crypto_currency=payment.crypto_currency,
+                exchange_rate_snapshot=payment.exchange_rate_snapshot,
                 created_at=order.created_at,
             )
 
@@ -2426,8 +2462,8 @@ def cancel_customer_withdrawal(
 
 class CustomerDepositCreateRequest(BaseModel):
     amount: Decimal = Field(..., description="Deposit amount in EGP (5.00 to 10,000.00)")
-    wallet_method: str = Field(..., pattern=r"^(vf_cash|or_cash|et_cash)$", description="vf_cash, or_cash, or et_cash")
-    wallet_number: str = Field(..., description="11-digit Egyptian mobile wallet number (e.g. 01012345678)")
+    wallet_method: str = Field(..., pattern=r"^(vf_cash|or_cash|et_cash|cryptobot)$", description="vf_cash, or_cash, et_cash, or cryptobot")
+    wallet_number: str | None = Field(default=None, description="11-digit Egyptian mobile wallet number (for telecom cash)")
     idempotency_key: str = Field(..., min_length=8, max_length=64, description="Client-generated unique idempotency key")
 
 
@@ -2438,7 +2474,11 @@ class CustomerDepositItem(BaseModel):
     currency: str
     status: str
     wallet_method: str
-    wallet_number_last4: str
+    wallet_number_last4: str | None = None
+    deposit_amount_crypto: Decimal | None = None
+    crypto_asset: str | None = None
+    exchange_rate_snapshot: Decimal | None = None
+    pay_url: str | None = None
     created_at: datetime
     updated_at: datetime
     completed_at: datetime | None = None
@@ -2463,11 +2503,13 @@ def _deposit_to_item(
         "vf_cash": "فودافون كاش",
         "or_cash": "أورنج كاش",
         "et_cash": "اتصالات كاش",
+        "cryptobot": "CryptoBot (USDT)",
     }
     wallet_names_en = {
         "vf_cash": "Vodafone Cash",
         "or_cash": "Orange Cash",
         "et_cash": "Etisalat Cash",
+        "cryptobot": "CryptoBot (USDT)",
     }
     user_lang = "ar"
     if deposit.customer and getattr(deposit.customer, "language_code", None):
@@ -2475,18 +2517,36 @@ def _deposit_to_item(
 
     w_dict = wallet_names_ar if user_lang == "ar" else wallet_names_en
     w_label = w_dict.get(deposit.wallet_method, deposit.wallet_method)
-    if user_lang == "ar":
-        instruction = (
-            f"📱 يرجى فتح هاتفك وتأكيد طلب الدفع بقيمة {deposit.amount:.2f} {deposit.currency} عبر محفظة {w_label}."
-            if deposit.status == "PENDING"
-            else (message or None)
-        )
+
+    if deposit.wallet_method == "cryptobot":
+        crypto_amt = deposit.deposit_amount_crypto or Decimal("0.00")
+        crypto_cur = deposit.crypto_asset or "USDT"
+        if user_lang == "ar":
+            instruction = (
+                f"💎 يرجى فتح رابط الدفع عبر CryptoBot لتحويل {crypto_amt:.2f} {crypto_cur} لتأكيد شحن محفظتك بقيمة {deposit.amount:.2f} {deposit.currency}."
+                if deposit.status == "PENDING"
+                else (message or None)
+            )
+        else:
+            instruction = (
+                f"💎 Please open the CryptoBot link to transfer {crypto_amt:.2f} {crypto_cur} to credit your wallet with {deposit.amount:.2f} {deposit.currency}."
+                if deposit.status == "PENDING"
+                else (message or None)
+            )
     else:
-        instruction = (
-            f"📱 Please open your phone and confirm the payment request of {deposit.amount:.2f} {deposit.currency} via {w_label}."
-            if deposit.status == "PENDING"
-            else (message or None)
-        )
+        if user_lang == "ar":
+            instruction = (
+                f"📱 يرجى فتح هاتفك وتأكيد طلب الدفع بقيمة {deposit.amount:.2f} {deposit.currency} عبر محفظة {w_label}."
+                if deposit.status == "PENDING"
+                else (message or None)
+            )
+        else:
+            instruction = (
+                f"📱 Please open your phone and confirm the payment request of {deposit.amount:.2f} {deposit.currency} via {w_label}."
+                if deposit.status == "PENDING"
+                else (message or None)
+            )
+
     rem_cd = 0
     if cooldown_remaining_seconds is not None:
         rem_cd = cooldown_remaining_seconds
@@ -2498,6 +2558,10 @@ def _deposit_to_item(
         if elapsed < 120:
             rem_cd = max(1, int(math.ceil(120 - elapsed)))
 
+    pay_link = message if (message and message.startswith("http")) else None
+    if not pay_link and deposit.wallet_method == "cryptobot" and deposit.raw_response:
+        pay_link = deposit.raw_response.get("bot_invoice_url") or deposit.raw_response.get("pay_url")
+
     return CustomerDepositItem(
         id=deposit.id,
         internal_deposit_id=deposit.internal_deposit_id,
@@ -2506,6 +2570,10 @@ def _deposit_to_item(
         status=deposit.status,
         wallet_method=deposit.wallet_method,
         wallet_number_last4=deposit.wallet_number_last4,
+        deposit_amount_crypto=deposit.deposit_amount_crypto,
+        crypto_asset=deposit.crypto_asset,
+        exchange_rate_snapshot=deposit.exchange_rate_snapshot,
+        pay_url=pay_link,
         created_at=deposit.created_at,
         updated_at=deposit.updated_at,
         completed_at=deposit.completed_at,
@@ -2519,11 +2587,21 @@ def create_customer_deposit(
     payload: CustomerDepositCreateRequest,
     customer: User = Depends(get_current_customer),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> CustomerDepositItem:
     """Initiate a wallet deposit via payment gateway."""
-    settings = get_settings()
-    from .providers.payment_gateway import Sha7nawyPaymentProvider
-    provider = Sha7nawyPaymentProvider(settings)
+
+    if payload.wallet_method == "cryptobot":
+        if not settings.cryptobot_enabled or not settings.cryptobot_is_configured():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="CryptoBot deposits are currently disabled.",
+            )
+        from .providers.cryptobot import CryptoBotProvider
+        provider: Any = CryptoBotProvider(settings)
+    else:
+        from .providers.payment_gateway import Sha7nawyPaymentProvider
+        provider = Sha7nawyPaymentProvider(settings)
 
     sender = None
     if settings.telegram_bot_token:
@@ -2537,7 +2615,7 @@ def create_customer_deposit(
             customer_id=customer.id,
             amount=payload.amount,
             wallet_method=payload.wallet_method,
-            wallet_number=payload.wallet_number,
+            wallet_number=payload.wallet_number or "",
             client_idempotency_key=payload.idempotency_key,
             provider=provider,
         )

@@ -9,7 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", case_sensitive=False, extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", case_sensitive=False, extra="ignore", populate_by_name=True)
 
     app_env: str = "development"
     app_name: str = "Subzone"
@@ -42,6 +42,19 @@ class Settings(BaseSettings):
     payment_gateway_timeout_seconds: float = Field(default=20, gt=0, le=120)
     payment_gateway_min_amount: int = Field(default=5, ge=1)
     payment_gateway_max_amount: int = Field(default=10000, ge=1)
+
+    # ---- CryptoBot (Crypto Pay API) configuration ----
+    cryptobot_enabled: bool = Field(default=True, validation_alias=AliasChoices("cryptobot_enabled", "CRYPTOBOT_ENABLED"))
+    cryptobot_api_token: str = Field(default="", validation_alias=AliasChoices("cryptobot_api_token", "CRYPTOBOT_API_TOKEN"))
+    cryptobot_network: str = Field(default="mainnet", validation_alias=AliasChoices("cryptobot_network", "CRYPTOBOT_NETWORK"))  # "mainnet" or "testnet"
+    cryptobot_webhook_secret: str = Field(default="", validation_alias=AliasChoices("cryptobot_webhook_secret", "CRYPTOBOT_WEBHOOK_SECRET"))
+    cryptobot_timeout_seconds: float = Field(default=20.0, gt=0, le=120, validation_alias=AliasChoices("cryptobot_timeout_seconds", "CRYPTOBOT_TIMEOUT_SECONDS"))
+    cryptobot_invoice_expire_seconds: int = Field(default=900, ge=60, le=86400, validation_alias=AliasChoices("cryptobot_invoice_expire_seconds", "CRYPTOBOT_INVOICE_EXPIRE_SECONDS"))
+    fx_rate_min_egp: Decimal = Field(default=Decimal("10.00"), gt=0, validation_alias=AliasChoices("fx_rate_min_egp", "FX_RATE_MIN_EGP"))
+    fx_rate_max_egp: Decimal = Field(default=Decimal("200.00"), gt=0, validation_alias=AliasChoices("fx_rate_max_egp", "FX_RATE_MAX_EGP"))
+    fx_stale_threshold_hours: int = Field(default=4, ge=1, le=168, validation_alias=AliasChoices("fx_stale_threshold_hours", "FX_STALE_THRESHOLD_HOURS"))
+    fx_provider_url: str = Field(default="https://open.er-api.com/v6/latest/USD", validation_alias=AliasChoices("fx_provider_url", "FX_PROVIDER_URL"))
+    fx_provider_timeout_seconds: float = Field(default=10.0, gt=0, le=60, validation_alias=AliasChoices("fx_provider_timeout_seconds", "FX_PROVIDER_TIMEOUT_SECONDS"))
 
     insightx_api_base_url: str = "https://api.insightxpro.store"
     insightx_api_key: str = ""
@@ -481,6 +494,10 @@ class Settings(BaseSettings):
 
     def payment_is_configured(self) -> bool:
         return bool(self.payment_gateway_base_url and self.payment_gateway_public_key and self.payment_gateway_secret_key)
+
+    def cryptobot_is_configured(self) -> bool:
+        """Returns True if the CryptoBot payment gateway API token is configured."""
+        return bool(self.cryptobot_api_token)
 
     def supplier_is_configured(self) -> bool:
         """Returns True if the InsightX (Provider A) supplier is configured."""

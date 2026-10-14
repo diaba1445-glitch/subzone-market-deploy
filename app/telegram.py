@@ -2256,6 +2256,15 @@ class TelegramBot:
         source_label = "💾 DB" if info["source"] == "database" else "📦 .env defaults"
         last_updated = info["last_updated_at"].strftime("%Y-%m-%d %H:%M UTC") if info["last_updated_at"] else "never"
         markup_label = f"{info['markup_value']}% ({info['markup_type']})"
+
+        fx_mode = info.get("rate_mode", "MANUAL")
+        manual_fx = f"{info['manual_usd_to_egp_rate']} EGP" if info.get("manual_usd_to_egp_rate") else "Not set"
+        live_fx = f"{info['live_usd_to_egp_rate']} EGP" if info.get("live_usd_to_egp_rate") else "Not set"
+        spread = f"{info['admin_spread_egp']} EGP"
+        eff_fx = f"{info['effective_fx_rate']} EGP/USD" if info.get("effective_fx_rate") else "⚠️ Unavailable"
+        live_time = info["live_rate_updated_at"].strftime("%Y-%m-%d %H:%M UTC") if info.get("live_rate_updated_at") else "never"
+        crypto_status = "✅ Ready" if (self.settings.cryptobot_is_configured() and info.get("fx_available")) else "⚠️ Inactive/Missing token or rate"
+
         text = (
             f"📊 Global Pricing Settings [{source_label}]\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
@@ -2264,6 +2273,14 @@ class TelegramBot:
             f"Est. Gateway Fee:      {info['estimated_gateway_fee_percent']}% (ESTIMATED)\n"
             f"Risk Reserve:          {info['risk_reserve_egp']} EGP\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"💵 <b>USD/EGP Exchange Rate Engine</b>\n"
+            f"Active FX Mode:        <b>{fx_mode}</b>\n"
+            f"Manual Rate:           {manual_fx}\n"
+            f"Live Provider Rate:    {live_fx} (updated {live_time})\n"
+            f"Admin Spread:          {spread}\n"
+            f"Effective Rate:        <b>{eff_fx}</b>\n"
+            f"CryptoBot Gateway:     {crypto_status}\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
             f"Last updated: {last_updated}\n"
             f"Updated by: {info['last_updated_by']}\n\n"
             f"💡 Tap a button below to edit any parameter:"
@@ -2271,6 +2288,8 @@ class TelegramBot:
         buttons = [
             [('📈 Edit Markup %', 'admin:pricing:markup'), ('💵 Edit Min Profit', 'admin:pricing:min_profit')],
             [('💳 Edit Gateway Fee', 'admin:pricing:fee'), ('🛡️ Edit Risk Reserve', 'admin:pricing:reserve')],
+            [('📌 Set Manual FX Rate', 'admin:pricing:manual_fx'), ('🔄 Refresh Live FX', 'admin:pricing:refresh_fx')],
+            [('⚙️ Switch FX Mode', 'admin:pricing:toggle_mode'), ('📊 Set Admin Spread', 'admin:pricing:spread')],
             [('◀️ Admin Menu', 'admin_menu')],
         ]
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
@@ -2452,6 +2471,48 @@ class TelegramBot:
                     self.client.send_message(
                         chat_id,
                         f"⚠️ {exc}\n\nPlease send a valid number in EGP (e.g. 10):",
+                        keyboard([[('◀️ Cancel', 'admin_pricing')]])
+                    )
+                return
+
+            if action == "awaiting_manual_fx_input":
+                try:
+                    clean_val = text.strip().replace(",", ".")
+                    val = Decimal(clean_val)
+                    if val <= Decimal("0") or not val.is_finite():
+                        raise ValueError("Exchange rate must be positive and finite")
+                    PricingSettingsService(db).update(uid, manual_usd_to_egp_rate=val, settings=self.settings)
+                    self._admin_states.pop(uid, None)
+                    self.client.send_message(
+                        chat_id,
+                        f"✅ Manual USD/EGP exchange rate pinned to <b>{val:.2f} EGP</b>"
+                    )
+                    self._render_pricing_settings(chat_id, db)
+                except Exception as exc:
+                    self.client.send_message(
+                        chat_id,
+                        f"⚠️ {exc}\n\nPlease send a valid positive number in EGP (e.g. 50.00):",
+                        keyboard([[('◀️ Cancel', 'admin_pricing')]])
+                    )
+                return
+
+            if action == "awaiting_spread_input":
+                try:
+                    clean_val = text.strip().replace(",", ".")
+                    val = Decimal(clean_val)
+                    if not val.is_finite():
+                        raise ValueError("Spread must be finite")
+                    PricingSettingsService(db).update(uid, admin_spread_egp=val, settings=self.settings)
+                    self._admin_states.pop(uid, None)
+                    self.client.send_message(
+                        chat_id,
+                        f"✅ Admin spread for AUTO_LIVE mode set to <b>{val:+.2f} EGP</b>"
+                    )
+                    self._render_pricing_settings(chat_id, db)
+                except Exception as exc:
+                    self.client.send_message(
+                        chat_id,
+                        f"⚠️ {exc}\n\nPlease send a valid number in EGP (e.g. 1.50 or 0.00):",
                         keyboard([[('◀️ Cancel', 'admin_pricing')]])
                     )
                 return
@@ -3475,6 +3536,61 @@ class TelegramBot:
                 session = db.get(CheckoutSession, session_id)
                 if session is None or session.telegram_user_id != user["id"]:
                     raise CheckoutError("Checkout session is no longer available")
+
+                if method == "cryptobot":
+                    if not self.settings.cryptobot_enabled or not self.settings.cryptobot_is_configured():
+                        self.client.send_message(
+                            chat_id,
+                            "⚠️ CryptoBot payments are currently disabled.",
+                            keyboard([[('🛍️ Store Menu', 'store')]])
+                        )
+                        return
+                    from .providers.cryptobot import CryptoBotProvider
+                    session.wallet_method = "cryptobot"
+                    db.commit()
+                    service = OrderService(db, self.settings)
+                    try:
+                        service.set_checkout_payment_details(session.id, "cryptobot")
+                        order = service.create_order_from_checkout(session.id, None)
+                        cryptobot_provider = CryptoBotProvider(self.settings)
+                        order, payment, pay_url = service.create_payment_request(
+                            order.id, "", cryptobot_provider
+                        )
+                    except (CheckoutError, ProviderError) as exc:
+                        self.client.send_message(
+                            chat_id,
+                            f"⚠️ {exc}",
+                            keyboard([[('🛍️ Store Menu', 'store')]])
+                        )
+                        return
+
+                    discount_line = (
+                        f"Discount:    -{order.discount_amount} {order.currency}\n"
+                        if order.discount_amount and order.discount_amount > Decimal("0.00")
+                        else ""
+                    )
+                    pay_btn = {"text": "💎 Pay with CryptoBot", "url": pay_url} if pay_url else ("📦 View Order", f"order:{order.id}")
+                    self.client.send_message(
+                        chat_id,
+                        f"💳 <b>CryptoBot Invoice Created</b>\n"
+                        f"━━━━━━━━━━━━━━━━━━━━\n"
+                        f"Order ID:    <code>{order.internal_order_id}</code>\n"
+                        f"Quantity:    {order.quantity}\n"
+                        f"Total EGP:   {payment.amount} {payment.currency}\n"
+                        f"Total USDT:  <b>{payment.crypto_amount} {payment.crypto_currency}</b>\n"
+                        f"{discount_line}"
+                        f"Status:      Waiting for payment\n"
+                        f"━━━━━━━━━━━━━━━━━━━━\n\n"
+                        f"⚡ Click the button below to complete payment via CryptoBot.\n"
+                        f"Your order will be fulfilled automatically upon payment confirmation.",
+                        keyboard([
+                            [pay_btn],
+                            [('📦 View Order Status', f'order:{order.id}')],
+                            [('🛍️ Store Menu', 'store')]
+                        ])
+                    )
+                    return
+
                 session.wallet_method = method
                 db.commit()
                 self.client.send_message(
@@ -3604,6 +3720,58 @@ class TelegramBot:
                     "━━━━━━━━━━━━━━━━━━━━\n"
                     f"Current Risk Reserve: {info['risk_reserve_egp']} EGP\n\n"
                     "Please send the risk reserve buffer in EGP (e.g. 10 or 0):"
+                )
+                self._send_or_edit(chat_id, message.get("message_id"), text, keyboard([[('◀️ Cancel', 'admin_pricing')]]))
+            elif data == "admin:pricing:manual_fx" and self._is_admin(user["id"]):
+                self._admin_states[user["id"]] = {"action": "awaiting_manual_fx_input", "created_at": time.time()}
+                ps = PricingSettingsService(db)
+                info = ps.describe(self.settings)
+                cur_rate = info.get("manual_usd_to_egp_rate") or "Not set"
+                text = (
+                    "📌 <b>Set Manual USD/EGP Exchange Rate</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    f"Current Manual Rate: <b>{cur_rate} EGP</b>\n\n"
+                    "Please send the manual exchange rate in EGP (e.g. 50.00 or 49.50):"
+                )
+                self._send_or_edit(chat_id, message.get("message_id"), text, keyboard([[('◀️ Cancel', 'admin_pricing')]]))
+            elif data == "admin:pricing:refresh_fx" and self._is_admin(user["id"]):
+                from .services.exchange_rate_service import ExchangeRateService
+                try:
+                    refreshed = ExchangeRateService(db, self.settings).refresh_live_rate(user["id"])
+                    self.client.send_message(
+                        chat_id,
+                        f"✅ Live USD/EGP rate successfully refreshed from provider: <b>{refreshed:.2f} EGP</b>"
+                    )
+                except Exception as exc:
+                    self.client.send_message(
+                        chat_id,
+                        f"⚠️ Failed to refresh live exchange rate: {exc}"
+                    )
+                self._render_pricing_settings(chat_id, db, message.get("message_id"))
+            elif data == "admin:pricing:toggle_mode" and self._is_admin(user["id"]):
+                ps = PricingSettingsService(db)
+                cur = ps.get_current()
+                cur_mode = (cur.rate_mode if cur else "MANUAL").upper()
+                new_mode = "AUTO_LIVE" if cur_mode == "MANUAL" else "MANUAL"
+                try:
+                    ps.update(admin_telegram_id=user["id"], rate_mode=new_mode, settings=self.settings)
+                    self.client.send_message(
+                        chat_id,
+                        f"⚙️ Active USD/EGP rate mode switched to: <b>{new_mode}</b>"
+                    )
+                except Exception as exc:
+                    self.client.send_message(chat_id, f"⚠️ Failed to switch rate mode: {exc}")
+                self._render_pricing_settings(chat_id, db, message.get("message_id"))
+            elif data == "admin:pricing:spread" and self._is_admin(user["id"]):
+                self._admin_states[user["id"]] = {"action": "awaiting_spread_input", "created_at": time.time()}
+                ps = PricingSettingsService(db)
+                info = ps.describe(self.settings)
+                cur_spread = info.get("admin_spread_egp", Decimal("0.00"))
+                text = (
+                    "📊 <b>Set Admin Spread for AUTO_LIVE Mode</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    f"Current Spread: <b>{cur_spread:+} EGP</b>\n\n"
+                    "Please send the spread buffer in EGP to add to the live feed rate (e.g. 1.50 or -0.50 or 0):"
                 )
                 self._send_or_edit(chat_id, message.get("message_id"), text, keyboard([[('◀️ Cancel', 'admin_pricing')]]))
             elif data == "admin:promotions" and self._is_admin(user["id"]):
@@ -4807,7 +4975,7 @@ class TelegramBot:
 
             product = db.get(Product, session.product_id)
             qty = session.quantity or 1
-            unit_price = resolve_final_price(product, db, self.settings) if product else Decimal("0.00")
+            unit_price = resolve_final_price(product) if product else Decimal("0.00")
             subtotal = money(unit_price * qty)
             discount = session.discount_amount or Decimal("0.00")
             total_due = max(Decimal("0.00"), subtotal - discount)
@@ -4839,13 +5007,29 @@ class TelegramBot:
                 )
                 promo_row = [('🏷️ Apply Promo Code', f'promo_input:{session_id}')]
 
-            markup = keyboard([
+            rows = [
                 [('🔴 Vodafone Cash', f'wallet:{session_id}:vf_cash')],
                 [('🟠 Orange Cash', f'wallet:{session_id}:or_cash')],
                 [('🟢 Etisalat Cash', f'wallet:{session_id}:et_cash')],
-                promo_row,
-                [('◀️ Cancel & Back to Store', 'store')]
-            ])
+            ]
+            if self.settings.cryptobot_enabled and self.settings.cryptobot_api_token:
+                try:
+                    pricing_svc = PricingSettingsService(db)
+                    eff_rate = pricing_svc.get_effective_fx_rate(self.settings)
+                except Exception:
+                    eff_rate = None
+
+                if product and product.manual_usdt_price:
+                    crypto_total = money(product.manual_usdt_price * qty)
+                    rows.append([('💎 CryptoBot (USDT) ~' + str(crypto_total) + ' USDT', f'wallet:{session_id}:cryptobot')])
+                elif eff_rate and eff_rate > Decimal("0.00"):
+                    from decimal import ROUND_CEILING
+                    crypto_amt = (total_due / eff_rate).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
+                    rows.append([('💎 CryptoBot (USDT) ~' + str(crypto_amt) + ' USDT', f'wallet:{session_id}:cryptobot')])
+
+            rows.append(promo_row)
+            rows.append([('◀️ Cancel & Back to Store', 'store')])
+            markup = keyboard(rows)
             self._send_or_edit(chat_id, message_id, summary_text, markup)
         finally:
             if close_db:
@@ -5072,7 +5256,7 @@ class TelegramBot:
 
         self._show_deposit_method_picker(chat_id, amt, message_id, uid=uid, user=user)
 
-    def _show_deposit_method_picker(self, chat_id: int, amount: Decimal, message_id: int | None = None, uid: int | None = None, user: Any = None) -> None:
+    def _show_deposit_method_picker(self, chat_id: int, amount: Decimal, message_id: int | None = None, uid: int | None = None, user: Any = None, db: Any = None) -> None:
         """Show payment gateway wallet network options."""
         lang = self._get_user_lang(None, chat_id, user if isinstance(user, dict) else None)
         if uid:
@@ -5086,17 +5270,113 @@ class TelegramBot:
             [(t_btn("vf_cash", lang), f"wallet:dep_method:vf_cash:{amount}")],
             [(t_btn("or_cash", lang), f"wallet:dep_method:or_cash:{amount}")],
             [(t_btn("et_cash", lang), f"wallet:dep_method:et_cash:{amount}")],
-            [(t_btn("cancel", lang), "wallet")],
         ]
+
+        if self.settings.cryptobot_enabled and self.settings.cryptobot_api_token:
+            close_db = False
+            session_db = db
+            if session_db is None:
+                session_db = SessionLocal()
+                close_db = True
+            try:
+                pricing_svc = PricingSettingsService(session_db)
+                eff_rate = pricing_svc.get_effective_fx_rate(self.settings)
+                if eff_rate and eff_rate > Decimal("0.00"):
+                    from decimal import ROUND_CEILING
+                    crypto_amt = (amount / eff_rate).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
+                    btn_text = f"💎 CryptoBot (USDT) ~{crypto_amt} USDT" if lang != "ar" else f"💎 كريبتوبوت (USDT) ~{crypto_amt} USDT"
+                    buttons.append([(btn_text, f"wallet:dep_method:cryptobot:{amount}")])
+            except Exception:
+                pass
+            finally:
+                if close_db:
+                    session_db.close()
+
+        buttons.append([(t_btn("cancel", lang), "wallet")])
         self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
 
     def _handle_wallet_deposit_method(self, chat_id: int, db: Any, user: Any, data_val: str, message_id: int | None = None) -> None:
-        """Save method and prompt for 11-digit phone number."""
+        """Save method and prompt for 11-digit phone number, or create CryptoBot invoice directly."""
         lang = self._get_user_lang(db, chat_id, user if isinstance(user, dict) else None)
         parts = data_val.split(":")
         method = parts[0]
         amt_val = Decimal(parts[1]) if len(parts) > 1 else Decimal("50.00")
         uid = user.telegram_user_id if hasattr(user, "telegram_user_id") else (user.get("id") if isinstance(user, dict) else None)
+
+        if method == "cryptobot":
+            if not self.settings.cryptobot_enabled or not self.settings.cryptobot_is_configured():
+                self.client.send_message(
+                    chat_id,
+                    "⚠️ CryptoBot deposits are currently disabled.",
+                    keyboard([[('◀️ Cancel', 'wallet')]])
+                )
+                return
+            import uuid
+            from .services.deposit_service import DepositService
+            from .providers.cryptobot import CryptoBotProvider
+
+            account = db.scalar(select(User).where(User.telegram_user_id == uid)) if uid else None
+            if not account:
+                self.client.send_message(chat_id, "⚠️ User account not found.")
+                return
+
+            provider = CryptoBotProvider(self.settings)
+            notifications = NotificationService(db, self.client)
+            svc = DepositService(db, self.settings, notifications)
+            try:
+                idempotency_key = f"tg-dep-{uuid.uuid4().hex[:16]}"
+                deposit, pay_url = svc.create_deposit_request(
+                    customer_id=account.id,
+                    amount=amt_val,
+                    wallet_method="cryptobot",
+                    wallet_number="",
+                    client_idempotency_key=idempotency_key,
+                    provider=provider,
+                )
+
+                pay_btn = {"text": "💎 Pay with CryptoBot", "url": pay_url} if pay_url else ("🔄 Refresh", f"wallet:dep_refresh:{deposit.id}")
+                if lang == "ar":
+                    resp_text = (
+                        "💎 <b>تم إنشاء طلب إيداع الرصيد عبر CryptoBot!</b>\n"
+                        "━━━━━━━━━━━━━━━━━━━━\n"
+                        f"💰 <b>المبلغ بالجنيه:</b> <code>{deposit.amount:.2f} EGP</code>\n"
+                        f"💎 <b>المبلغ المطلوب:</b> <code>{deposit.crypto_amount} {deposit.crypto_currency}</code>\n"
+                        f"🆔 <b>رقم العملية:</b> <code>{deposit.internal_deposit_id}</code>\n\n"
+                        "⚡ <b>الخطوة التالية:</b>\n"
+                        "اضغط على الزر أدناه لإتمام الدفع عبر بوت CryptoBot في تيليجرام.\n\n"
+                        "<i>فور تأكيد الدفع، سيتم إضافة الرصيد إلى محفظتك فوراً وتلقائياً!</i>"
+                    )
+                    buttons = [
+                        [pay_btn],
+                        [("🔄 التحقق من حالة الإيداع", f"wallet:dep_refresh:{deposit.id}")],
+                        [(t_btn("wallet", lang), "wallet"), (t_btn("store_menu", lang), "store")],
+                    ]
+                else:
+                    resp_text = (
+                        "💎 <b>CryptoBot Deposit Invoice Created!</b>\n"
+                        "━━━━━━━━━━━━━━━━━━━━\n"
+                        f"💰 <b>Amount (EGP):</b> <code>{deposit.amount:.2f} EGP</code>\n"
+                        f"💎 <b>Crypto Due:</b> <code>{deposit.crypto_amount} {deposit.crypto_currency}</code>\n"
+                        f"🆔 <b>Deposit ID:</b> <code>{deposit.internal_deposit_id}</code>\n\n"
+                        "⚡ <b>Next Step:</b>\n"
+                        "Click the button below to pay via CryptoBot in Telegram.\n\n"
+                        "<i>Your EGP wallet balance will be credited automatically upon payment confirmation!</i>"
+                    )
+                    buttons = [
+                        [pay_btn],
+                        [("🔄 Check Deposit Status", f"wallet:dep_refresh:{deposit.id}")],
+                        [(t_btn("wallet", lang), "wallet"), (t_btn("store_menu", lang), "store")],
+                    ]
+                self._send_or_edit(chat_id, message_id, resp_text, keyboard(buttons))
+            except Exception as exc:
+                self._send_or_edit(
+                    chat_id,
+                    message_id,
+                    f"⚠️ {exc}",
+                    keyboard([[(t_btn("wallet", lang), "wallet")]])
+                )
+            return
+
         if uid:
             self._user_states[uid] = {
                 "action": "awaiting_deposit_wallet_number",

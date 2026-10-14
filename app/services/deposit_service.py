@@ -12,7 +12,7 @@ Handles:
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 import logging
 import math
 import re
@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 MIN_DEPOSIT_EGP = Decimal("5.00")
 MAX_DEPOSIT_EGP = Decimal("10000.00")
-ALLOWED_WALLET_METHODS = frozenset({"vf_cash", "or_cash", "et_cash"})
+ALLOWED_WALLET_METHODS = frozenset({"vf_cash", "or_cash", "et_cash", "cryptobot"})
 DEPOSIT_COOLDOWN_SECONDS = 120
 
 
@@ -136,13 +136,21 @@ class DepositService:
             raise InvalidDepositMethodError(
                 f"Invalid wallet method '{wallet_method}'. Must be one of: {', '.join(sorted(ALLOWED_WALLET_METHODS))}"
             )
+        if norm_method == "cryptobot" and (not self.settings.cryptobot_enabled or not self.settings.cryptobot_is_configured()):
+            raise InvalidDepositMethodError("CryptoBot deposits are currently disabled.")
 
-        # 3. Egyptian mobile phone validation (11 digits starting with 010, 011, 012, or 015)
+        # 3. Egyptian mobile phone validation (only for mobile wallet methods)
         clean_phone = str(wallet_number or "").strip()
-        if not re.match(r"^01[0125][0-9]{8}$", clean_phone):
-            raise InvalidDepositPhoneError(
-                "Invalid Egyptian wallet number. Must be an 11-digit mobile number starting with 010, 011, 012, or 015."
-            )
+        last4: str | None = None
+        if norm_method == "cryptobot":
+            clean_phone = ""
+            last4 = None
+        else:
+            if not re.match(r"^01[0125][0-9]{8}$", clean_phone):
+                raise InvalidDepositPhoneError(
+                    "Invalid Egyptian wallet number. Must be an 11-digit mobile number starting with 010, 011, 012, or 015."
+                )
+            last4 = clean_phone[-4:]
 
         # 4. Customer and Wallet resolution
         customer = self.db.get(User, customer_id)
@@ -167,13 +175,17 @@ class DepositService:
             )
         )
         if existing is not None:
+            matches_last4 = (existing.wallet_number_last4 == last4) or (norm_method == "cryptobot" and existing.wallet_number_last4 is None)
             if (
                 money(existing.amount) == money(q_amount)
                 and existing.wallet_method == norm_method
-                and existing.wallet_number_last4 == clean_phone[-4:]
+                and matches_last4
                 and existing.customer_id == customer_id
             ):
-                return existing, "Existing deposit request returned"
+                pay_url = None
+                if existing.wallet_method == "cryptobot" and existing.raw_response:
+                    pay_url = existing.raw_response.get("bot_invoice_url") or existing.raw_response.get("pay_url")
+                return existing, pay_url or "Existing deposit request returned"
             raise DepositIdempotencyConflictError(
                 f"Idempotency key '{clean_key}' already used with conflicting deposit parameters."
             )
@@ -241,6 +253,100 @@ class DepositService:
 
         # 6. Call Payment Provider
         internal_deposit_id = f"DEP-{secrets.token_hex(6).upper()}"
+
+        if norm_method == "cryptobot":
+            from .pricing_settings_service import PricingSettingsService
+            pricing_svc = PricingSettingsService(self.db)
+            effective_fx = pricing_svc.get_effective_fx_rate(self.settings)
+            if effective_fx is None:
+                raise DepositError("Crypto payments are currently unavailable (no active exchange rate).")
+
+            crypto_amount = (q_amount / effective_fx).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
+            row = pricing_svc.get_current()
+            mode = (row.rate_mode if row else "MANUAL").upper()
+            rate_source = f"{mode}_PINNED"
+
+            try:
+                from ..providers.cryptobot import CryptoBotProvider
+                cb_client = provider if hasattr(provider, "create_invoice") else CryptoBotProvider(self.settings)
+
+                invoice = None
+                if hasattr(cb_client, "get_invoices"):
+                    try:
+                        active_invs = cb_client.get_invoices(status="active", count=50)
+                        exp_payload = f"deposit:{internal_deposit_id}"
+                        for inv in active_invs:
+                            if inv.payload == exp_payload and inv.asset == "USDT" and inv.amount == crypto_amount:
+                                invoice = inv
+                                break
+                    except Exception as query_exc:
+                        logger.warning("Could not query active invoices for deposit %s: %s", internal_deposit_id, query_exc)
+
+                if invoice is None:
+                    invoice = cb_client.create_invoice(
+                        amount=crypto_amount,
+                        asset="USDT",
+                        description=f"Subzone wallet deposit {internal_deposit_id}",
+                        payload=f"deposit:{internal_deposit_id}",
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to create CryptoBot deposit %s (customer %d): %s",
+                    internal_deposit_id,
+                    customer_id,
+                    exc,
+                    exc_info=True,
+                )
+                raise DepositError(f"CryptoBot invoice creation failed: {exc}") from exc
+
+            deposit = WalletDeposit(
+                internal_deposit_id=internal_deposit_id,
+                customer_id=customer_id,
+                wallet_id=wallet.id,
+                amount=q_amount,
+                currency="EGP",
+                status="PENDING",
+                wallet_method="cryptobot",
+                wallet_number_last4=None,
+                deposit_amount_crypto=crypto_amount,
+                crypto_asset="USDT",
+                exchange_rate_snapshot=effective_fx,
+                rate_source=rate_source,
+                gateway_transaction_id=str(invoice.invoice_id),
+                gateway_reference=str(invoice.invoice_id),
+                provider_status=invoice.status,
+                raw_response=invoice.raw,
+                client_idempotency_key=clean_key,
+                created_at=utc_now(),
+                updated_at=utc_now(),
+            )
+            self.db.add(deposit)
+            self.db.flush()
+            try:
+                self.db.commit()
+            except IntegrityError:
+                self.db.rollback()
+                existing = self.db.scalar(
+                    select(WalletDeposit).where(
+                        WalletDeposit.customer_id == customer_id,
+                        WalletDeposit.client_idempotency_key == clean_key,
+                    )
+                )
+                if existing is not None:
+                    return existing, "Existing deposit request returned"
+                raise
+
+            log_event(
+                logger,
+                "WALLET_DEPOSIT_INITIATED",
+                deposit_id=deposit.internal_deposit_id,
+                customer_id=customer_id,
+                amount=str(q_amount),
+                wallet_method="cryptobot",
+                crypto_amount=str(crypto_amount),
+            )
+            return deposit, invoice.bot_invoice_url or invoice.pay_url
+
         webhook_url = (
             f"{self.settings.public_webhook_base_url.rstrip('/')}/webhooks/payment"
             if self.settings.public_webhook_base_url

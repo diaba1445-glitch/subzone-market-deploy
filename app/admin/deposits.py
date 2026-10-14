@@ -53,7 +53,11 @@ class AdminDepositItem(BaseModel):
     currency: str
     status: str
     wallet_method: str
-    wallet_number_last4: str
+    wallet_number_last4: str | None = None
+    deposit_amount_crypto: Decimal | None = None
+    crypto_asset: str | None = None
+    exchange_rate_snapshot: Decimal | None = None
+    rate_source: str | None = None
     gateway_transaction_id: str | None = None
     gateway_reference: str | None = None
     provider_status: str | None = None
@@ -102,6 +106,10 @@ def _to_item(dep: WalletDeposit) -> AdminDepositItem:
         status=dep.status,
         wallet_method=dep.wallet_method,
         wallet_number_last4=dep.wallet_number_last4,
+        deposit_amount_crypto=dep.deposit_amount_crypto,
+        crypto_asset=dep.crypto_asset,
+        exchange_rate_snapshot=dep.exchange_rate_snapshot,
+        rate_source=dep.rate_source,
         gateway_transaction_id=dep.gateway_transaction_id,
         gateway_reference=dep.gateway_reference,
         provider_status=dep.provider_status,
@@ -201,6 +209,10 @@ def get_deposit(
         status=dep.status,
         wallet_method=dep.wallet_method,
         wallet_number_last4=dep.wallet_number_last4,
+        deposit_amount_crypto=dep.deposit_amount_crypto,
+        crypto_asset=dep.crypto_asset,
+        exchange_rate_snapshot=dep.exchange_rate_snapshot,
+        rate_source=dep.rate_source,
         gateway_transaction_id=dep.gateway_transaction_id,
         gateway_reference=dep.gateway_reference,
         provider_status=dep.provider_status,

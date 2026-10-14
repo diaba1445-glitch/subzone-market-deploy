@@ -43,7 +43,11 @@ class AdminOrderPaymentSummary(BaseModel):
     amount: Decimal
     currency: str
     wallet_method: str
-    wallet_number_last4: str
+    wallet_number_last4: str | None = None
+    crypto_amount: Decimal | None = None
+    crypto_currency: str | None = None
+    exchange_rate_snapshot: Decimal | None = None
+    rate_source: str | None = None
     gateway_transaction_id: str | None
     gateway_reference: str | None
     provider_status: str | None
@@ -231,6 +235,10 @@ def _build_detail(order: Order) -> AdminOrderDetailResponse:
             currency=p.currency,
             wallet_method=p.wallet_method,
             wallet_number_last4=p.wallet_number_last4,
+            crypto_amount=p.crypto_amount,
+            crypto_currency=p.crypto_currency,
+            exchange_rate_snapshot=p.exchange_rate_snapshot,
+            rate_source=p.rate_source,
             gateway_transaction_id=p.gateway_transaction_id,
             gateway_reference=p.gateway_reference,
             provider_status=p.provider_status,
