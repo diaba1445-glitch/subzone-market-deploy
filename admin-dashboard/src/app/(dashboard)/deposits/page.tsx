@@ -20,6 +20,7 @@ import {
   CreditCard,
   Smartphone,
   Wallet,
+  Coins,
 } from "lucide-react";
 
 const STATUS_FILTERS = [
@@ -32,6 +33,7 @@ const STATUS_FILTERS = [
 
 const METHOD_FILTERS = [
   { label: "All Methods", value: "" },
+  { label: "CryptoBot (USDT)", value: "cryptobot" },
   { label: "Vodafone Cash", value: "vodafone_cash" },
   { label: "InstaPay", value: "instapay" },
   { label: "Orange Cash", value: "orange_cash" },
@@ -81,6 +83,8 @@ export default function DepositsListPage() {
 
   const formatMethodLabel = (method: string) => {
     switch (method.toLowerCase()) {
+      case "cryptobot":
+        return "CryptoBot (USDT)";
       case "vodafone_cash":
         return "Vodafone Cash";
       case "instapay":
@@ -100,6 +104,8 @@ export default function DepositsListPage() {
 
   const getMethodIcon = (method: string) => {
     switch (method.toLowerCase()) {
+      case "cryptobot":
+        return <Coins className="w-3.5 h-3.5 text-cyan-400" />;
       case "card":
         return <CreditCard className="w-3.5 h-3.5 text-indigo-400" />;
       case "instapay":
@@ -250,7 +256,15 @@ export default function DepositsListPage() {
 
                     {/* Amount */}
                     <td className="py-3.5 px-4 font-mono font-semibold text-white">
-                      {formatMoney(item.amount, item.currency)}
+                      <div>{formatMoney(item.amount, item.currency)}</div>
+                      {item.deposit_amount_crypto && (
+                        <div className="text-[11px] text-cyan-400 font-normal">
+                          {item.deposit_amount_crypto} {item.crypto_asset || "USDT"}
+                          {item.exchange_rate_snapshot && (
+                            <span className="text-slate-500 ml-1">(@ {item.exchange_rate_snapshot})</span>
+                          )}
+                        </div>
+                      )}
                     </td>
 
                     {/* Method & Number */}

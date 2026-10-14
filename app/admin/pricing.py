@@ -62,6 +62,8 @@ def get_pricing_settings(
         live_rate_updated_at=row.live_rate_updated_at if row else None,
         live_rate_source=row.live_rate_source if row else None,
         cryptobot_enabled=bool(settings.cryptobot_enabled and settings.cryptobot_api_token),
+        cryptobot_configured=bool(settings.cryptobot_is_configured()),
+        cryptobot_network=settings.cryptobot_network,
     )
 
 
@@ -152,6 +154,8 @@ def update_pricing_settings(
         live_rate_updated_at=row.live_rate_updated_at,
         live_rate_source=row.live_rate_source,
         cryptobot_enabled=bool(settings.cryptobot_enabled and settings.cryptobot_api_token),
+        cryptobot_configured=bool(settings.cryptobot_is_configured()),
+        cryptobot_network=settings.cryptobot_network,
     )
 
 
@@ -223,6 +227,8 @@ def reset_pricing_settings(
         live_rate_updated_at=None,
         live_rate_source=None,
         cryptobot_enabled=bool(settings.cryptobot_enabled and settings.cryptobot_api_token),
+        cryptobot_configured=bool(settings.cryptobot_is_configured()),
+        cryptobot_network=settings.cryptobot_network,
     )
 
 

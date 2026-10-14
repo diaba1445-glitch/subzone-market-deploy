@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Check,
   Clock,
+  ExternalLink,
 } from "lucide-react";
 import { useTelegram } from "@/context/TelegramContext";
 import {
@@ -74,6 +75,15 @@ const WALLET_PROVIDERS: Array<{
     borderActive: "border-emerald-500/60",
     bgActive: "bg-emerald-500/10",
   },
+  {
+    id: "cryptobot",
+    nameAr: "كريبتو بوت (USDT)",
+    nameEn: "CryptoBot (USDT)",
+    prefixBadge: "USDT",
+    colorClass: "text-cyan-400",
+    borderActive: "border-cyan-500/60",
+    bgActive: "bg-cyan-500/10",
+  },
 ];
 
 function generateIdempotencyKey(): string {
@@ -95,10 +105,15 @@ export function DepositModal({
   initialCooldownRemainingSeconds = 0,
   onCooldownSync,
 }: DepositModalProps) {
-  const { isRTL, haptic } = useTelegram();
+  const { isRTL, haptic, currency, openTelegramLink, marketConfig } = useTelegram();
   const queryClient = useQueryClient();
 
-  const [walletMethod, setWalletMethod] = useState<DepositWalletMethod>("vf_cash");
+  const [walletMethod, setWalletMethod] = useState<DepositWalletMethod>(() => {
+    if (currency === "USD" && marketConfig?.cryptobot_enabled !== false) {
+      return "cryptobot";
+    }
+    return "vf_cash";
+  });
   const [amountStr, setAmountStr] = useState<string>("100");
   const [phoneNumber, setPhoneNumber] = useState<string>("");
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => generateIdempotencyKey());
@@ -110,6 +125,9 @@ export function DepositModal({
 
   const [cooldownRemaining, setCooldownRemaining] = useState<number>(initialCooldownRemainingSeconds ?? 0);
   const isSubmittingRef = useRef<boolean>(false);
+  // In-flight active deposit
+  const [activeDeposit, setActiveDeposit] = useState<CustomerDepositItem | null>(null);
+  const [isCompleted, setIsCompleted] = useState(false);
 
   useEffect(() => {
     if (initialCooldownRemainingSeconds !== undefined && initialCooldownRemainingSeconds > 0) {
@@ -136,10 +154,6 @@ export function DepositModal({
     return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
   };
 
-  // In-flight active deposit
-  const [activeDeposit, setActiveDeposit] = useState<CustomerDepositItem | null>(null);
-  const [isCompleted, setIsCompleted] = useState(false);
-
   // Bounded polling tracker
   const pollCountRef = useRef(0);
   const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -159,8 +173,11 @@ export function DepositModal({
   useEffect(() => {
     if (isOpen && !activeDeposit) {
       setIdempotencyKey(generateIdempotencyKey());
+      if (currency === "USD" && marketConfig?.cryptobot_enabled !== false) {
+        setWalletMethod("cryptobot");
+      }
     }
-  }, [isOpen, activeDeposit]);
+  }, [isOpen, activeDeposit, currency, marketConfig?.cryptobot_enabled]);
 
   // Bounded polling effect when active deposit is pending
   useEffect(() => {
@@ -208,6 +225,10 @@ export function DepositModal({
     };
   }, [activeDeposit, isCompleted, haptic, isRTL, onSuccess, queryClient]);
 
+  const isCrypto = walletMethod === "cryptobot";
+  const fxRate = marketConfig?.effective_usd_to_egp_rate ? Number(marketConfig.effective_usd_to_egp_rate) : null;
+  const payableUsdt = fxRate && fxRate > 0 ? (numericAmount / fxRate).toFixed(2) : null;
+
   // Client validation
   const validationError = useMemo((): string | null => {
     if (!amountStr) return isRTL ? "يرجى تحديد المبلغ" : "Please specify an amount";
@@ -217,7 +238,7 @@ export function DepositModal({
     if (numericAmount > 10000) {
       return isRTL ? "الحد الأقصى للإيداع هو 10,000.00 ج.م" : "Maximum deposit is 10,000.00 EGP";
     }
-    if (phoneNumber) {
+    if (!isCrypto && phoneNumber) {
       const clean = phoneNumber.trim().replace(/\D/g, "");
       if (!/^01[0125][0-9]{8}$/.test(clean)) {
         return isRTL
@@ -226,7 +247,7 @@ export function DepositModal({
       }
     }
     return null;
-  }, [amountStr, numericAmount, phoneNumber, isRTL]);
+  }, [amountStr, numericAmount, phoneNumber, isCrypto, isRTL]);
 
   const handleClose = () => {
     if (pollTimerRef.current) {
@@ -250,7 +271,7 @@ export function DepositModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (cooldownRemaining > 0 || isSubmittingRef.current) return;
-    if (validationError || numericAmount < 5 || !phoneNumber.trim()) return;
+    if (validationError || numericAmount < 5 || (!isCrypto && !phoneNumber.trim())) return;
 
     isSubmittingRef.current = true;
     setLoading(true);
@@ -258,7 +279,7 @@ export function DepositModal({
     haptic.impact("medium");
 
     try {
-      const cleanPhone = phoneNumber.trim().replace(/\D/g, "");
+      const cleanPhone = isCrypto ? "CRYPTOBOT" : phoneNumber.trim().replace(/\D/g, "");
       const res = await createCustomerDeposit({
         amount: numericAmount,
         wallet_method: walletMethod,
@@ -273,6 +294,10 @@ export function DepositModal({
       setActiveDeposit(res);
       queryClient.invalidateQueries({ queryKey: ["market", "wallet"] });
       queryClient.invalidateQueries({ queryKey: ["market", "wallet", "history"] });
+
+      if (res.pay_url) {
+        openTelegramLink(res.pay_url);
+      }
 
       if (res.status === "COMPLETED") {
         setIsCompleted(true);
@@ -469,11 +494,46 @@ export function DepositModal({
                   <span className="text-slate-400">{isRTL ? "الشبكة" : "Network"}:</span>
                   <span className="font-bold text-white">{activeDeposit.wallet_method.toUpperCase()}</span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">{isRTL ? "رقم المحفظة" : "Wallet Phone"}:</span>
-                  <span className="font-bold text-white">***{activeDeposit.wallet_number_last4}</span>
-                </div>
+                {activeDeposit.wallet_method === "cryptobot" ? (
+                  <>
+                    {activeDeposit.deposit_amount_crypto && (
+                      <div className="flex justify-between">
+                        <span className="text-slate-400">{isRTL ? "المبلغ بالـ USDT" : "USDT Amount"}:</span>
+                        <span className="font-bold text-cyan-400 font-mono">
+                          {activeDeposit.deposit_amount_crypto} {activeDeposit.crypto_asset || "USDT"}
+                        </span>
+                      </div>
+                    )}
+                    {activeDeposit.exchange_rate_snapshot && (
+                      <div className="flex justify-between">
+                        <span className="text-slate-400">{isRTL ? "سعر الصرف" : "Exchange Rate"}:</span>
+                        <span className="font-bold text-white font-mono">
+                          {activeDeposit.exchange_rate_snapshot} EGP
+                        </span>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">{isRTL ? "رقم المحفظة" : "Wallet Phone"}:</span>
+                    <span className="font-bold text-white">***{activeDeposit.wallet_number_last4}</span>
+                  </div>
+                )}
               </div>
+
+              {activeDeposit.pay_url && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    haptic.impact("medium");
+                    openTelegramLink(activeDeposit.pay_url!);
+                  }}
+                  className="w-full py-3 px-4 rounded-2xl bg-cyan-600 hover:bg-cyan-500 font-bold text-xs text-white transition flex items-center justify-center gap-1.5 shadow-lg shadow-cyan-600/30"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>{isRTL ? "فتح رابط الدفع في كريبتو بوت (CryptoBot)" : "Open CryptoBot Invoice"}</span>
+                </button>
+              )}
 
               <div className="flex gap-2">
                 <button
@@ -571,8 +631,8 @@ export function DepositModal({
                 <label className="text-xs font-semibold text-slate-300 block">
                   {isRTL ? "شبكة المحفظة الإلكترونية" : "Mobile Wallet Network"}
                 </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {WALLET_PROVIDERS.map((prov) => {
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {WALLET_PROVIDERS.filter((prov) => prov.id !== "cryptobot" || marketConfig?.cryptobot_enabled !== false).map((prov) => {
                     const isSelected = walletMethod === prov.id;
                     return (
                       <button
@@ -588,8 +648,12 @@ export function DepositModal({
                             : "border-white/5 bg-slate-800/50 hover:bg-slate-800 text-slate-400 hover:text-white"
                         }`}
                       >
-                        <Smartphone className={`w-4 h-4 ${isSelected ? prov.colorClass : ""}`} />
-                        <span className="text-[11px] font-bold block">
+                        {prov.id === "cryptobot" ? (
+                          <ShieldCheck className={`w-4 h-4 ${isSelected ? prov.colorClass : "text-cyan-400"}`} />
+                        ) : (
+                          <Smartphone className={`w-4 h-4 ${isSelected ? prov.colorClass : ""}`} />
+                        )}
+                        <span className="text-[11px] font-bold block truncate w-full">
                           {isRTL ? prov.nameAr : prov.nameEn}
                         </span>
                       </button>
@@ -598,31 +662,50 @@ export function DepositModal({
                 </div>
               </div>
 
-              {/* Phone Number Input */}
-              <div className="space-y-2">
-                <label className="text-xs font-semibold text-slate-300 block">
-                  {isRTL ? "رقم محفظة الهاتف (11 رقم)" : "11-Digit Mobile Number"}
-                </label>
-                <div className="relative">
-                  <input
-                    type="tel"
-                    inputMode="numeric"
-                    maxLength={11}
-                    value={phoneNumber}
-                    onChange={(e) => setPhoneNumber(e.target.value)}
-                    placeholder="01xxxxxxxxx"
-                    className="w-full px-4 py-3 rounded-2xl bg-slate-800/90 border border-white/10 text-white placeholder-slate-500 text-sm font-bold focus:outline-none focus:border-emerald-500/50 transition font-mono tracking-wider"
-                  />
-                  <div className="absolute top-1/2 -translate-y-1/2 ltr:right-4 rtl:left-4 text-[10px] font-bold text-slate-500">
-                    EG
+              {/* CryptoBot Info OR Phone Number Input */}
+              {isCrypto ? (
+                <div className="p-3.5 rounded-2xl bg-cyan-950/40 border border-cyan-500/30 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-200 font-medium flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4 text-cyan-400" />
+                      <span>{isRTL ? "إيداع فوري عبر CryptoBot" : "Instant Deposit via CryptoBot"}</span>
+                    </span>
+                    <span className="font-bold font-mono text-cyan-300 text-xs px-2.5 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-500/30">
+                      {payableUsdt ? `${payableUsdt} USDT` : "USDT"}
+                    </span>
                   </div>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    {isRTL
+                      ? `سيتم تحويلك إلى بوت CryptoBot لإيداع ما يعادل ${numericAmount} ج.م بعملة USDT.`
+                      : `You will be redirected to CryptoBot on Telegram to deposit the USDT equivalent of ${numericAmount} EGP.`}
+                  </p>
                 </div>
-                <span className="text-[10px] text-slate-400 block">
-                  {isRTL
-                    ? "يُستخدم الرقم حصرياً لإرسال طلب الموافقة وتأكيد السحب من محفظتك."
-                    : "Used solely to send the payment approval prompt to your mobile."}
-                </span>
-              </div>
+              ) : (
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-slate-300 block">
+                    {isRTL ? "رقم محفظة الهاتف (11 رقم)" : "11-Digit Mobile Number"}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={11}
+                      value={phoneNumber}
+                      onChange={(e) => setPhoneNumber(e.target.value)}
+                      placeholder="01xxxxxxxxx"
+                      className="w-full px-4 py-3 rounded-2xl bg-slate-800/90 border border-white/10 text-white placeholder-slate-500 text-sm font-bold focus:outline-none focus:border-emerald-500/50 transition font-mono tracking-wider"
+                    />
+                    <div className="absolute top-1/2 -translate-y-1/2 ltr:right-4 rtl:left-4 text-[10px] font-bold text-slate-500">
+                      EG
+                    </div>
+                  </div>
+                  <span className="text-[10px] text-slate-400 block">
+                    {isRTL
+                      ? "يُستخدم الرقم حصرياً لإرسال طلب الموافقة وتأكيد السحب من محفظتك."
+                      : "Used solely to send the payment approval prompt to your mobile."}
+                  </span>
+                </div>
+              )}
 
               {/* Validation Warning */}
               {validationError && (
@@ -635,7 +718,7 @@ export function DepositModal({
               {/* Submit Button */}
               <button
                 type="submit"
-                disabled={loading || cooldownRemaining > 0 || !!validationError || !phoneNumber.trim()}
+                disabled={loading || cooldownRemaining > 0 || !!validationError || (!isCrypto && !phoneNumber.trim())}
                 className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 font-bold text-white text-sm transition shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-40 disabled:cursor-not-allowed mt-4"
               >
                 {loading ? (

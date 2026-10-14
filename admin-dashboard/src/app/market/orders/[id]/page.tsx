@@ -23,6 +23,7 @@ import {
   Headphones,
   Loader2,
   RotateCcw,
+  ExternalLink,
 } from "lucide-react";
 import clsx from "clsx";
 
@@ -273,29 +274,65 @@ export default function OrderDetailPage() {
           </p>
 
           <div className="p-3 bg-slate-950/80 rounded-xl border border-slate-800 space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-400">{t("total_amount")}:</span>
-              <div className="flex items-center gap-1.5">
-                <span className="font-mono font-bold text-white">
-                  {parseFloat(order.customer_amount).toFixed(2)} {t("currency_egp")}
-                </span>
-                <button
-                  onClick={() =>
-                    copyToClipboard(
-                      parseFloat(order.customer_amount).toFixed(2),
-                      "amount"
-                    )
-                  }
-                  className="p-1 rounded bg-slate-800 text-slate-300 hover:text-white"
-                >
-                  {copiedKey === "amount" ? (
-                    <Check className="w-3 h-3 text-emerald-400" />
-                  ) : (
-                    <Copy className="w-3 h-3" />
-                  )}
-                </button>
+            {order.wallet_method === "cryptobot" && order.crypto_amount ? (
+              <>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">{isRTL ? "المبلغ المطلوب (USDT):" : "Payable Crypto:"}</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono font-bold text-cyan-400">
+                      {order.crypto_amount} {order.crypto_currency || "USDT"}
+                    </span>
+                    <button
+                      onClick={() => copyToClipboard(order.crypto_amount!, "crypto_amount")}
+                      className="p-1 rounded bg-slate-800 text-slate-300 hover:text-white"
+                    >
+                      {copiedKey === "crypto_amount" ? (
+                        <Check className="w-3 h-3 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between text-xs text-slate-400">
+                  <span>{t("total_amount")}:</span>
+                  <span className="font-mono text-slate-300">
+                    {parseFloat(order.customer_amount).toFixed(2)} {t("currency_egp")}
+                  </span>
+                </div>
+
+                {order.exchange_rate_snapshot && (
+                  <div className="text-[11px] text-slate-500 font-mono text-end">
+                    1 USDT ≈ {order.exchange_rate_snapshot} EGP
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-400">{t("total_amount")}:</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono font-bold text-white">
+                    {parseFloat(order.customer_amount).toFixed(2)} {t("currency_egp")}
+                  </span>
+                  <button
+                    onClick={() =>
+                      copyToClipboard(
+                        parseFloat(order.customer_amount).toFixed(2),
+                        "amount"
+                      )
+                    }
+                    className="p-1 rounded bg-slate-800 text-slate-300 hover:text-white"
+                  >
+                    {copiedKey === "amount" ? (
+                      <Check className="w-3 h-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
             {order.gateway_reference && (
               <div className="flex items-center justify-between text-xs">
@@ -320,6 +357,19 @@ export default function OrderDetailPage() {
               </div>
             )}
           </div>
+
+          {order.wallet_method === "cryptobot" && order.pay_url && (
+            <button
+              onClick={() => {
+                haptic.impact("medium");
+                openTelegramLink(order.pay_url!);
+              }}
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-cyan-600/20 active:scale-[0.99] transition-all"
+            >
+              <ExternalLink className="w-4 h-4" />
+              <span>{isRTL ? "فتح فاتورة CryptoBot والدفع" : "Open CryptoBot Invoice & Pay"}</span>
+            </button>
+          )}
 
           {/* Fix CRASH-4: Inline cancel confirmation — no window.confirm() */}
           {confirmingCancel ? (

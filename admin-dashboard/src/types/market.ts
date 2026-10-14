@@ -25,6 +25,8 @@ export interface MarketProduct {
   is_team_invite: boolean;
   is_featured?: boolean;
   original_price?: string | null;
+  price_usdt?: string | null;
+  manual_usdt_price?: string | null;
 }
 
 export interface MarketProductDetail extends MarketProduct {
@@ -50,7 +52,7 @@ export interface PromoValidateResult {
 export interface MarketCheckoutPayload {
   product_id: number;
   quantity: number;
-  wallet_method: "vf_cash" | "or_cash" | "et_cash" | "subzone_wallet";
+  wallet_method: "vf_cash" | "or_cash" | "et_cash" | "subzone_wallet" | "cryptobot";
   wallet_number?: string;
   promocode?: string;
   collected_inputs?: Record<string, string>;
@@ -98,6 +100,10 @@ export interface MarketCheckoutResult {
   message: string;
   instructions: string;
   created_at: string;
+  pay_url?: string | null;
+  crypto_amount?: string | null;
+  crypto_currency?: string | null;
+  exchange_rate_snapshot?: string | null;
 }
 
 export interface MarketOrderSummary {
@@ -110,6 +116,9 @@ export interface MarketOrderSummary {
   customer_amount: string;
   currency: string;
   wallet_method: string | null;
+  crypto_amount?: string | null;
+  crypto_currency?: string | null;
+  exchange_rate_snapshot?: string | null;
   created_at: string;
   is_fulfilled: boolean;
 }
@@ -136,6 +145,10 @@ export interface MarketOrderDetail {
   created_at: string;
   payment_confirmed_at: string | null;
   fulfilled_at: string | null;
+  crypto_amount?: string | null;
+  crypto_currency?: string | null;
+  exchange_rate_snapshot?: string | null;
+  pay_url?: string | null;
 }
 
 export interface MarketCustomerProfile {
@@ -183,6 +196,9 @@ export interface MarketConfig {
   support_url: string;
   miniapp_url: string;
   wallets: MarketWalletConfig[];
+  effective_usd_to_egp_rate?: string | number | null;
+  rate_mode?: string;
+  cryptobot_enabled?: boolean;
 }
 
 export interface MarketGiveaway {
@@ -370,7 +386,7 @@ export interface LuckPlayResponse {
 // Wallet Deposits via Payment Gateway
 // ---------------------------------------------------------------------------
 
-export type DepositWalletMethod = "vf_cash" | "or_cash" | "et_cash";
+export type DepositWalletMethod = "vf_cash" | "or_cash" | "et_cash" | "cryptobot";
 
 export interface CustomerDepositCreateRequest {
   amount: number;
@@ -394,6 +410,10 @@ export interface CustomerDepositItem {
   /** GAP-13: Backend-recorded failure reason for FAILED deposits */
   failure_reason?: string | null;
   cooldown_remaining_seconds?: number;
+  deposit_amount_crypto?: number | string | null;
+  crypto_asset?: string | null;
+  exchange_rate_snapshot?: number | string | null;
+  pay_url?: string | null;
 }
 
 export interface CustomerDepositsResponse {

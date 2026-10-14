@@ -209,6 +209,16 @@ export interface PricingSettings {
   source: string;
   updated_at: string | null;
   updated_by: number | null;
+  manual_usd_to_egp_rate?: string | null;
+  live_usd_to_egp_rate?: string | null;
+  rate_mode?: "MANUAL" | "AUTO_LIVE" | string;
+  admin_spread_egp?: string | null;
+  effective_usd_to_egp_rate?: string | null;
+  live_rate_updated_at?: string | null;
+  live_rate_source?: string | null;
+  cryptobot_enabled?: boolean;
+  cryptobot_configured?: boolean;
+  cryptobot_network?: string;
 }
 
 export interface ProductPriceBreakdown {
@@ -252,6 +262,11 @@ export interface AdminOrderListItem {
   updated_at: string;
   payment_status: string | null;
   supplier_status: string | null;
+  wallet_method?: string | null;
+  crypto_amount?: string | null;
+  crypto_currency?: string | null;
+  exchange_rate_snapshot?: string | null;
+  gateway_transaction_id?: string | null;
 }
 
 export interface AdminOrderCustomerSummary {

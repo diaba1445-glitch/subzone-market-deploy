@@ -363,6 +363,8 @@ class AdminPricingSettingsResponse(BaseModel):
     live_rate_updated_at: datetime | None = None
     live_rate_source: str | None = None
     cryptobot_enabled: bool = False
+    cryptobot_configured: bool = False
+    cryptobot_network: str = "mainnet"
 
 
 class AdminPricingSettingsUpdateRequest(BaseModel):

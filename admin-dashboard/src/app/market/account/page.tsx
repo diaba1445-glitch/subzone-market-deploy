@@ -60,7 +60,7 @@ import { TicketLedgerDrawer } from "@/components/market/TicketLedgerDrawer";
 import { RewardsGuideModal } from "@/components/market/RewardsGuideModal";
 
 export default function MarketAccountPage() {
-  const { t, user, lang, setLang, isRTL, haptic, openTelegramLink, isReady } = useTelegram();
+  const { t, user, lang, setLang, currency, setCurrency, formatPrice, isRTL, haptic, openTelegramLink, isReady } = useTelegram();
 
   const [account, setAccount] = useState<MarketAccountInfo | null>(null);
   const [config, setConfig] = useState<MarketConfig | null>(null);
@@ -327,6 +327,36 @@ export default function MarketAccountPage() {
               >
                 <Globe className="w-3 h-3 text-indigo-400" />
                 <span>{lang === "ar" ? "EN" : "عربي"}</span>
+              </button>
+            </div>
+
+            {/* Currency Toggle: [ EGP | USD ] */}
+            <div className="flex items-center p-0.5 bg-slate-950/80 rounded-xl border border-white/10 text-[10px] font-mono font-bold">
+              <button
+                type="button"
+                onClick={() => {
+                  haptic.selection();
+                  setCurrency("EGP");
+                }}
+                className={`px-2 py-0.5 rounded-lg transition-colors ${
+                  currency === "EGP" ? "bg-indigo-600 text-white shadow-sm" : "text-slate-400 hover:text-slate-200"
+                }`}
+                title="EGP Currency"
+              >
+                EGP
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  haptic.selection();
+                  setCurrency("USD");
+                }}
+                className={`px-2 py-0.5 rounded-lg transition-colors ${
+                  currency === "USD" ? "bg-emerald-600 text-white shadow-sm" : "text-slate-400 hover:text-slate-200"
+                }`}
+                title="USD Currency"
+              >
+                USD
               </button>
             </div>
 
@@ -1009,8 +1039,12 @@ export default function MarketAccountPage() {
                 {isRTL ? "الرصيد المتاح للاستخدام" : "Available Balance"}
               </span>
               <div className="text-2xl font-black text-white font-mono tracking-tight flex items-baseline gap-1.5">
-                <span className="text-emerald-400">{Number(wallet?.balance ?? 0).toFixed(2)}</span>
-                <span className="text-xs text-slate-400 font-sans font-semibold">{t("currency_egp")}</span>
+                <span className="text-emerald-400">{formatPrice(wallet?.balance ?? 0)}</span>
+                {currency === "USD" && (
+                  <span className="text-xs text-slate-400 font-sans font-semibold">
+                    (≈ {Number(wallet?.balance ?? 0).toFixed(2)} {t("currency_egp")})
+                  </span>
+                )}
               </div>
             </div>
 

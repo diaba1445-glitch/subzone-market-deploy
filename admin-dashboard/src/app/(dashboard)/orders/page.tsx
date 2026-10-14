@@ -438,7 +438,15 @@ function OrdersContent() {
 
                       {/* Amount */}
                       <td className="px-5 py-4 font-semibold text-slate-100 whitespace-nowrap">
-                        {formatMoney(order.customer_amount, order.currency)}
+                        <div>{formatMoney(order.customer_amount, order.currency)}</div>
+                        {order.crypto_amount && (
+                          <div className="text-[10px] text-cyan-400 font-normal">
+                            {order.crypto_amount} {order.crypto_currency || "USDT"}
+                            {order.exchange_rate_snapshot && (
+                              <span className="text-slate-500 ml-1">(@ {order.exchange_rate_snapshot})</span>
+                            )}
+                          </div>
+                        )}
                       </td>
 
                       {/* Order Status */}
@@ -450,21 +458,40 @@ function OrdersContent() {
 
                       {/* Payment Status */}
                       <td className="px-5 py-4 whitespace-nowrap">
-                        {order.payment_status ? (
-                          <span
-                            className={`text-[11px] font-mono px-2 py-0.5 rounded ${
-                              order.payment_status === "COMPLETED" || order.payment_status === "PAID"
-                                ? "bg-emerald-950/50 text-emerald-300 border border-emerald-800/40"
-                                : order.payment_status === "PENDING"
-                                ? "bg-amber-950/50 text-amber-300 border border-amber-800/40"
-                                : "bg-slate-800 text-slate-400"
-                            }`}
-                          >
-                            {order.payment_status}
-                          </span>
-                        ) : (
-                          <span className="text-slate-500">—</span>
-                        )}
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-1.5">
+                            {order.wallet_method === "cryptobot" ? (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-cyan-950/60 text-cyan-300 border border-cyan-800/40">
+                                CryptoBot
+                              </span>
+                            ) : order.wallet_method ? (
+                              <span className="text-[10px] text-slate-400 uppercase">
+                                {order.wallet_method.replace(/_/g, " ")}
+                              </span>
+                            ) : null}
+
+                            {order.payment_status ? (
+                              <span
+                                className={`text-[11px] font-mono px-2 py-0.5 rounded ${
+                                  order.payment_status === "COMPLETED" || order.payment_status === "PAID"
+                                    ? "bg-emerald-950/50 text-emerald-300 border border-emerald-800/40"
+                                    : order.payment_status === "PENDING"
+                                    ? "bg-amber-950/50 text-amber-300 border border-amber-800/40"
+                                    : "bg-slate-800 text-slate-400"
+                                }`}
+                              >
+                                {order.payment_status}
+                              </span>
+                            ) : (
+                              <span className="text-slate-500">—</span>
+                            )}
+                          </div>
+                          {order.gateway_transaction_id && (
+                            <div className="text-[10px] font-mono text-slate-500 truncate max-w-[130px]" title={order.gateway_transaction_id}>
+                              Inv: {order.gateway_transaction_id}
+                            </div>
+                          )}
+                        </div>
                       </td>
 
                       {/* Supplier Status */}

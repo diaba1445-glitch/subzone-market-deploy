@@ -10,6 +10,10 @@ export interface AdminDepositItem {
   status: "PENDING" | "COMPLETED" | "FAILED" | "CANCELLED" | string;
   wallet_method: string;
   wallet_number_last4: string;
+  deposit_amount_crypto?: number | string | null;
+  crypto_asset?: string | null;
+  exchange_rate_snapshot?: number | string | null;
+  rate_source?: string | null;
   gateway_transaction_id: string | null;
   gateway_reference: string | null;
   provider_status: string | null;

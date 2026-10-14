@@ -1,10 +1,11 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from "react";
-import { authenticateTelegramCustomer, setCustomerAuth } from "@/lib/api/market";
-import { MarketCustomerProfile } from "@/types/market";
+import { authenticateTelegramCustomer, getMarketConfig } from "@/lib/api/market";
+import { MarketConfig, MarketCustomerProfile } from "@/types/market";
 
 export type Language = "ar" | "en";
+export type Currency = "EGP" | "USD";
 
 interface TelegramUser {
   id: number;
@@ -25,6 +26,10 @@ interface TelegramContextValue {
   profile: MarketCustomerProfile | null;
   lang: Language;
   setLang: (lang: Language) => void;
+  currency: Currency;
+  setCurrency: (currency: Currency) => void;
+  formatPrice: (egpAmount: number | string | null | undefined, usdtAmount?: number | string | null) => string;
+  marketConfig: MarketConfig | null;
   isRTL: boolean;
   t: (key: string, defaultText?: string) => string;
   haptic: {
@@ -336,9 +341,25 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<TelegramUser | null>(null);
   const [profile, setProfile] = useState<MarketCustomerProfile | null>(null);
   const [lang, setLangState] = useState<Language>("ar");
+  const [currency, setCurrencyState] = useState<Currency>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const savedCurr = localStorage.getItem("subzone_currency") as Currency;
+        if (savedCurr === "USD" || savedCurr === "EGP") {
+          return savedCurr;
+        }
+      } catch {}
+    }
+    return "EGP";
+  });
+  const [marketConfig, setMarketConfig] = useState<MarketConfig | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+
+    getMarketConfig()
+      .then((cfg) => setMarketConfig(cfg))
+      .catch((err) => console.warn("Market config load failed:", err));
 
     const tg = (window as unknown as { Telegram?: { WebApp?: any } }).Telegram?.WebApp;
 
@@ -385,6 +406,13 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
       const savedLang = localStorage.getItem("subzone_lang") as Language;
       if (savedLang) setLangState(savedLang);
 
+      const savedCurr = localStorage.getItem("subzone_currency") as Currency;
+      if (savedCurr === "USD" || savedCurr === "EGP") setCurrencyState(savedCurr);
+
+      getMarketConfig()
+        .then((cfg) => setMarketConfig(cfg))
+        .catch((err) => console.warn("Market config load failed:", err));
+
       // Dev mock user — treated as authenticated for local development
       setUser({
         id: 100001,
@@ -403,6 +431,42 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
       localStorage.setItem("subzone_lang", newLang);
     }
   }, []);
+
+  const setCurrency = useCallback((newCurr: Currency) => {
+    setCurrencyState(newCurr);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("subzone_currency", newCurr);
+    }
+  }, []);
+
+  const formatPrice = useCallback(
+    (egpAmount: number | string | null | undefined, usdtAmount?: number | string | null): string => {
+      if (currency === "USD") {
+        if (usdtAmount !== undefined && usdtAmount !== null) {
+          const num = typeof usdtAmount === "number" ? usdtAmount : parseFloat(String(usdtAmount));
+          if (!isNaN(num)) {
+            return `$${num % 1 === 0 ? num.toFixed(0) : num.toFixed(2)}`;
+          }
+        }
+        if (egpAmount !== undefined && egpAmount !== null) {
+          const egpNum = typeof egpAmount === "number" ? egpAmount : parseFloat(String(egpAmount));
+          const fx = marketConfig?.effective_usd_to_egp_rate ? Number(marketConfig.effective_usd_to_egp_rate) : null;
+          if (!isNaN(egpNum) && fx && fx > 0) {
+            const converted = egpNum / fx;
+            return `$${converted.toFixed(2)}`;
+          }
+        }
+      }
+
+      if (egpAmount === null || egpAmount === undefined) {
+        return `0 ${lang === "ar" ? "ج.م" : "EGP"}`;
+      }
+      const num = typeof egpAmount === "number" ? egpAmount : parseFloat(String(egpAmount));
+      if (isNaN(num)) return `0 ${lang === "ar" ? "ج.م" : "EGP"}`;
+      return `${num % 1 === 0 ? num.toFixed(0) : num.toFixed(2)} ${lang === "ar" ? "ج.م" : "EGP"}`;
+    },
+    [currency, lang, marketConfig]
+  );
 
   const isRTL = useMemo(() => lang === "ar", [lang]);
 
@@ -464,6 +528,10 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
         profile,
         lang,
         setLang,
+        currency,
+        setCurrency,
+        formatPrice,
+        marketConfig,
         isRTL,
         t,
         haptic,

@@ -32,9 +32,14 @@ interface CheckoutModalProps {
 
 export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
   const router = useRouter();
-  const { t, haptic, isRTL } = useTelegram();
+  const { t, haptic, isRTL, currency, openTelegramLink, formatPrice, marketConfig } = useTelegram();
 
-  const [walletMethod, setWalletMethod] = useState<"vf_cash" | "or_cash" | "et_cash" | "subzone_wallet">("subzone_wallet");
+  const [walletMethod, setWalletMethod] = useState<"vf_cash" | "or_cash" | "et_cash" | "subzone_wallet" | "cryptobot">(() => {
+    if (currency === "USD" && marketConfig?.cryptobot_enabled !== false) {
+      return "cryptobot";
+    }
+    return "subzone_wallet";
+  });
   const [walletNumber, setWalletNumber] = useState("");
   const [customerWallet, setCustomerWallet] = useState<CustomerWalletInfo | null>(null);
   const [isWalletLoading, setIsWalletLoading] = useState(false);
@@ -47,17 +52,21 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
 
   useEffect(() => {
     if (isOpen) {
+      if (currency === "USD" && marketConfig?.cryptobot_enabled !== false) {
+        setWalletMethod("cryptobot");
+      }
       setIsWalletLoading(true);
       getCustomerWallet()
         .then((w) => setCustomerWallet(w))
         .catch(() => setCustomerWallet(null))
         .finally(() => setIsWalletLoading(false));
     }
-  }, [isOpen]);
+  }, [isOpen, currency, marketConfig?.cryptobot_enabled]);
 
   if (!isOpen || !plan) return null;
 
   const isSubzoneWallet = walletMethod === "subzone_wallet";
+  const isCryptoBot = walletMethod === "cryptobot";
   const walletBalance = Number(customerWallet?.balance ?? 0);
   const hasSufficientBalance = isSubzoneWallet ? walletBalance >= plan.finalAmount : true;
 
@@ -69,7 +78,16 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
       color: "from-indigo-600 to-purple-700",
       border: "border-indigo-500/40",
       bgActive: "bg-indigo-950/40",
-      prefix: "WLLT",
+      prefix: "SZ",
+    },
+    {
+      id: "cryptobot" as const,
+      name: "CryptoBot (USDT)",
+      name_ar: "كريبتو بوت (USDT)",
+      color: "from-cyan-600 to-blue-700",
+      border: "border-cyan-500/40",
+      bgActive: "bg-cyan-950/40",
+      prefix: "USDT",
     },
     {
       id: "vf_cash" as const,
@@ -106,14 +124,14 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
     // GAP-12: prevent race-condition double submissions
     if (submittingRef.current) return;
 
-    if (!isSubzoneWallet) {
+    if (!isSubzoneWallet && !isCryptoBot) {
       const cleanNumber = walletNumber.replace(/\D/g, "");
       if (cleanNumber.length !== 11) {
         setError("Please enter a valid 11-digit Egyptian wallet number (01XXXXXXXXX)");
         haptic.notification("error");
         return;
       }
-    } else {
+    } else if (isSubzoneWallet) {
       if (!hasSufficientBalance) {
         setError(
           isRTL
@@ -135,13 +153,19 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
         product_id: plan.product.id,
         quantity: plan.quantity,
         wallet_method: walletMethod,
-        wallet_number: isSubzoneWallet ? "WLLT" : walletNumber.replace(/\D/g, ""),
+        wallet_number: isSubzoneWallet ? "WLLT" : isCryptoBot ? "CRYPTOBOT" : walletNumber.replace(/\D/g, ""),
         promocode: plan.promocode,
         collected_inputs: plan.collectedInputs,
       });
 
       haptic.notification("success");
       onClose();
+
+      // If CryptoBot invoice URL is returned, open payment link directly
+      if (result.pay_url) {
+        openTelegramLink(result.pay_url);
+      }
+
       // Redirect to the live order tracking view
       router.push(`/market/orders/${result.order_id}`);
     } catch (err: unknown) {
@@ -228,8 +252,8 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
         ) : (
         <form onSubmit={handleConfirmCheckout} className="p-4 space-y-4">
           {/* Wallet Method Options */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {wallets.map((w) => {
+          <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-5 gap-2">
+            {wallets.filter((w) => w.id !== "cryptobot" || marketConfig?.cryptobot_enabled !== false).map((w) => {
               const selected = walletMethod === w.id;
               return (
                 <button
@@ -252,7 +276,15 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
                       w.color
                     )}
                   >
-                    {w.id === "subzone_wallet" ? "SZ" : w.id === "vf_cash" ? "VF" : w.id === "or_cash" ? "OR" : "ET"}
+                    {w.id === "subzone_wallet"
+                      ? "SZ"
+                      : w.id === "cryptobot"
+                      ? "USDT"
+                      : w.id === "vf_cash"
+                      ? "VF"
+                      : w.id === "or_cash"
+                      ? "OR"
+                      : "ET"}
                   </div>
                   <span className="text-[10px] font-semibold text-slate-200 truncate w-full">
                     {isRTL ? w.name_ar : w.name}
@@ -262,7 +294,7 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
             })}
           </div>
 
-          {/* Subzone Wallet Balance Card OR Phone Number Field */}
+          {/* Subzone Wallet Balance Card OR CryptoBot Card OR Phone Number Field */}
           {isSubzoneWallet ? (
             <div className="p-3.5 rounded-xl bg-indigo-950/40 border border-indigo-500/30 space-y-2">
               <div className="flex items-center justify-between text-xs">
@@ -287,6 +319,23 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
                     : "Insufficient balance to complete this purchase. Please select another payment method."}
                 </p>
               )}
+            </div>
+          ) : isCryptoBot ? (
+            <div className="p-3.5 rounded-xl bg-cyan-950/40 border border-cyan-500/30 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-200 font-medium flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-cyan-400" />
+                  <span>{isRTL ? "الدفع المشفر عبر CryptoBot" : "CryptoBot USDT Payment"}</span>
+                </span>
+                <span className="font-bold font-mono text-cyan-300 text-xs px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/30">
+                  USDT
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                {isRTL
+                  ? "سيتم إنشاء فاتورة دفع مشفرة وتحويلك مباشرة إلى بوت CryptoBot الرسمي لإتمام التحويل بأمان عبر USDT (TRC20 / TON / BEP20)."
+                  : "An invoice will be generated redirecting you to official CryptoBot on Telegram to complete your payment in USDT (TRC20 / TON / BEP20)."}
+              </p>
             </div>
           ) : (
             <div className="space-y-1.5">
@@ -328,16 +377,23 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
 
           {/* Summary Box */}
           <div className="p-3 bg-slate-900/90 rounded-xl border border-slate-800 text-xs space-y-1.5">
-            <div className="flex justify-between text-slate-400">
+            <div className="flex justify-between items-center text-slate-400">
               <span>{t("total_amount")}</span>
-              <span className="font-bold text-indigo-400 text-sm">
-                {plan.finalAmount.toFixed(2)} {t("currency_egp")}
-              </span>
+              <div className="text-right">
+                <span className="font-bold text-indigo-400 text-sm block">
+                  {formatPrice(plan.finalAmount, plan.product.price_usdt ? Number(plan.product.price_usdt) * plan.quantity : null)}
+                </span>
+                {currency === "USD" && (
+                  <span className="text-[10px] text-slate-500 font-mono">
+                    ≈ {plan.finalAmount.toFixed(2)} EGP
+                  </span>
+                )}
+              </div>
             </div>
             {plan.discountAmount > 0 && (
               <div className="flex justify-between text-emerald-400 text-[11px]">
                 <span>{t("discount")}</span>
-                <span>-{plan.discountAmount.toFixed(2)} {t("currency_egp")}</span>
+                <span>-{formatPrice(plan.discountAmount)}</span>
               </div>
             )}
           </div>
@@ -351,11 +407,16 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
             {loading ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>{t("paying_securely")}</span>
+                <span>{isCryptoBot ? (isRTL ? "جاري إنشاء الفاتورة..." : "Creating invoice...") : t("paying_securely")}</span>
+              </>
+            ) : isCryptoBot ? (
+              <>
+                <Lock className="w-4 h-4" />
+                <span>{isRTL ? "متابعة الدفع عبر CryptoBot" : "Pay with CryptoBot (USDT)"}</span>
               </>
             ) : isSubzoneWallet ? (
               <>
-                <Lock className="w-4 h-4" />
+                <CheckCircle2 className="w-4 h-4" />
                 <span>{isRTL ? "تأكيد الدفع من محفظة ساب زون" : "Confirm Subzone Wallet Payment"}</span>
               </>
             ) : (

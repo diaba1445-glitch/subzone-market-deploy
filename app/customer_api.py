@@ -12,7 +12,7 @@ import logging
 import math
 import re
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -48,6 +48,7 @@ from .providers.payment_gateway import Sha7nawyPaymentProvider
 from .services.capacity import SupplierCapacityService
 from .services.effective_capacity import EffectiveCapacityService
 from .services.catalog import CatalogService, resolve_final_price
+from .services.pricing_settings_service import PricingSettingsService
 from .services.customer_auth import (
     create_customer_session_token,
     get_current_customer,
@@ -165,6 +166,8 @@ class MarketProductItemResponse(BaseModel):
     description: str | None = None
     price: Decimal
     currency: str = "EGP"
+    price_usdt: Decimal | None = None
+    manual_usdt_price: Decimal | None = None
     category_id: int | None = None
     category_name: str | None = None
     duration: str | None = None
@@ -247,6 +250,9 @@ class MarketOrderSummaryResponse(BaseModel):
     customer_amount: Decimal
     currency: str
     wallet_method: str | None = None
+    crypto_amount: Decimal | None = None
+    crypto_currency: str | None = None
+    exchange_rate_snapshot: Decimal | None = None
     created_at: datetime
     is_fulfilled: bool = False
 
@@ -275,6 +281,10 @@ class MarketOrderDetailResponse(BaseModel):
     created_at: datetime
     payment_confirmed_at: datetime | None = None
     fulfilled_at: datetime | None = None
+    crypto_amount: Decimal | None = None
+    crypto_currency: str | None = None
+    exchange_rate_snapshot: Decimal | None = None
+    pay_url: str | None = None
 
 
 class MarketAccountResponse(BaseModel):
@@ -303,6 +313,9 @@ class MarketConfigResponse(BaseModel):
     support_url: str = ""
     miniapp_url: str
     wallets: list[dict[str, str]]
+    effective_usd_to_egp_rate: Decimal | None = None
+    rate_mode: str = "MANUAL"
+    cryptobot_enabled: bool = False
 
 
 class MarketGiveawaySummary(BaseModel):
@@ -440,7 +453,10 @@ def authenticate_telegram_customer(
 
 
 @router.get("/config", response_model=MarketConfigResponse)
-def get_market_config(settings: Settings = Depends(get_settings)) -> MarketConfigResponse:
+def get_market_config(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> MarketConfigResponse:
     """Public marketplace configuration and available mobile wallet methods."""
     wallets = [
         {
@@ -465,6 +481,24 @@ def get_market_config(settings: Settings = Depends(get_settings)) -> MarketConfi
             "badge": "ET",
         },
     ]
+
+    cb_enabled = bool(settings.cryptobot_enabled and settings.cryptobot_is_configured())
+    if cb_enabled:
+        wallets.append(
+            {
+                "id": "cryptobot",
+                "name": "CryptoBot (USDT)",
+                "name_ar": "كريبتو بوت (USDT)",
+                "color": "#0088cc",
+                "badge": "USDT",
+            }
+        )
+
+    pricing_svc = PricingSettingsService(db)
+    effective_fx = pricing_svc.get_effective_fx_rate(settings)
+    row = pricing_svc.get_current()
+    rate_mode = (row.rate_mode if row else "MANUAL").upper()
+
     support_handle = (settings.support_username or "").strip().lstrip("@")
     support_url = f"https://t.me/{support_handle}" if support_handle else ""
     return MarketConfigResponse(
@@ -476,6 +510,9 @@ def get_market_config(settings: Settings = Depends(get_settings)) -> MarketConfi
         support_url=support_url,
         miniapp_url=settings.get_effective_miniapp_url(),
         wallets=wallets,
+        effective_usd_to_egp_rate=effective_fx,
+        rate_mode=rate_mode,
+        cryptobot_enabled=cb_enabled,
     )
 
 
@@ -557,6 +594,8 @@ def get_market_products(
 
     # Pre-fetch effective capacity (supplier + financial) for all products
     capacities = effective_svc.get_effective_capacities(products) if products else {}
+    pricing_svc = PricingSettingsService(db)
+    effective_fx = pricing_svc.get_effective_fx_rate(settings)
 
     results = []
     for p in products:
@@ -564,6 +603,13 @@ def get_market_products(
         in_stock = cap.is_purchasable if cap else p.availability
         avail_qty = cap.effective_quantity if cap else (10 if in_stock else 0)
         effective_price = resolve_final_price(p)
+
+        if p.manual_usdt_price is not None and p.manual_usdt_price > Decimal("0"):
+            price_usdt = money(p.manual_usdt_price)
+        elif effective_fx is not None and effective_fx > Decimal("0"):
+            price_usdt = (effective_price / effective_fx).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
+        else:
+            price_usdt = None
 
         meta = p.product_metadata or {}
         supplier_raw = meta.get("supplier_raw") or {}
@@ -592,6 +638,8 @@ def get_market_products(
                 description=clean_telegram_markup(p.description),
                 price=effective_price,
                 currency=p.currency,
+                price_usdt=price_usdt,
+                manual_usdt_price=p.manual_usdt_price,
                 category_id=p.category_id,
                 category_name=p.category.name if p.category else None,
                 duration=p.duration,
@@ -664,6 +712,15 @@ def get_market_product_details(
 
     instructions = meta.get("instructions") or meta.get("activation_instructions")
 
+    pricing_svc = PricingSettingsService(db)
+    effective_fx = pricing_svc.get_effective_fx_rate(settings)
+    if product.manual_usdt_price is not None and product.manual_usdt_price > Decimal("0"):
+        price_usdt = money(product.manual_usdt_price)
+    elif effective_fx is not None and effective_fx > Decimal("0"):
+        price_usdt = (effective_price / effective_fx).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
+    else:
+        price_usdt = None
+
     return MarketProductDetailResponse(
         id=product.id,
         supplier_product_id=product.supplier_product_id,
@@ -672,6 +729,8 @@ def get_market_product_details(
         description=clean_telegram_markup(product.description),
         price=effective_price,
         currency=product.currency,
+        price_usdt=price_usdt,
+        manual_usdt_price=product.manual_usdt_price,
         category_id=product.category_id,
         category_name=product.category.name if product.category else None,
         duration=product.duration,
@@ -879,6 +938,7 @@ def get_customer_orders(
 
     results = []
     for o in orders:
+        p = o.payment
         results.append(
             MarketOrderSummaryResponse(
                 id=o.id,
@@ -889,7 +949,10 @@ def get_customer_orders(
                 status=o.status,
                 customer_amount=o.customer_amount,
                 currency=o.currency,
-                wallet_method=o.payment.wallet_method if o.payment else None,
+                wallet_method=p.wallet_method if p else None,
+                crypto_amount=p.crypto_amount if p else None,
+                crypto_currency=p.crypto_currency if p else None,
+                exchange_rate_snapshot=p.exchange_rate_snapshot if p else None,
                 created_at=o.created_at,
                 is_fulfilled=(o.status == OrderStatus.FULFILLED.value),
             )
@@ -918,18 +981,29 @@ def get_customer_order_detail(
         raw_inst = order.delivery_result.get("delivery_instructions")
         delivery_instructions = str(raw_inst).strip() if raw_inst else None
 
+    p = order.payment
+    pay_url = None
+    if p and p.wallet_method == "cryptobot" and p.raw_response:
+        pay_url = p.raw_response.get("bot_invoice_url") or p.raw_response.get("pay_url")
+
     payment_instructions = None
     if order.status in {
         OrderStatus.PENDING_PAYMENT.value,
         OrderStatus.PAYMENT_CREATED.value,
         OrderStatus.PAYMENT_PENDING.value,
     }:
-        amount = order.payment.amount if order.payment else order.customer_amount
-        curr = order.currency
-        payment_instructions = (
-            f"طلب الدفع قيد الانتظار بقيمة {amount} {curr}. "
-            "يرجى تأكيد المعاملة من محفظتك الإلكترونية."
-        )
+        if p and p.wallet_method == "cryptobot" and p.crypto_amount:
+            payment_instructions = (
+                f"طلب الدفع عبر CryptoBot بقيمة {p.crypto_amount} {p.crypto_currency or 'USDT'} قيد الانتظار. "
+                "يرجى فتح رابط الفاتورة لإتمام الدفع."
+            )
+        else:
+            amount = p.amount if p else order.customer_amount
+            curr = order.currency
+            payment_instructions = (
+                f"طلب الدفع قيد الانتظار بقيمة {amount} {curr}. "
+                "يرجى تأكيد المعاملة من محفظتك الإلكترونية."
+            )
 
     return MarketOrderDetailResponse(
         id=order.id,
@@ -942,9 +1016,9 @@ def get_customer_order_detail(
         discount_amount=order.discount_amount,
         currency=order.currency,
         status=order.status,
-        wallet_method=order.payment.wallet_method if order.payment else None,
-        wallet_number_last4=order.payment.wallet_number_last4 if order.payment else None,
-        gateway_reference=order.payment.gateway_reference if order.payment else None,
+        wallet_method=p.wallet_method if p else None,
+        wallet_number_last4=p.wallet_number_last4 if p else None,
+        gateway_reference=p.gateway_reference if p else None,
         delivery_codes=delivery_codes,
         delivery_instructions=delivery_instructions,
         is_fulfilled=(order.status == OrderStatus.FULFILLED.value),
@@ -953,6 +1027,10 @@ def get_customer_order_detail(
         created_at=order.created_at,
         payment_confirmed_at=order.payment_confirmed_at,
         fulfilled_at=order.fulfilled_at,
+        crypto_amount=p.crypto_amount if p else None,
+        crypto_currency=p.crypto_currency if p else None,
+        exchange_rate_snapshot=p.exchange_rate_snapshot if p else None,
+        pay_url=pay_url,
     )
 
 

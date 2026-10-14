@@ -6,6 +6,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   getPricingSettings,
   updatePricingSettings,
+  refreshPricingFx,
   resetPricingSettings,
   getProductPricing,
   setProductPriceOverride,
@@ -32,6 +33,9 @@ import {
   Search,
   ShieldCheck,
   Package,
+  Coins,
+  TrendingUp,
+  Lock,
 } from "lucide-react";
 
 interface PricingSettingsFormProps {
@@ -159,6 +163,349 @@ function PricingSettingsForm({ settings }: PricingSettingsFormProps) {
         </form>
       </CardContent>
     </Card>
+  );
+}
+
+interface ExchangeRateCryptoEngineProps {
+  settings: PricingSettings;
+}
+
+function ExchangeRateCryptoEngine({ settings }: ExchangeRateCryptoEngineProps) {
+  const queryClient = useQueryClient();
+
+  const [rateMode, setRateMode] = useState<"MANUAL" | "AUTO_LIVE">(
+    (settings.rate_mode as "MANUAL" | "AUTO_LIVE") || "MANUAL"
+  );
+  const [manualRate, setManualRate] = useState<string>(
+    settings.manual_usd_to_egp_rate ? String(settings.manual_usd_to_egp_rate) : "50.00"
+  );
+  const [adminSpread, setAdminSpread] = useState<string>(
+    settings.admin_spread_egp !== undefined && settings.admin_spread_egp !== null
+      ? String(settings.admin_spread_egp)
+      : "0.00"
+  );
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [formSuccess, setFormSuccess] = useState<string | null>(null);
+
+  const hasUnsavedChanges =
+    rateMode !== (settings.rate_mode || "MANUAL") ||
+    manualRate !== String(settings.manual_usd_to_egp_rate ?? "") ||
+    adminSpread !== String(settings.admin_spread_egp ?? "0.00");
+
+  const saveSettingsMutation = useMutation({
+    mutationFn: () => {
+      const parsedManual = parseFloat(manualRate);
+      if (rateMode === "MANUAL" && (isNaN(parsedManual) || parsedManual <= 0)) {
+        throw new Error("Manual USD/EGP rate must be a positive number.");
+      }
+      const parsedSpread = parseFloat(adminSpread);
+      if (isNaN(parsedSpread) || parsedSpread < 0) {
+        throw new Error("Admin spread must be a valid non-negative number.");
+      }
+
+      return updatePricingSettings({
+        rate_mode: rateMode,
+        manual_usd_to_egp_rate: parsedManual,
+        admin_spread_egp: parsedSpread,
+      });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["pricing-settings"] });
+      setFormSuccess("Exchange rate & FX controls saved successfully.");
+      setFormError(null);
+      setTimeout(() => setFormSuccess(null), 4000);
+    },
+    onError: (err: ApiError | Error) => {
+      const detail = (err as ApiError).detail as { error?: string; message?: string } | undefined;
+      setFormError(detail?.message || err.message || "Failed to update exchange rate settings.");
+    },
+  });
+
+  const refreshFxMutation = useMutation({
+    mutationFn: refreshPricingFx,
+    onSuccess: (data) => {
+      queryClient.invalidateQueries({ queryKey: ["pricing-settings"] });
+      setFormSuccess(
+        `Live FX rate refreshed successfully: 1 USD = ${data.live_usd_to_egp_rate ?? data.effective_usd_to_egp_rate} EGP`
+      );
+      setFormError(null);
+      setTimeout(() => setFormSuccess(null), 4000);
+    },
+    onError: (err: ApiError) => {
+      const detail = err.detail as { error?: string; message?: string } | undefined;
+      setFormError(detail?.message || err.message || "Failed to refresh live exchange rate from external provider.");
+    },
+  });
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    saveSettingsMutation.mutate();
+  };
+
+  const previewEffective =
+    rateMode === "MANUAL"
+      ? manualRate
+      : (
+          (parseFloat(String(settings.live_usd_to_egp_rate || 50)) || 50) +
+          (parseFloat(adminSpread) || 0)
+        ).toFixed(2);
+
+  return (
+    <div className="space-y-6">
+      {formSuccess && (
+        <Alert variant="success">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+            <span>{formSuccess}</span>
+          </div>
+        </Alert>
+      )}
+
+      {formError && (
+        <Alert variant="error">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400" />
+            <span>{formError}</span>
+          </div>
+        </Alert>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Exchange Rate Engine Card */}
+        <Card className="lg:col-span-2 border-slate-800/80 bg-slate-900/70 shadow-xl">
+          <CardHeader className="border-b border-slate-800 pb-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <CardTitle className="text-sm font-semibold text-white flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-emerald-400" />
+                  <span>USD/EGP Exchange Rate Engine</span>
+                </CardTitle>
+                <CardDescription className="text-xs text-slate-400">
+                  Control how USD & USDT prices are converted from base EGP prices across customer MiniApp and CryptoBot checkout.
+                </CardDescription>
+              </div>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => refreshFxMutation.mutate()}
+                loading={refreshFxMutation.isPending}
+                className="gap-1.5 text-xs self-start sm:self-auto border-slate-700 hover:bg-slate-800"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshFxMutation.isPending ? "animate-spin text-emerald-400" : ""}`} />
+                <span>Refresh Live Rate</span>
+              </Button>
+            </div>
+          </CardHeader>
+
+          <CardContent className="pt-6">
+            <form onSubmit={handleSubmit} className="space-y-6">
+              {/* Mode Selection Toggle */}
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                  Exchange Rate Mode
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div
+                    onClick={() => setRateMode("MANUAL")}
+                    className={`cursor-pointer p-4 rounded-xl border transition-all ${
+                      rateMode === "MANUAL"
+                        ? "bg-emerald-950/20 border-emerald-500/80 shadow-md ring-1 ring-emerald-500/50"
+                        : "bg-slate-950/60 border-slate-800 hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-xs font-bold text-white">MANUAL (Fixed Rate)</span>
+                      <input
+                        type="radio"
+                        checked={rateMode === "MANUAL"}
+                        onChange={() => setRateMode("MANUAL")}
+                        className="accent-emerald-500"
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Use an operator-configured fixed rate. Never fluctuates with upstream market changes.
+                    </p>
+                  </div>
+
+                  <div
+                    onClick={() => setRateMode("AUTO_LIVE")}
+                    className={`cursor-pointer p-4 rounded-xl border transition-all ${
+                      rateMode === "AUTO_LIVE"
+                        ? "bg-emerald-950/20 border-emerald-500/80 shadow-md ring-1 ring-emerald-500/50"
+                        : "bg-slate-950/60 border-slate-800 hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-xs font-bold text-white">AUTO_LIVE (Live FX + Spread)</span>
+                      <input
+                        type="radio"
+                        checked={rateMode === "AUTO_LIVE"}
+                        onChange={() => setRateMode("AUTO_LIVE")}
+                        className="accent-emerald-500"
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Fetches live market FX and automatically applies your configured EGP profit spread.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Rate Inputs */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Input
+                  label="Manual USD/EGP Rate"
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  placeholder="e.g., 50.00"
+                  value={manualRate}
+                  onChange={(e) => setManualRate(e.target.value)}
+                  disabled={rateMode !== "MANUAL"}
+                  helperText={
+                    rateMode === "MANUAL"
+                      ? "Active: Used directly for all customer USD/USDT conversions"
+                      : "Inactive: Switch to MANUAL mode to enforce this rate"
+                  }
+                  required={rateMode === "MANUAL"}
+                />
+
+                <Input
+                  label="Admin EGP Spread (+EGP)"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder="e.g., 0.50"
+                  value={adminSpread}
+                  onChange={(e) => setAdminSpread(e.target.value)}
+                  helperText="Spread added above live FX market rate (effective = live_rate + spread)"
+                  required
+                />
+              </div>
+
+              {/* Rate Breakdown Overview */}
+              <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800/80 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <div className="text-[11px] text-slate-500 uppercase font-medium">Effective Rate</div>
+                  <div className="text-lg font-bold text-emerald-400">
+                    1 USD = {settings.effective_usd_to_egp_rate || previewEffective} EGP
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    {hasUnsavedChanges ? `Preview: ~${previewEffective} EGP` : "Currently Active"}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-[11px] text-slate-500 uppercase font-medium">Upstream Market Rate</div>
+                  <div className="text-lg font-semibold text-slate-200">
+                    {settings.live_usd_to_egp_rate ? `1 USD = ${settings.live_usd_to_egp_rate} EGP` : "Unavailable"}
+                  </div>
+                  <div className="text-[10px] text-slate-400 truncate" title={settings.live_rate_source || "Open Exchange Rates"}>
+                    Source: {settings.live_rate_source || "ER-API"}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-[11px] text-slate-500 uppercase font-medium">Last FX Refresh</div>
+                  <div className="text-xs font-medium text-slate-300 mt-1">
+                    {settings.live_rate_updated_at ? formatDate(settings.live_rate_updated_at) : "Never"}
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">
+                    Mode: <span className="font-semibold text-slate-300">{settings.rate_mode || "MANUAL"}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Form Action Bar */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-4 border-t border-slate-800/80">
+                <div className="text-[11px] text-slate-500">
+                  {hasUnsavedChanges ? (
+                    <span className="text-amber-400 font-medium">● You have unsaved rate changes</span>
+                  ) : (
+                    <span>All rate settings in sync with server</span>
+                  )}
+                </div>
+
+                <Button
+                  type="submit"
+                  loading={saveSettingsMutation.isPending}
+                  className="gap-2"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>Save Exchange Rate Settings</span>
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+
+        {/* CryptoBot Gateway Status Card */}
+        <Card className="border-slate-800/80 bg-slate-900/70 shadow-xl flex flex-col justify-between">
+          <div>
+            <CardHeader className="border-b border-slate-800 pb-4">
+              <CardTitle className="text-sm font-semibold text-white flex items-center gap-2">
+                <Coins className="w-4 h-4 text-cyan-400" />
+                <span>CryptoBot Payment Gateway</span>
+              </CardTitle>
+              <CardDescription className="text-xs text-slate-400">
+                Official Crypto Pay API integration status and verified security parameters.
+              </CardDescription>
+            </CardHeader>
+
+            <CardContent className="pt-6 space-y-4">
+              <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800/80 space-y-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">API Token:</span>
+                  <Badge variant={settings.cryptobot_configured ? "success" : "danger"}>
+                    {settings.cryptobot_configured ? "Configured" : "Not Configured"}
+                  </Badge>
+                </div>
+
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">Accepting Payments:</span>
+                  <Badge variant={settings.cryptobot_enabled && settings.cryptobot_configured ? "success" : "warning"}>
+                    {settings.cryptobot_enabled && settings.cryptobot_configured ? "Active" : "Disabled"}
+                  </Badge>
+                </div>
+
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">Network:</span>
+                  <span className="font-mono text-xs text-cyan-300 uppercase font-semibold">
+                    {settings.cryptobot_network || "mainnet"}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">Supported Asset:</span>
+                  <span className="font-mono text-xs text-slate-200 font-semibold">USDT (TRC20 / TON)</span>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800/80 space-y-2">
+                <div className="text-xs font-semibold text-slate-300">Authoritative Webhook Path</div>
+                <div className="font-mono text-[11px] text-cyan-400 bg-slate-900 px-2 py-1 rounded border border-slate-800 truncate select-all">
+                  /api/v1/webhooks/cryptobot
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  Signed HMAC-SHA256 verification active. Duplicate webhook prevention with idempotency locking.
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg bg-indigo-950/20 border border-indigo-800/40 text-[11px] text-indigo-300 flex items-start gap-2">
+                <Lock className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+                <span>
+                  Tokens and private credentials are never exposed to the browser. Final invoice amounts are server-computed.
+                </span>
+              </div>
+            </CardContent>
+          </div>
+        </Card>
+      </div>
+    </div>
   );
 }
 
@@ -519,7 +866,27 @@ function PricingPageContent() {
         ) : null}
       </div>
 
-      {/* SECTION 2: PRODUCT PRICING BREAKDOWN & PRICE OVERRIDE */}
+      {/* SECTION 2: EXCHANGE RATE ENGINE & CRYPTOBOT GATEWAY */}
+      <div className="space-y-4 pt-4 border-t border-slate-800">
+        <div>
+          <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+            <Coins className="w-4 h-4 text-cyan-400" />
+            <span>Exchange Rate Engine & CryptoBot Gateway</span>
+          </h2>
+          <p className="text-xs text-slate-400">
+            Control live and manual USD/EGP rates, profit spread margins, and CryptoBot USDT payment acceptance
+          </p>
+        </div>
+
+        {pricingSettings && (
+          <ExchangeRateCryptoEngine
+            key={`fx-${pricingSettings.source}-${pricingSettings.updated_at || ""}-${pricingSettings.rate_mode || ""}`}
+            settings={pricingSettings}
+          />
+        )}
+      </div>
+
+      {/* SECTION 3: PRODUCT PRICING BREAKDOWN & PRICE OVERRIDE */}
       <div className="space-y-4 pt-4 border-t border-slate-800">
         <div>
           <h2 className="text-sm font-semibold text-white flex items-center gap-2">

@@ -100,6 +100,11 @@ class AdminOrderListItem(BaseModel):
     updated_at: datetime
     payment_status: str | None
     supplier_status: str | None
+    wallet_method: str | None = None
+    crypto_amount: Decimal | None = None
+    crypto_currency: str | None = None
+    exchange_rate_snapshot: Decimal | None = None
+    gateway_transaction_id: str | None = None
 
 
 class AdminOrderListResponse(BaseModel):
@@ -176,7 +181,8 @@ class AdminOrderPatchResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 def _build_list_item(order: Order) -> AdminOrderListItem:
-    payment_status = order.payment.status if order.payment else None
+    p = order.payment
+    payment_status = p.status if p else None
     supplier_status = order.supplier_order.status if order.supplier_order else None
     user = order.user
     product = order.product
@@ -197,6 +203,11 @@ def _build_list_item(order: Order) -> AdminOrderListItem:
         updated_at=order.updated_at,
         payment_status=payment_status,
         supplier_status=supplier_status,
+        wallet_method=p.wallet_method if p else None,
+        crypto_amount=p.crypto_amount if p else None,
+        crypto_currency=p.crypto_currency if p else None,
+        exchange_rate_snapshot=p.exchange_rate_snapshot if p else None,
+        gateway_transaction_id=p.gateway_transaction_id if p else None,
     )
 
 

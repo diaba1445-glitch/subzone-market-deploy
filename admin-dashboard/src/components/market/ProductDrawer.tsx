@@ -50,7 +50,7 @@ export function ProductDrawer({
   onClose,
   onProceedToCheckout,
 }: ProductDrawerProps) {
-  const { t, isRTL, haptic } = useTelegram();
+  const { t, isRTL, haptic, formatPrice } = useTelegram();
   const [details, setDetails] = useState<MarketProductDetail | null>(null);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [quantity, setQuantity] = useState(1);
@@ -253,11 +253,11 @@ export function ProductDrawer({
               </span>
               <div className="flex items-center gap-1.5 flex-wrap justify-end">
                 <span className="text-xs font-bold text-white bg-indigo-600/90 backdrop-blur-md px-2.5 py-1 rounded-lg shadow-sm">
-                  {formatDisplayPrice(product.price)} {t("currency_egp")}
+                  {formatPrice(product.price, product.price_usdt)}
                 </span>
                 {product.original_price && parseFloat(product.original_price) > 0 && (
                   <span className="text-xs text-slate-400 line-through bg-black/60 backdrop-blur-md px-2 py-1 rounded-lg border border-white/10 font-mono">
-                    {formatDisplayPrice(product.original_price)} {t("currency_egp")}
+                    {formatPrice(product.original_price)}
                   </span>
                 )}
               </div>
@@ -449,21 +449,21 @@ export function ProductDrawer({
               <div className="flex justify-between text-xs text-slate-400">
                 <span>{isRTL ? "السعر قبل الخصم" : "Original Price"}</span>
                 <span className="line-through text-slate-500 font-mono">
-                  {(parseFloat(product.original_price) * quantity).toFixed(2)} {t("currency_egp")}
+                  {formatPrice(parseFloat(product.original_price) * quantity)}
                 </span>
               </div>
             )}
             <div className="flex justify-between text-xs text-slate-400">
               <span>{t("subtotal")}</span>
               <span>
-                {subtotal.toFixed(2)} {t("currency_egp")}
+                {formatPrice(subtotal, product.price_usdt ? Number(product.price_usdt) * quantity : null)}
               </span>
             </div>
             {discount > 0 && (
               <div className="flex justify-between text-xs text-emerald-400">
                 <span>{t("discount")}</span>
                 <span>
-                  -{discount.toFixed(2)} {t("currency_egp")}
+                  -{formatPrice(discount)}
                 </span>
               </div>
             )}
@@ -472,7 +472,7 @@ export function ProductDrawer({
                 {t("total_amount")}
               </span>
               <span className="font-extrabold text-indigo-400 text-lg">
-                {total.toFixed(2)} {t("currency_egp")}
+                {formatPrice(total, product.price_usdt ? (Number(product.price_usdt) * quantity) - (subtotal > 0 ? (discount / subtotal) * (Number(product.price_usdt) * quantity) : 0) : null)}
               </span>
             </div>
           </div>

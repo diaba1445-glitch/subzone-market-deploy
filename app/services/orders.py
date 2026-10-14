@@ -855,7 +855,12 @@ class OrderService:
         effective_fx = pricing_svc.get_effective_fx_rate(self.settings)
 
         if product and product.manual_usdt_price is not None and product.manual_usdt_price > Decimal("0"):
-            crypto_amount = money(product.manual_usdt_price * Decimal(str(order.quantity)))
+            base_manual = product.manual_usdt_price * Decimal(str(order.quantity))
+            if order.original_amount and order.original_amount > Decimal("0") and order.discount_amount and order.discount_amount > Decimal("0"):
+                ratio = order.customer_amount / order.original_amount
+                crypto_amount = (base_manual * ratio).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
+            else:
+                crypto_amount = money(base_manual)
             rate_source = "PRODUCT_USDT_OVERRIDE"
             rate_snapshot = effective_fx
         else:

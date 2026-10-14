@@ -19,7 +19,7 @@ import {
 import clsx from "clsx";
 
 export default function MarketOrdersPage() {
-  const { t, isRTL, haptic, isReady } = useTelegram();
+  const { t, isRTL, haptic, isReady, formatPrice } = useTelegram();
   const [orders, setOrders] = useState<MarketOrderSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<"all" | "pending" | "completed">("all");
@@ -186,7 +186,7 @@ export default function MarketOrdersPage() {
                     <span className="text-slate-500">{dateStr}</span>
                     <span>•</span>
                     <span className="font-semibold text-white">
-                      {parseFloat(order.customer_amount).toFixed(2)} {t("currency_egp")}
+                      {formatPrice(order.customer_amount, order.crypto_amount)}
                     </span>
                   </div>
                   <div className="flex items-center gap-1 text-indigo-400 font-medium text-[11px]">

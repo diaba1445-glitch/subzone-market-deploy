@@ -1259,4 +1259,111 @@ def test_cannot_initiate_payment_on_terminal_order(db, cryptobot_settings):
         order_svc.create_payment_request(order.id, "01000000000", provider)
 
 
+def test_customer_order_detail_cryptobot_fields(db, cryptobot_settings):
+    """Verify customer order list and order detail APIs expose crypto amounts, exchange rate, and pay_url."""
+    seed_pricing_settings(db, mode="MANUAL", manual_rate="50.00")
+    user = seed_test_user(db, telegram_id=888555)
+    order, payment = seed_order_with_payment(
+        db,
+        cryptobot_settings,
+        order_ref="ORD-DETAIL-CRYPTO-1",
+        crypto_amount="4.50",
+        gateway_ref="778899",
+    )
+    order.user_id = user.id
+    payment.exchange_rate_snapshot = Decimal("50.00")
+    payment.raw_response = {
+        "invoice_id": 778899,
+        "bot_invoice_url": "https://t.me/CryptoBot?start=IVdetail778899",
+    }
+    db.commit()
+
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_settings] = lambda: cryptobot_settings
+    app.dependency_overrides[get_current_customer] = lambda: user
+    client = TestClient(app)
+
+    try:
+        # 1. Orders summary list
+        res_list = client.get("/api/v1/market/orders")
+        assert res_list.status_code == 200
+        items = res_list.json()
+        matching = [i for i in items if i["id"] == order.id]
+        assert len(matching) == 1
+        assert Decimal(str(matching[0]["crypto_amount"])) == Decimal("4.50")
+        assert matching[0]["crypto_currency"] == "USDT"
+        assert Decimal(str(matching[0]["exchange_rate_snapshot"])) == Decimal("50.00")
+
+        # 2. Order detail
+        res_detail = client.get(f"/api/v1/market/orders/{order.id}")
+        assert res_detail.status_code == 200
+        detail = res_detail.json()
+        assert Decimal(str(detail["crypto_amount"])) == Decimal("4.50")
+        assert detail["crypto_currency"] == "USDT"
+        assert Decimal(str(detail["exchange_rate_snapshot"])) == Decimal("50.00")
+        assert detail["pay_url"] == "https://t.me/CryptoBot?start=IVdetail778899"
+        assert "CryptoBot" in detail["payment_instructions"]
+        assert "4.5" in detail["payment_instructions"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_order_checkout_manual_usdt_with_discount(db, cryptobot_settings):
+    """When a manual_usdt_price is configured and an order receives a discount, crypto_amount is proportionally discounted."""
+    seed_pricing_settings(db, mode="MANUAL", manual_rate="50.00")
+    prod = seed_test_product(db, customer_price="100.00", manual_usdt="10.00")
+    user = seed_test_user(db, telegram_id=888666)
+
+    order = Order(
+        internal_order_id="ORD-DISCOUNT-USDT-1",
+        user_id=user.id,
+        product_id=prod.id,
+        quantity=1,
+        status=OrderStatus.PENDING_PAYMENT.value,
+        customer_price=Decimal("100.00"),
+        customer_amount=Decimal("80.00"),  # 20% discount applied
+        original_amount=Decimal("100.00"),
+        discount_amount=Decimal("20.00"),
+        supplier_cost=Decimal("50.00"),
+        payment_fee=Decimal("0.00"),
+        risk_reserve=Decimal("0.00"),
+        gross_profit=Decimal("30.00"),
+        net_profit=Decimal("30.00"),
+        currency="EGP",
+    )
+    db.add(order)
+    db.flush()
+    payment = Payment(
+        order_id=order.id,
+        idempotency_key=order.internal_order_id,
+        amount=order.customer_amount,
+        currency="EGP",
+        wallet_method="cryptobot",
+        status="PENDING",
+    )
+    db.add(payment)
+    db.commit()
+
+    order_svc = OrderService(db, cryptobot_settings)
+    provider = CryptoBotProvider(cryptobot_settings)
+
+    with patch.object(
+        CryptoBotProvider,
+        "create_invoice",
+        return_value=CryptoInvoiceResult(
+            invoice_id=992233,
+            status="active",
+            pay_url="https://t.me/CryptoBot?start=IVdiscount",
+            amount=Decimal("8.00"),
+            asset="USDT",
+        ),
+    ):
+        ord_res, pay_res, pay_url = order_svc.create_payment_request(order.id, "", provider)
+        # Base manual was 10.00 USDT. With 20% discount, crypto_amount must be 8.00 USDT
+        assert pay_res.crypto_amount == Decimal("8.00")
+        assert pay_res.crypto_currency == "USDT"
+        assert pay_res.rate_source == "PRODUCT_USDT_OVERRIDE"
+
+
+
 

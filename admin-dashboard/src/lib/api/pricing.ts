@@ -12,12 +12,21 @@ export interface UpdatePricingSettingsPayload {
   min_profit_egp?: string | number;
   gateway_fee_percent?: string | number;
   risk_reserve_egp?: string | number;
+  manual_usd_to_egp_rate?: string | number | null;
+  rate_mode?: "MANUAL" | "AUTO_LIVE" | string;
+  admin_spread_egp?: string | number | null;
 }
 
 export async function updatePricingSettings(payload: UpdatePricingSettingsPayload): Promise<PricingSettings> {
   return apiClient<PricingSettings>("/api/v1/admin/pricing/settings", {
     method: "PATCH",
     body: payload,
+  });
+}
+
+export async function refreshPricingFx(): Promise<PricingSettings> {
+  return apiClient<PricingSettings>("/api/v1/admin/pricing/settings/refresh-fx", {
+    method: "POST",
   });
 }
 

@@ -34,7 +34,7 @@ function formatDisplayPrice(val: string | number | null | undefined): string {
 }
 
 export default function MarketHomePage() {
-  const { t, user, isRTL, haptic, lang, setLang, isReady } = useTelegram();
+  const { t, user, isRTL, haptic, lang, setLang, currency, setCurrency, formatPrice, isReady } = useTelegram();
 
   const [categories, setCategories] = useState<MarketCategory[]>([]);
   const [products, setProducts] = useState<MarketProduct[]>([]);
@@ -262,7 +262,40 @@ export default function MarketHomePage() {
           >
             {lang === "ar" ? "EN" : "عربي"}
           </button>
-          <div className="flex items-center gap-1 text-[11px] text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
+
+          {/* Currency Switcher: [ EGP | USD ] */}
+          <div className="flex items-center bg-slate-800/80 rounded-full p-0.5 border border-white/10 text-[10px] font-mono font-bold shadow-sm">
+            <button
+              type="button"
+              onClick={() => {
+                haptic.selection();
+                setCurrency("EGP");
+              }}
+              className={clsx(
+                "px-2 py-0.5 rounded-full transition-colors",
+                currency === "EGP" ? "bg-indigo-600 text-white shadow-sm" : "text-slate-400 hover:text-slate-200"
+              )}
+              title="EGP Currency"
+            >
+              EGP
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                haptic.selection();
+                setCurrency("USD");
+              }}
+              className={clsx(
+                "px-2 py-0.5 rounded-full transition-colors",
+                currency === "USD" ? "bg-emerald-600 text-white shadow-sm" : "text-slate-400 hover:text-slate-200"
+              )}
+              title="USD Currency"
+            >
+              USD
+            </button>
+          </div>
+
+          <div className="hidden xs:flex items-center gap-1 text-[11px] text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
             <ShieldCheck className="w-3.5 h-3.5" />
             <span>{isRTL ? "معتمد" : "Verified"}</span>
           </div>
@@ -447,11 +480,11 @@ export default function MarketHomePage() {
                     <span>•</span>
                     <span className="flex items-center gap-1.5">
                       <span>
-                        {formatDisplayPrice(prod.price)} {t("currency_egp")}
+                        {formatPrice(prod.price, prod.price_usdt)}
                       </span>
                       {prod.original_price && parseFloat(prod.original_price) > 0 && (
                         <span className="line-through text-white/60 text-[10px] font-normal">
-                          {formatDisplayPrice(prod.original_price)} {t("currency_egp")}
+                          {formatPrice(prod.original_price)}
                         </span>
                       )}
                     </span>
@@ -586,17 +619,11 @@ export default function MarketHomePage() {
                   <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-1.5">
                     <div className="shrink-0 flex items-baseline gap-1.5 flex-wrap">
                       <span className="font-black text-indigo-400 text-sm sm:text-base font-mono">
-                        {formatDisplayPrice(p.price)}{" "}
-                        <span className="text-[10px] font-normal text-slate-400">
-                          {t("currency_egp")}
-                        </span>
+                        {formatPrice(p.price, p.price_usdt)}
                       </span>
                       {p.original_price && parseFloat(p.original_price) > 0 && (
                         <span className="text-[11px] sm:text-xs text-slate-500 line-through font-mono">
-                          {formatDisplayPrice(p.original_price)}{" "}
-                          <span className="text-[9px] font-normal text-slate-500">
-                            {t("currency_egp")}
-                          </span>
+                          {formatPrice(p.original_price)}
                         </span>
                       )}
                     </div>
