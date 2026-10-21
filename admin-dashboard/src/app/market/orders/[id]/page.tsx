@@ -1,29 +1,29 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { getCustomerOrderDetail, cancelCustomerOrder, getMarketConfig } from "@/lib/api/market";
 import { MarketOrderDetail, MarketConfig } from "@/types/market";
 import { useTelegram } from "@/context/TelegramContext";
 import { safeCopyToClipboard } from "@/lib/clipboard";
+import { LinkifiedText } from "@/components/market/LinkifiedText";
+import { getIntlLocale } from "@/lib/intl";
 import {
-  Package,
-  CheckCircle2,
-  Clock,
   AlertCircle,
-  XCircle,
-  Copy,
-  Check,
-  Smartphone,
-  ShieldCheck,
-  Sparkles,
   ArrowLeft,
   ArrowRight,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  ExternalLink,
   Headphones,
   Loader2,
   RotateCcw,
-  ExternalLink,
+  Smartphone,
+  Sparkles,
+  XCircle,
 } from "lucide-react";
 import clsx from "clsx";
 
@@ -31,35 +31,99 @@ export default function OrderDetailPage() {
   const params = useParams();
   const router = useRouter();
   const orderId = Number(params?.id);
-  const { t, isRTL, haptic, openTelegramLink, isReady } = useTelegram();
+  const {
+    t,
+    isRTL,
+    haptic,
+    openTelegramLink,
+    isReady,
+    formatPrice,
+    lang,
+  } = useTelegram();
 
   const [order, setOrder] = useState<MarketOrderDetail | null>(null);
   const [config, setConfig] = useState<MarketConfig | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [reloadToken, setReloadToken] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [cancelling, setCancelling] = useState(false);
-  const [confirmingCancel, setConfirmingCancel] = useState(false); // Fix CRASH-4: inline confirm
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const fetchOrder = useCallback(async () => {
-    if (!orderId) return;
-    try {
-      const data = await getCustomerOrderDetail(orderId);
-      setOrder(data);
-    } catch (err) {
-      console.error("Failed to load order detail:", err);
-    } finally {
-      setLoading(false);
-    }
-  }, [orderId]);
+  const requestIdRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const locale = getIntlLocale(lang);
+  const supportTarget =
+    config?.support_url ||
+    (config?.support_username
+      ? `https://t.me/${config.support_username.replace(/^@/, "")}`
+      : null);
+
+  const loadOrder = useCallback(
+    async (mode: "initial" | "refresh") => {
+      if (!Number.isFinite(orderId) || orderId <= 0) {
+        if (mode === "initial") {
+          setLoading(false);
+          setLoadError(false);
+        }
+        return;
+      }
+
+      const requestId = ++requestIdRef.current;
+      if (mode === "initial") {
+        setLoading(true);
+        setLoadError(false);
+      }
+
+      try {
+        const data = await getCustomerOrderDetail(orderId);
+        if (requestId !== requestIdRef.current) return;
+        setOrder(data);
+        setLastUpdated(new Date());
+        setLoadError(false);
+        setRefreshError(false);
+      } catch (err) {
+        console.error("Failed to load order detail:", err);
+        if (requestId !== requestIdRef.current) return;
+        if (mode === "initial") {
+          setLoadError(true);
+        } else {
+          setRefreshError(true);
+        }
+      } finally {
+        if (requestId === requestIdRef.current && mode === "initial") {
+          setLoading(false);
+        }
+      }
+    },
+    [orderId]
+  );
 
   useEffect(() => {
-    if (!isReady) return; // Fix CRASH-5: wait for auth before fetching
-    fetchOrder();
-    getMarketConfig().then(setConfig).catch(() => {});
-  }, [fetchOrder, isReady]);
+    if (!isReady) return;
 
-  // Real-time auto polling while order is pending or fulfilling
+    setOrder(null);
+    setLastUpdated(null);
+    setRefreshError(false);
+    setConfirmingCancel(false);
+    loadOrder("initial");
+
+    return () => {
+      requestIdRef.current += 1;
+    };
+  }, [isReady, loadOrder, reloadToken]);
+
+  useEffect(() => {
+    if (!isReady) return;
+    getMarketConfig().then(setConfig).catch(() => setConfig(null));
+  }, [isReady]);
+
+  // Preserve the existing 4s polling while the order is still in flight.
   useEffect(() => {
     if (!order) return;
     const isPending = [
@@ -71,23 +135,37 @@ export default function OrderDetailPage() {
       "FULFILLMENT_PROCESSING",
     ].includes(order.status);
 
-    if (isPending) {
-      const interval = setInterval(() => {
-        fetchOrder();
-      }, 4000);
-      return () => clearInterval(interval);
-    }
-  }, [order?.status, fetchOrder]);
+    if (!isPending) return;
+    const interval = window.setInterval(() => {
+      loadOrder("refresh");
+    }, 4000);
+    return () => window.clearInterval(interval);
+  }, [order?.status, loadOrder]);
 
-  const copyToClipboard = (text: string, key: string) => {
-    haptic.notification("success");
-    // Fix CRASH-2: safe clipboard — never throws in Telegram WebView
-    safeCopyToClipboard(text);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const copyToClipboard = async (text: string, key: string) => {
+    const success = await safeCopyToClipboard(text);
+    haptic.notification(success ? "success" : "error");
+    if (!success) return;
+
     setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 2500);
+    if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 2500);
   };
 
-  // Fix CRASH-4: first click arms the inline confirm card; confirm click cancels
+  const handleManualRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    haptic.impact("light");
+    await loadOrder("refresh");
+    setRefreshing(false);
+  };
+
   const handleCancelClick = () => {
     if (cancelling) return;
     setCancelError(null);
@@ -102,10 +180,10 @@ export default function OrderDetailPage() {
     try {
       await cancelCustomerOrder(order.id);
       setConfirmingCancel(false);
-      await fetchOrder();
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : "Could not cancel order";
-      setCancelError(message);
+      await loadOrder("refresh");
+    } catch (err) {
+      console.error("Failed to cancel order:", err);
+      setCancelError(t("cancel_failed"));
     } finally {
       setCancelling(false);
     }
@@ -120,21 +198,54 @@ export default function OrderDetailPage() {
 
   if (loading) {
     return (
-      <div className="py-24 flex flex-col items-center justify-center text-center space-y-3">
-        <Loader2 className="w-8 h-8 text-indigo-400 animate-spin" />
-        <p className="text-xs text-slate-400">Loading order details...</p>
+      <div role="status" aria-live="polite" className="flex flex-col items-center justify-center space-y-3 py-24 text-center">
+        <Loader2 className="h-8 w-8 animate-spin text-primary" aria-hidden="true" />
+        <p className="text-xs text-slate-400">{t("loading_orders")}</p>
       </div>
     );
   }
 
   if (!order) {
     return (
-      <div className="py-16 text-center space-y-3">
-        <AlertCircle className="w-10 h-10 text-rose-400 mx-auto" />
-        <h2 className="text-base font-bold text-white">Order not found</h2>
-        <Link href="/market/orders" className="text-xs text-indigo-400 underline block">
-          Back to Orders
-        </Link>
+      <div className="space-y-4 py-10 text-center">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-rose-500/10 text-rose-400">
+          <AlertCircle className="h-6 w-6" aria-hidden="true" />
+        </div>
+        <div className="space-y-1">
+          <h1 className="text-base font-bold text-white">
+            {loadError ? t("order_details_load_failed") : t("order_not_found")}
+          </h1>
+          <p className="mx-auto max-w-xs text-xs leading-relaxed text-slate-400">
+            {loadError ? t("order_details_load_failed_hint") : t("order_not_found_hint")}
+          </p>
+        </div>
+        <div className="flex flex-col items-center gap-2">
+          {loadError && (
+            <button
+              type="button"
+              onClick={() => setReloadToken((value) => value + 1)}
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-primary px-4 text-xs font-bold text-primary-foreground hover:bg-primary-hover"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("retry")}
+            </button>
+          )}
+          <Link
+            href="/market/orders"
+            className="inline-flex min-h-11 items-center text-xs font-medium text-primary underline underline-offset-2"
+          >
+            {t("back_to_orders")}
+          </Link>
+          {supportTarget && (
+            <button
+              type="button"
+              onClick={() => openTelegramLink(supportTarget)}
+              className="min-h-11 text-xs font-medium text-slate-400 hover:text-white"
+            >
+              {t("need_help")}
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -142,113 +253,209 @@ export default function OrderDetailPage() {
   const isFulfilled = order.status === "FULFILLED";
   const isCancelled = order.status === "CANCELLED";
   const isFailed = order.status === "FAILED";
-  const isPendingPay = ["PENDING_PAYMENT", "PAYMENT_CREATED", "PAYMENT_PENDING"].includes(order.status);
-  const isProcessing = ["PAYMENT_CONFIRMED", "FULFILLMENT_PENDING", "FULFILLMENT_PROCESSING"].includes(order.status);
+  const isPendingPay = ["PENDING_PAYMENT", "PAYMENT_CREATED", "PAYMENT_PENDING"].includes(
+    order.status
+  );
+  const isProcessing = [
+    "PAYMENT_CONFIRMED",
+    "FULFILLMENT_PENDING",
+    "FULFILLMENT_PROCESSING",
+  ].includes(order.status);
+  const isUnknown = !isFulfilled && !isCancelled && !isFailed && !isPendingPay && !isProcessing;
 
-  // Stepper progress indicator: 1: placed, 2: paid, 3: processing, 4: fulfilled
   const currentStep = isFulfilled ? 4 : isProcessing ? 3 : isPendingPay ? 1 : 0;
+  const progressRatio = currentStep > 0 ? (currentStep - 1) / 3 : 0;
+
+  const statusBadge = isFulfilled
+    ? {
+        label: t("status_fulfilled"),
+        icon: CheckCircle2,
+        className: "border-emerald-500/20 bg-emerald-500/10 text-emerald-400",
+      }
+    : isCancelled
+      ? {
+          label: t("status_cancelled"),
+          icon: XCircle,
+          className: "border-slate-700 bg-slate-800 text-slate-400",
+        }
+      : isFailed
+        ? {
+            label: t("status_failed"),
+            icon: AlertCircle,
+            className: "border-rose-500/20 bg-rose-500/10 text-rose-400",
+          }
+        : isProcessing
+          ? {
+              label: t("status_processing"),
+              icon: Clock,
+              className: "border-primary/20 bg-primary/10 text-primary",
+            }
+          : isPendingPay
+            ? {
+                label: t("status_pending"),
+                icon: Clock,
+                className: "border-amber-500/20 bg-amber-500/10 text-amber-400",
+              }
+            : {
+                label: t("status_unknown"),
+                icon: Clock,
+                className: "border-slate-700 bg-slate-800 text-slate-400",
+              };
+  const StatusIcon = statusBadge.icon;
+
+  const amountText = Number(order.customer_amount || 0).toFixed(2);
+  const updatedTime = lastUpdated
+    ? lastUpdated.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })
+    : null;
 
   return (
     <div className="space-y-4">
-      {/* Top Navigation */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <button
+          type="button"
           onClick={() => {
             haptic.impact("light");
             router.push("/market/orders");
           }}
-          className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-white transition-colors"
+          className="inline-flex min-h-11 items-center gap-1.5 text-xs text-slate-400 transition-colors hover:text-white"
         >
-          <BackArrow className="w-4 h-4" />
-          <span>{t("nav_orders")}</span>
+          <BackArrow className="h-4 w-4" aria-hidden="true" />
+          <span>{t("back_to_orders")}</span>
         </button>
 
-        <button
-          onClick={() => {
-            haptic.impact("light");
-            fetchOrder();
-          }}
-          className="p-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition-colors"
-          title="Refresh status"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex min-w-0 items-center gap-1.5">
+          {updatedTime && (
+            <span className="truncate text-2xs text-slate-500">
+              {t("updated_at")} {updatedTime}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            disabled={refreshing}
+            aria-label={t("refresh_status")}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-slate-900 text-slate-400 transition-colors hover:text-white disabled:opacity-50"
+          >
+            <RotateCcw
+              className={clsx("h-4 w-4", refreshing && "animate-spin")}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
       </div>
 
-      {/* Main Status Card */}
+      {refreshError && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-2xs text-amber-300">
+          <span>{t("refresh_failed")}</span>
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            className="min-h-9 px-2 font-semibold underline underline-offset-2"
+          >
+            {t("retry")}
+          </button>
+        </div>
+      )}
+
       <div
         className={clsx(
-          "p-4 rounded-2xl border shadow-xl transition-all relative overflow-hidden",
+          "rounded-2xl border p-4",
           isFulfilled
-            ? "bg-gradient-to-br from-emerald-950/40 via-[#0c131c] to-[#070b12] border-emerald-500/40"
+            ? "border-emerald-500/30 bg-emerald-500/[0.04]"
             : isCancelled
-            ? "bg-slate-900/60 border-slate-800"
-            : "bg-gradient-to-br from-[#121829] via-[#0d1322] to-[#080d18] border-indigo-500/30"
+              ? "border-slate-800 bg-slate-900/50"
+              : isFailed
+                ? "border-rose-500/30 bg-rose-500/[0.04]"
+                : "border-slate-800 bg-surface-raised"
         )}
       >
         <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1">
-            <span className="text-[10px] uppercase tracking-wider text-slate-400 font-mono">
+          <div className="min-w-0 space-y-1">
+            <span
+              dir="ltr"
+              className="block truncate text-start font-mono text-2xs uppercase tracking-wider text-slate-500"
+            >
               {order.internal_order_id}
             </span>
-            <h1 className="font-extrabold text-base text-white">{order.product_name}</h1>
-            <p className="text-xs text-slate-400">
-              {new Date(order.created_at).toLocaleString(isRTL ? "ar-EG" : "en-US")}
+            <h1 className="text-base font-extrabold leading-snug text-white">
+              {order.product_name}
+            </h1>
+            <p className="text-2xs text-slate-400">
+              {new Date(order.created_at).toLocaleString(locale, {
+                dateStyle: "medium",
+                timeStyle: "short",
+              })}
             </p>
           </div>
-          <div className="text-right">
-            <span className="text-xs text-slate-400 block">{t("total_amount")}</span>
-            <span className="font-extrabold text-lg text-indigo-400">
-              {parseFloat(order.customer_amount).toFixed(2)} {t("currency_egp")}
+          <div className="shrink-0 text-end">
+            <span className="block text-2xs text-slate-400">{t("total_amount")}</span>
+            <span className="text-lg font-extrabold tabular-nums text-white">
+              {formatPrice(order.customer_amount, order.crypto_amount)}
             </span>
           </div>
         </div>
 
-        {/* Progress Stepper */}
-        {!isCancelled && !isFailed && (
-          <div className="mt-5 pt-4 border-t border-slate-800/80">
-            <div className="flex items-center justify-between relative">
-              <div className="absolute top-1/2 left-4 right-4 -translate-y-1/2 h-0.5 bg-slate-800 -z-0" />
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <span
+            className={clsx(
+              "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-2xs font-semibold",
+              statusBadge.className
+            )}
+          >
+            <StatusIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            {statusBadge.label}
+          </span>
+          <span className="text-2xs text-slate-500">
+            {t("quantity_label")}: {order.quantity}
+          </span>
+        </div>
+
+        {!isCancelled && !isFailed && currentStep > 0 && (
+          <div className="mt-5 border-t border-slate-800/80 pt-4">
+            <div className="relative flex items-start justify-between gap-1">
+              <div className="absolute start-4 end-4 top-3.5 h-0.5 bg-slate-800" aria-hidden="true" />
               <div
-                className="absolute top-1/2 left-4 -translate-y-1/2 h-0.5 bg-indigo-500 transition-all duration-500 -z-0"
-                style={{
-                  width: `${((currentStep - 1) / 3) * 100}%`,
-                }}
+                className="absolute start-4 top-3.5 h-0.5 bg-primary transition-all duration-500"
+                style={{ width: `calc((100% - 2rem) * ${progressRatio})` }}
+                aria-hidden="true"
               />
 
               {[
-                { step: 1, label: t("order_id") },
+                { step: 1, label: t("order_placed") },
                 { step: 2, label: t("status_paid") },
                 { step: 3, label: t("status_processing") },
                 { step: 4, label: t("status_fulfilled") },
-              ].map((s) => {
-                const isPassed = currentStep >= s.step;
-                const isCurrent = currentStep === s.step;
+              ].map((step) => {
+                const isPassed = currentStep >= step.step;
+                const isCurrent = currentStep === step.step;
                 return (
-                  <div key={s.step} className="flex flex-col items-center gap-1 relative z-10">
+                  <div
+                    key={step.step}
+                    className="relative z-10 flex w-1/4 flex-col items-center gap-1.5"
+                  >
                     <div
                       className={clsx(
-                        "w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold transition-all shadow-md",
+                        "flex h-7 w-7 items-center justify-center rounded-full text-2xs font-bold transition-colors",
                         isPassed
-                          ? "bg-indigo-600 text-white shadow-indigo-600/30"
-                          : "bg-slate-900 border border-slate-800 text-slate-500"
+                          ? "bg-primary text-primary-foreground"
+                          : "border border-slate-800 bg-slate-900 text-slate-500"
                       )}
                     >
-                      {isPassed && s.step < 4 ? (
-                        <Check className="w-3.5 h-3.5" />
-                      ) : isPassed && s.step === 4 ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-300" />
+                      {isPassed && step.step < 4 ? (
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : isPassed && step.step === 4 ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-300" aria-hidden="true" />
                       ) : (
-                        s.step
+                        step.step
                       )}
                     </div>
                     <span
                       className={clsx(
-                        "text-[10px] tracking-tight text-center whitespace-nowrap",
+                        "max-w-[4.5rem] text-center text-2xs leading-tight",
                         isCurrent ? "font-bold text-white" : "text-slate-500"
                       )}
                     >
-                      {s.label}
+                      {step.label}
                     </span>
                   </div>
                 );
@@ -258,76 +465,73 @@ export default function OrderDetailPage() {
         )}
       </div>
 
-      {/* PENDING PAYMENT INSTRUCTIONS */}
       {isPendingPay && (
-        <div className="p-4 rounded-2xl bg-[#0f1422] border border-amber-500/30 shadow-lg space-y-3">
-          <div className="flex items-center gap-2 text-amber-400 font-bold text-sm">
-            <Smartphone className="w-4 h-4" />
+        <section className="space-y-3 rounded-2xl border border-amber-500/30 bg-amber-500/[0.04] p-4">
+          <div className="flex items-center gap-2 text-sm font-bold text-amber-400">
+            <Smartphone className="h-4 w-4" aria-hidden="true" />
             <span>{t("payment_instruction_title")}</span>
           </div>
 
-          <p className="text-xs text-slate-300 leading-relaxed">
-            {order.payment_instructions ||
-              (isRTL
-                ? "يرجى تأكيد طلب الدفع الذي وصل إلى محفظتك لإتمام العملية فوراً."
-                : "Please approve the payment request prompt sent to your mobile wallet.")}
+          <p className="whitespace-pre-wrap text-xs leading-relaxed text-slate-300">
+            <LinkifiedText
+              text={order.payment_instructions || t("payment_prompt_fallback")}
+            />
           </p>
 
-          <div className="p-3 bg-slate-950/80 rounded-xl border border-slate-800 space-y-2">
+          <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
             {order.wallet_method === "cryptobot" && order.crypto_amount ? (
               <>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-400">{isRTL ? "المبلغ المطلوب (USDT):" : "Payable Crypto:"}</span>
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-400">{t("payable_crypto")}</span>
                   <div className="flex items-center gap-1.5">
-                    <span className="font-mono font-bold text-cyan-400">
+                    <span dir="ltr" className="font-mono font-bold tabular-nums text-primary">
                       {order.crypto_amount} {order.crypto_currency || "USDT"}
                     </span>
                     <button
+                      type="button"
                       onClick={() => copyToClipboard(order.crypto_amount!, "crypto_amount")}
-                      className="p-1 rounded bg-slate-800 text-slate-300 hover:text-white"
+                      aria-label={t("copy_amount")}
+                      className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-800 text-slate-300 transition-colors hover:text-white"
                     >
                       {copiedKey === "crypto_amount" ? (
-                        <Check className="w-3 h-3 text-emerald-400" />
+                        <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
                       ) : (
-                        <Copy className="w-3 h-3" />
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                       )}
                     </button>
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between text-xs text-slate-400">
-                  <span>{t("total_amount")}:</span>
-                  <span className="font-mono text-slate-300">
-                    {parseFloat(order.customer_amount).toFixed(2)} {t("currency_egp")}
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                  <span>{t("total_amount")}</span>
+                  <span className="font-mono tabular-nums text-slate-300">
+                    {amountText} {t("currency_egp")}
                   </span>
                 </div>
 
                 {order.exchange_rate_snapshot && (
-                  <div className="text-[11px] text-slate-500 font-mono text-end">
+                  <div dir="ltr" className="text-end font-mono text-2xs text-slate-500">
                     1 USDT ≈ {order.exchange_rate_snapshot} EGP
                   </div>
                 )}
               </>
             ) : (
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-400">{t("total_amount")}:</span>
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-slate-400">{t("total_amount")}</span>
                 <div className="flex items-center gap-1.5">
-                  <span className="font-mono font-bold text-white">
-                    {parseFloat(order.customer_amount).toFixed(2)} {t("currency_egp")}
+                  <span className="font-mono font-bold tabular-nums text-white">
+                    {amountText} {t("currency_egp")}
                   </span>
                   <button
-                    onClick={() =>
-                      copyToClipboard(
-                        parseFloat(order.customer_amount).toFixed(2),
-                        "amount"
-                      )
-                    }
-                    className="p-1 rounded bg-slate-800 text-slate-300 hover:text-white"
+                    type="button"
+                    onClick={() => copyToClipboard(amountText, "amount")}
+                    aria-label={t("copy_amount")}
+                    className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-800 text-slate-300 transition-colors hover:text-white"
                   >
                     {copiedKey === "amount" ? (
-                      <Check className="w-3 h-3 text-emerald-400" />
+                      <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
                     ) : (
-                      <Copy className="w-3 h-3" />
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
                   </button>
                 </div>
@@ -335,22 +539,22 @@ export default function OrderDetailPage() {
             )}
 
             {order.gateway_reference && (
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-400">Reference:</span>
-                <div className="flex items-center gap-1.5">
-                  <span className="font-mono text-slate-300">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-slate-400">{t("reference_label")}</span>
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span dir="ltr" className="truncate font-mono text-slate-300">
                     {order.gateway_reference}
                   </span>
                   <button
-                    onClick={() =>
-                      copyToClipboard(order.gateway_reference!, "ref")
-                    }
-                    className="p-1 rounded bg-slate-800 text-slate-300 hover:text-white"
+                    type="button"
+                    onClick={() => copyToClipboard(order.gateway_reference!, "reference")}
+                    aria-label={`${t("copy_code")} ${t("reference_label")}`}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-slate-300 transition-colors hover:text-white"
                   >
-                    {copiedKey === "ref" ? (
-                      <Check className="w-3 h-3 text-emerald-400" />
+                    {copiedKey === "reference" ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
                     ) : (
-                      <Copy className="w-3 h-3" />
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
                   </button>
                 </div>
@@ -360,92 +564,129 @@ export default function OrderDetailPage() {
 
           {order.wallet_method === "cryptobot" && order.pay_url && (
             <button
+              type="button"
               onClick={() => {
                 haptic.impact("medium");
                 openTelegramLink(order.pay_url!);
               }}
-              className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-cyan-600/20 active:scale-[0.99] transition-all"
+              className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 text-xs font-bold text-primary-foreground transition-colors hover:bg-primary-hover"
             >
-              <ExternalLink className="w-4 h-4" />
-              <span>{isRTL ? "فتح فاتورة CryptoBot والدفع" : "Open CryptoBot Invoice & Pay"}</span>
+              <ExternalLink className="h-4 w-4" aria-hidden="true" />
+              {t("open_cryptobot_invoice")}
             </button>
           )}
 
-          {/* Fix CRASH-4: Inline cancel confirmation — no window.confirm() */}
           {confirmingCancel ? (
-            <div className="pt-2 rounded-2xl bg-rose-950/30 border border-rose-700/40 p-4 space-y-3">
-              <p className="text-sm font-bold text-rose-300 text-center">
-                {isRTL ? "هل أنت متأكد من إلغاء الطلب؟" : "Cancel this order?"}
+            <div className="space-y-3 rounded-2xl border border-rose-700/40 bg-rose-950/30 p-4">
+              <p className="text-center text-sm font-bold text-rose-300">
+                {t("cancel_confirm_title")}
               </p>
               {cancelError && (
-                <p className="text-xs text-rose-400 text-center">{cancelError}</p>
+                <p role="alert" className="text-center text-xs text-rose-400">
+                  {cancelError}
+                </p>
               )}
               <div className="grid grid-cols-2 gap-2">
                 <button
+                  type="button"
                   onClick={handleAbortCancel}
                   disabled={cancelling}
-                  className="py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-bold transition disabled:opacity-50 min-h-[40px]"
+                  className="min-h-11 rounded-xl border border-slate-700 bg-slate-800 text-xs font-bold text-slate-300 transition-colors hover:bg-slate-700 disabled:opacity-50"
                 >
-                  {isRTL ? "لا، تراجع" : "Keep Order"}
+                  {t("keep_order")}
                 </button>
                 <button
+                  type="button"
                   onClick={handleConfirmCancel}
                   disabled={cancelling}
-                  className="py-2.5 rounded-xl bg-rose-700 hover:bg-rose-600 border border-rose-600 text-white text-xs font-bold transition flex items-center justify-center gap-1.5 disabled:opacity-60 min-h-[40px]"
+                  className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-rose-600 bg-rose-700 text-xs font-bold text-white transition-colors hover:bg-rose-600 disabled:opacity-60"
                 >
                   {cancelling ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   ) : (
-                    <XCircle className="w-3.5 h-3.5" />
+                    <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
                   )}
-                  {isRTL ? "نعم، إلغاء" : "Confirm Cancel"}
+                  {t("confirm_cancel")}
                 </button>
               </div>
             </div>
           ) : (
-            <div className="pt-2 flex gap-2">
-              <button
-                onClick={handleCancelClick}
-                disabled={cancelling}
-                className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-rose-400 text-xs font-semibold active:scale-[0.99] transition-all flex items-center justify-center gap-1.5 disabled:opacity-50"
-              >
-                <XCircle className="w-3.5 h-3.5" />
-                <span>{t("cancel_order")}</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={handleCancelClick}
+              disabled={cancelling}
+              className="flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 text-xs font-semibold text-rose-400 transition-colors hover:bg-slate-800 disabled:opacity-50"
+            >
+              <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("cancel_order")}
+            </button>
           )}
+        </section>
+      )}
+
+      {isProcessing && (
+        <div className="flex items-start gap-2 rounded-2xl border border-primary/25 bg-primary/[0.06] p-4 text-xs text-primary">
+          <Clock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <p className="leading-relaxed">{t("preparing_order")}</p>
         </div>
       )}
 
-      {/* FULFILLED DELIVERY RESULTS (CREDENTIALS & CODES) */}
+      {isUnknown && (
+        <div className="flex items-start gap-2 rounded-2xl border border-slate-800 bg-slate-900/50 p-4 text-xs text-slate-400">
+          <Clock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <p className="leading-relaxed">{t("status_unknown")}</p>
+        </div>
+      )}
+
+      {isFailed && (
+        <div className="flex items-start gap-2 rounded-2xl border border-rose-500/25 bg-rose-500/[0.06] p-4 text-xs text-rose-300">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <p className="leading-relaxed">{t("failed_order_hint")}</p>
+        </div>
+      )}
+
+      {isCancelled && (
+        <div className="flex items-start gap-2 rounded-2xl border border-slate-800 bg-slate-900/50 p-4 text-xs text-slate-400">
+          <XCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <p className="leading-relaxed">{t("cancelled_order_hint")}</p>
+        </div>
+      )}
+
       {isFulfilled && (
-        <div className="p-4 rounded-2xl bg-[#0c1619] border border-emerald-500/40 shadow-xl space-y-3.5">
-          <div className="flex items-center gap-2 text-emerald-400 font-bold text-sm">
-            <Sparkles className="w-4 h-4" />
+        <section className="space-y-3.5 rounded-2xl border border-emerald-500/35 bg-emerald-500/[0.04] p-4">
+          <div className="flex items-center gap-2 text-sm font-bold text-emerald-400">
+            <Sparkles className="h-4 w-4" aria-hidden="true" />
             <span>{t("activation_codes")}</span>
           </div>
 
           {order.delivery_codes && order.delivery_codes.length > 0 ? (
             <div className="space-y-2">
-              {order.delivery_codes.map((code, idx) => (
+              {order.delivery_codes.map((code, index) => (
                 <div
-                  key={idx}
-                  className="flex items-center justify-between p-3 bg-slate-950/90 rounded-xl border border-emerald-500/30 text-xs font-mono text-emerald-300"
+                  key={`${code}-${index}`}
+                  className="flex items-start gap-2 rounded-xl border border-emerald-500/30 bg-slate-950/80 p-3"
                 >
-                  <span className="select-all break-all">{code}</span>
-                  <button
-                    onClick={() => copyToClipboard(code, `code_${idx}`)}
-                    className="ml-2 px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 text-xs font-sans font-semibold flex items-center gap-1 shrink-0 transition-colors"
+                  <code
+                    dir="ltr"
+                    className="min-w-0 flex-1 select-all break-all font-mono text-xs leading-relaxed text-emerald-300"
                   >
-                    {copiedKey === `code_${idx}` ? (
+                    {code}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => copyToClipboard(code, `code_${index}`)}
+                    aria-label={`${t("copy_code")} ${index + 1}`}
+                    className="flex min-h-9 shrink-0 items-center gap-1 rounded-lg bg-emerald-500/15 px-2.5 text-2xs font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/25"
+                  >
+                    {copiedKey === `code_${index}` ? (
                       <>
-                        <Check className="w-3.5 h-3.5" />
-                        <span>{t("copied")}</span>
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                        {t("copied")}
                       </>
                     ) : (
                       <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>{t("copy_code")}</span>
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        {t("copy_code")}
                       </>
                     )}
                   </button>
@@ -453,41 +694,61 @@ export default function OrderDetailPage() {
               ))}
             </div>
           ) : (
-            <div className="p-3 bg-slate-950/80 rounded-xl border border-emerald-500/20 text-xs text-emerald-300">
-              ✅ Your subscription has been activated successfully.
-            </div>
+            <p className="rounded-xl border border-emerald-500/20 bg-slate-950/70 p-3 text-xs text-emerald-300">
+              {t("activated_success")}
+            </p>
           )}
 
           {order.delivery_instructions && (
-            <div className="space-y-1.5 pt-2 border-t border-slate-800">
-              <span className="text-xs font-semibold text-slate-300">
-                {t("delivery_instructions")}:
-              </span>
-              <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800 text-xs text-slate-400 whitespace-pre-wrap leading-relaxed">
-                {order.delivery_instructions}
+            <div className="space-y-2 border-t border-slate-800 pt-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-300">
+                  {t("delivery_instructions")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copyToClipboard(order.delivery_instructions!, "instructions")}
+                  aria-label={t("copy_instructions")}
+                  className="flex min-h-9 items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 px-2.5 text-2xs font-medium text-slate-400 transition-colors hover:text-white"
+                >
+                  {copiedKey === "instructions" ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  {copiedKey === "instructions" ? t("copied") : t("copy_instructions")}
+                </button>
+              </div>
+              <div className="whitespace-pre-wrap break-words rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs leading-relaxed text-slate-300">
+                <LinkifiedText text={order.delivery_instructions} />
               </div>
             </div>
           )}
+        </section>
+      )}
+
+      {supportTarget && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/50 p-4">
+          <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
+            <Headphones className="h-4 w-4 text-primary" aria-hidden="true" />
+            <span>{t("need_help")}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              haptic.impact("light");
+              openTelegramLink(supportTarget);
+            }}
+            className="min-h-11 rounded-xl border border-primary/30 bg-primary/15 px-3.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/25"
+          >
+            {t("support_btn")}
+          </button>
         </div>
       )}
 
-      {/* Support Action */}
-      <div className="p-4 rounded-2xl bg-slate-900/60 border border-slate-800 flex items-center justify-between">
-        <div className="flex items-center gap-2 text-slate-300 text-xs font-medium">
-          <Headphones className="w-4 h-4 text-indigo-400" />
-          <span>{t("need_help")}</span>
-        </div>
-        <button
-          onClick={() => {
-            haptic.impact("light");
-            const supportUsername = config?.support_username || "subzone_support";
-            openTelegramLink(`https://t.me/${supportUsername}`);
-          }}
-          className="px-3.5 py-1.5 rounded-xl bg-indigo-600/20 border border-indigo-500/30 text-indigo-300 hover:bg-indigo-600/30 text-xs font-semibold transition-colors"
-        >
-          {t("support_btn")}
-        </button>
-      </div>
+      <span className="sr-only" role="status" aria-live="polite">
+        {copiedKey ? t("copied") : ""}
+      </span>
     </div>
   );
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Smartphone,
@@ -14,6 +14,8 @@ import {
 import { useTelegram } from "@/context/TelegramContext";
 import { createCustomerWithdrawal } from "@/lib/api/market";
 import { CustomerWithdrawalItem, WithdrawalDestinationType } from "@/types/market";
+import { useModalAccessibility } from "@/lib/useModalAccessibility";
+import { getIntlLocale } from "@/lib/intl";
 
 interface WithdrawalModalProps {
   isOpen: boolean;
@@ -39,8 +41,14 @@ export function WithdrawalModal({
   availableBalance,
   onSuccess,
 }: WithdrawalModalProps) {
-  const { isRTL, haptic } = useTelegram();
+  const { isRTL, haptic, lang } = useTelegram();
   const queryClient = useQueryClient();
+  const locale = getIntlLocale(lang);
+  const formatMoney = (value: number) =>
+    new Intl.NumberFormat(locale, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(Number.isFinite(value) ? value : 0);
 
   const [destinationType] = useState<WithdrawalDestinationType>("vodafone_cash");
   const [amountStr, setAmountStr] = useState<string>("");
@@ -53,13 +61,6 @@ export function WithdrawalModal({
   const [error, setError] = useState<string | null>(null);
   const [successItem, setSuccessItem] = useState<CustomerWithdrawalItem | null>(null);
 
-  useEffect(() => {
-    if (isOpen && !successItem) {
-      // Refresh key when freshly opening modal
-      setIdempotencyKey(generateIdempotencyKey());
-    }
-  }, [isOpen, successItem]);
-
   const handleClose = () => {
     setAmountStr("");
     setAccountNumber("");
@@ -68,6 +69,12 @@ export function WithdrawalModal({
     setIdempotencyKey(generateIdempotencyKey());
     onClose();
   };
+
+  const modalRef = useModalAccessibility<HTMLDivElement>({
+    isOpen,
+    onRequestClose: handleClose,
+    closeOnEscape: !loading,
+  });
 
   const numericAmount = parseFloat(amountStr) || 0;
 
@@ -122,9 +129,15 @@ export function WithdrawalModal({
       if (onSuccess) {
         onSuccess(res);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Withdrawal error:", err);
-      setError(err?.message || (isRTL ? "فشل إرسال طلب السحب" : "Failed to submit withdrawal request"));
+      const msg =
+        err && typeof err === "object" && "message" in err && typeof (err as { message: unknown }).message === "string"
+          ? (err as { message: string }).message
+          : isRTL
+            ? "فشل إرسال طلب السحب"
+            : "Failed to submit withdrawal request";
+      setError(msg);
       haptic.notification("error");
     } finally {
       setLoading(false);
@@ -144,26 +157,34 @@ export function WithdrawalModal({
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-fadeIn"
       dir={isRTL ? "rtl" : "ltr"}
     >
-      <div className="relative w-full max-w-md rounded-3xl bg-slate-900 border border-white/10 p-6 shadow-2xl text-white overflow-hidden max-h-[90vh] overflow-y-auto">
+      <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="withdrawal-modal-title"
+        tabIndex={-1}
+        className="relative w-full max-w-md rounded-3xl bg-slate-900 border border-white/10 p-6 shadow-2xl text-white outline-none overflow-hidden max-h-[90vh] overflow-y-auto"
+      >
         {/* Glow */}
         <div className="absolute -top-12 left-1/2 -translate-x-1/2 w-64 h-24 bg-blue-500/20 blur-3xl pointer-events-none rounded-full" />
 
         {/* Close Button */}
         <button
+          type="button"
           onClick={handleClose}
-          className="absolute top-4 right-4 p-2 rounded-full text-slate-400 hover:text-white bg-slate-800/60 hover:bg-slate-800 transition"
-          aria-label="Close"
+          className="absolute top-4 end-4 flex h-11 w-11 items-center justify-center rounded-xl border border-white/5 bg-slate-800/60 text-slate-400 hover:bg-slate-800 hover:text-white transition"
+          aria-label={isRTL ? "إغلاق - Close" : "Close"}
         >
-          <X className="w-4 h-4" />
+          <X className="w-4 h-4" aria-hidden="true" />
         </button>
 
         {successItem ? (
           <div className="text-center py-4 space-y-4">
             <div className="w-16 h-16 mx-auto rounded-full bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-              <CheckCircle2 className="w-8 h-8" />
+              <CheckCircle2 className="w-8 h-8" aria-hidden="true" />
             </div>
             <div>
-              <h3 className="text-xl font-bold text-white">
+              <h3 id="withdrawal-modal-title" className="text-xl font-bold text-white">
                 {isRTL ? "تم إرسال طلب السحب بنجاح" : "Withdrawal Request Submitted"}
               </h3>
               <p className="text-xs text-slate-400 mt-1">
@@ -187,7 +208,7 @@ export function WithdrawalModal({
               <div className="flex justify-between text-slate-300">
                 <span className="text-slate-400">{isRTL ? "المبلغ المطلوب" : "Amount"}</span>
                 <span className="font-bold text-emerald-400">
-                  {successItem.amount} {successItem.currency}
+                  {formatMoney(Number(successItem.amount))} {successItem.currency === "EGP" ? (isRTL ? "ج.م" : "EGP") : successItem.currency}
                 </span>
               </div>
               <div className="flex justify-between text-slate-300">
@@ -203,6 +224,7 @@ export function WithdrawalModal({
             </div>
 
             <button
+              type="button"
               onClick={handleClose}
               className="w-full py-3.5 px-4 rounded-2xl bg-primary hover:bg-primary-hover font-bold text-white transition text-sm shadow-lg shadow-primary/25 min-h-[44px]"
             >
@@ -213,16 +235,16 @@ export function WithdrawalModal({
           <div>
             <div className="flex items-center gap-3 mb-5">
               <div className="w-12 h-12 rounded-2xl bg-blue-500/20 border border-blue-500/30 flex items-center justify-center text-blue-400">
-                <ArrowDownToLine className="w-6 h-6" />
+                <ArrowDownToLine className="w-6 h-6" aria-hidden="true" />
               </div>
               <div>
-                <h3 className="font-bold text-lg text-white">
+                <h3 id="withdrawal-modal-title" className="font-bold text-lg text-white">
                   {isRTL ? "سحب رصيد المحفظة" : "Withdraw Wallet Balance"}
                 </h3>
                 <p className="text-xs text-slate-400">
                   {isRTL
-                    ? `الرصيد المتاح للسحب: ${Number(availableBalance).toFixed(2)} ج.م`
-                    : `Available to withdraw: ${Number(availableBalance).toFixed(2)} EGP`}
+                    ? `الرصيد المتاح للسحب: ${formatMoney(availableBalance)} ج.م`
+                    : `Available to withdraw: ${formatMoney(availableBalance)} EGP`}
                 </p>
               </div>
             </div>

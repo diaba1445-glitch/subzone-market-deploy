@@ -18,8 +18,10 @@ import {
   ArrowDownLeft,
   Clock,
   RefreshCw,
+  AlertCircle,
 } from "lucide-react";
 import { useTelegram } from "@/context/TelegramContext";
+import { getIntlLocale } from "@/lib/intl";
 import {
   getCustomerWallet,
   getCustomerWalletHistory,
@@ -40,7 +42,7 @@ import { ActiveWithdrawalCard } from "@/components/market/ActiveWithdrawalCard";
 import { CustomerWithdrawalHistory } from "@/components/market/CustomerWithdrawalHistory";
 
 export default function MarketWalletPage() {
-  const { t, isRTL, haptic, isReady } = useTelegram();
+  const { t, isRTL, haptic, isReady, lang } = useTelegram();
   const queryClient = useQueryClient();
   const [isWithdrawalModalOpen, setIsWithdrawalModalOpen] = useState(false);
   const [isDepositModalOpen, setIsDepositModalOpen] = useState(false);
@@ -61,7 +63,12 @@ export default function MarketWalletPage() {
   };
 
   // React Query: Wallet Info
-  const { data: wallet, isLoading: walletLoading } = useQuery<CustomerWalletInfo>({
+  const {
+    data: wallet,
+    isLoading: walletLoading,
+    isError: walletError,
+    refetch: refetchWallet,
+  } = useQuery<CustomerWalletInfo>({
     queryKey: ["market", "wallet"],
     queryFn: getCustomerWallet,
     enabled: isReady,
@@ -89,8 +96,20 @@ export default function MarketWalletPage() {
     return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
   };
 
+  const locale = getIntlLocale(lang);
+  const formatAmount = (value: number) =>
+    new Intl.NumberFormat(locale, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(Number.isFinite(value) ? value : 0);
+
   // React Query: Active Withdrawals check
-  const { data: withdrawalsData, isLoading: withdrawalsLoading } = useQuery<CustomerWithdrawalsResponse>({
+  const {
+    data: withdrawalsData,
+    isLoading: withdrawalsLoading,
+    isError: withdrawalsError,
+    refetch: refetchWithdrawals,
+  } = useQuery<CustomerWithdrawalsResponse>({
     queryKey: ["market", "withdrawals", { page: 1, pageSize: 10 }],
     queryFn: () => getCustomerWithdrawals(1, 10),
     enabled: isReady,
@@ -104,7 +123,12 @@ export default function MarketWalletPage() {
   });
 
   // React Query: Deposits History for Deposits tab
-  const { data: depositsData, isLoading: depositsLoading } = useQuery<CustomerDepositsResponse>({
+  const {
+    data: depositsData,
+    isLoading: depositsLoading,
+    isError: depositsError,
+    refetch: refetchDeposits,
+  } = useQuery<CustomerDepositsResponse>({
     queryKey: ["market", "deposits", { page: ledgerPage, pageSize: 20 }],
     queryFn: () => getCustomerDeposits(ledgerPage, 20),
     enabled: isReady && activeTab === "deposits",
@@ -121,40 +145,68 @@ export default function MarketWalletPage() {
     ) || null;
 
   return (
-    <div className="space-y-4 pb-12" dir={isRTL ? "rtl" : "ltr"}>
-      {/* Wallet Balance Hero Card */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-tr from-slate-900 via-slate-900/90 to-blue-950/70 border border-white/10 p-6 shadow-2xl">
-        <div className="absolute -top-10 -right-10 w-44 h-44 bg-primary/20 blur-3xl pointer-events-none rounded-full" />
-        <div className="absolute -bottom-10 -left-10 w-44 h-44 bg-blue-600/10 blur-3xl pointer-events-none rounded-full" />
+    <div className="space-y-4 pb-12">
+      {(walletError || withdrawalsError) && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-2xl border border-rose-500/25 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-300"
+        >
+          <span className="flex items-center gap-1.5">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {t("wallet_load_failed")}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              if (walletError) refetchWallet();
+              if (withdrawalsError) refetchWithdrawals();
+            }}
+            className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg bg-rose-500/20 px-2.5 font-semibold text-rose-200 hover:bg-rose-500/30"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("retry")}
+          </button>
+        </div>
+      )}
 
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2 text-slate-300 text-xs font-semibold">
-            <div className="w-7 h-7 rounded-lg bg-primary/20 text-primary flex items-center justify-center">
-              <Wallet className="w-4 h-4" />
+      {/* Wallet Balance Hero Card */}
+      <div className="relative overflow-hidden rounded-3xl border border-white/10 bg-surface-raised p-6">
+        <div className="mb-4 flex items-center justify-between">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/15 text-primary">
+              <Wallet className="h-4 w-4" aria-hidden="true" />
             </div>
             <span>{isRTL ? "محفظة سب زون الرقمية" : "SubZone Digital Wallet"}</span>
           </div>
-          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20">
+          <span className="rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 font-mono text-2xs font-bold text-primary">
             {wallet?.currency ?? "EGP"}
           </span>
         </div>
 
-        <div className="flex flex-col items-center justify-center text-center space-y-1.5 my-5">
-          <span className="text-xs text-slate-400 block font-medium">{isRTL ? "الرصيد المتاح" : "Available Balance"}</span>
+        <div className="my-5 flex flex-col items-center justify-center space-y-1.5 text-center">
+          <span className="block text-xs font-medium text-slate-400">
+            {isRTL ? "الرصيد المتاح" : "Available balance"}
+          </span>
           <div className="flex items-baseline justify-center gap-2">
-            <span className="text-4xl sm:text-5xl font-black text-white tracking-tight">
-              {walletLoading ? "..." : availableBalance.toFixed(2)}
+            <span
+              aria-live="polite"
+              aria-busy={walletLoading}
+              className="text-4xl font-extrabold tracking-tight text-white tabular-nums sm:text-5xl"
+            >
+              {walletLoading ? "…" : walletError ? "—" : formatAmount(availableBalance)}
             </span>
-            <span className="text-base sm:text-lg font-bold text-slate-400">{wallet?.currency ?? "EGP"}</span>
+            <span className="text-base font-bold text-slate-400 sm:text-lg">
+              {wallet?.currency ?? "EGP"}
+            </span>
           </div>
 
           {lockedBalance > 0 && (
-            <div className="flex items-center justify-center gap-1 text-xs text-amber-400 pt-1">
-              <Lock className="w-3.5 h-3.5" />
+            <div className="flex items-center justify-center gap-1 pt-1 text-xs text-amber-400">
+              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
               <span>
                 {isRTL
-                  ? `محجوز لطلبات السحب: ${lockedBalance.toFixed(2)} ج.م`
-                  : `Locked in withdrawals: ${lockedBalance.toFixed(2)} EGP`}
+                  ? `محجوز لطلبات السحب: ${formatAmount(lockedBalance)} ج.م`
+                  : `Locked in withdrawals: ${formatAmount(lockedBalance)} EGP`}
               </span>
             </div>
           )}
@@ -169,16 +221,16 @@ export default function MarketWalletPage() {
               setIsDepositModalOpen(true);
               haptic.impact("medium");
             }}
-            disabled={depositCooldown > 0}
-            className={`py-3 px-3 rounded-2xl font-bold text-xs sm:text-sm transition flex items-center justify-center gap-1.5 min-h-[44px] ${
-              depositCooldown > 0
-                ? "bg-slate-800 text-slate-400 border border-white/10 opacity-70 cursor-not-allowed"
-                : "bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white shadow-lg shadow-emerald-600/30"
+            disabled={depositCooldown > 0 || walletError}
+            className={`flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-bold transition-colors sm:text-sm ${
+              depositCooldown > 0 || walletError
+                ? "cursor-not-allowed border border-white/10 bg-slate-800 text-slate-400 opacity-70"
+                : "bg-emerald-600 text-white hover:bg-emerald-500"
             }`}
           >
             {depositCooldown > 0 ? (
               <>
-                <Clock className="w-4 h-4 shrink-0 text-amber-400 animate-pulse" />
+                <Clock className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
                 <span className="font-mono">
                   {isRTL
                     ? `حاول مجدداً خلال ${formatCountdown(depositCooldown)}`
@@ -187,8 +239,8 @@ export default function MarketWalletPage() {
               </>
             ) : (
               <>
-                <ArrowUpToLine className="w-4 h-4 shrink-0" />
-                <span>{isRTL ? "إيداع رصيد" : "Deposit Funds"}</span>
+                <ArrowUpToLine className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{isRTL ? "إيداع رصيد" : "Deposit funds"}</span>
               </>
             )}
           </button>
@@ -199,10 +251,10 @@ export default function MarketWalletPage() {
               setIsWithdrawalModalOpen(true);
               haptic.impact("medium");
             }}
-            disabled={availableBalance < 50 || !!activeWithdrawal}
-            className="py-3 px-3 rounded-2xl bg-gradient-to-r from-blue-600 to-primary hover:from-blue-500 hover:to-primary-hover font-bold text-white text-xs sm:text-sm transition shadow-lg shadow-blue-600/30 flex items-center justify-center gap-1.5 min-h-[44px] disabled:opacity-40 disabled:cursor-not-allowed"
+            disabled={availableBalance < 50 || !!activeWithdrawal || walletError}
+            className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-primary px-3 text-xs font-bold text-primary-foreground transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-40 sm:text-sm"
           >
-            <ArrowDownToLine className="w-4 h-4 shrink-0" />
+            <ArrowDownToLine className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>
               {activeWithdrawal
                 ? isRTL
@@ -220,27 +272,27 @@ export default function MarketWalletPage() {
         </div>
 
         {/* Stats Row */}
-        <div className="grid grid-cols-2 gap-2 mt-4 pt-4 border-t border-white/5 text-xs text-slate-300">
+        <div className="mt-4 grid grid-cols-2 gap-2 border-t border-white/5 pt-4 text-xs text-slate-300">
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded-md bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
-              <TrendingUp className="w-3.5 h-3.5" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-emerald-500/15 text-emerald-400">
+              <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
             </div>
             <div>
-              <span className="text-[10px] text-slate-400 block">{isRTL ? "إجمالي الأرباح" : "Total Earned"}</span>
-              <span className="font-bold text-emerald-400">
-                {wallet?.total_earned ? Number(wallet.total_earned).toFixed(2) : "0.00"} EGP
+              <span className="block text-2xs text-slate-400">{isRTL ? "إجمالي الأرباح" : "Total earned"}</span>
+              <span className="font-bold tabular-nums text-emerald-400">
+                {formatAmount(Number(wallet?.total_earned ?? 0))} EGP
               </span>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded-md bg-purple-500/20 text-purple-400 flex items-center justify-center">
-              <Sparkles className="w-3.5 h-3.5" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/15 text-primary">
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
             </div>
             <div>
-              <span className="text-[10px] text-slate-400 block">{isRTL ? "إجمالي المشتريات" : "Total Spent"}</span>
-              <span className="font-bold text-slate-300">
-                {wallet?.total_spent ? Number(wallet.total_spent).toFixed(2) : "0.00"} EGP
+              <span className="block text-2xs text-slate-400">{isRTL ? "إجمالي المشتريات" : "Total spent"}</span>
+              <span className="font-bold tabular-nums text-slate-300">
+                {formatAmount(Number(wallet?.total_spent ?? 0))} EGP
               </span>
             </div>
           </div>
@@ -262,9 +314,10 @@ export default function MarketWalletPage() {
               setActiveTab("withdrawals");
               haptic.selection();
             }}
-            className={`py-2 px-3 rounded-xl text-xs font-bold transition min-h-[40px] ${
+            aria-pressed={activeTab === "withdrawals"}
+            className={`min-h-11 rounded-xl px-3 text-xs font-bold transition-colors ${
               activeTab === "withdrawals"
-                ? "bg-slate-800 text-white shadow"
+                ? "bg-primary text-primary-foreground"
                 : "text-slate-400 hover:text-white"
             }`}
           >
@@ -276,9 +329,10 @@ export default function MarketWalletPage() {
               setActiveTab("deposits");
               haptic.selection();
             }}
-            className={`py-2 px-3 rounded-xl text-xs font-bold transition min-h-[40px] ${
+            aria-pressed={activeTab === "deposits"}
+            className={`min-h-11 rounded-xl px-3 text-xs font-bold transition-colors ${
               activeTab === "deposits"
-                ? "bg-slate-800 text-white shadow"
+                ? "bg-primary text-primary-foreground"
                 : "text-slate-400 hover:text-white"
             }`}
           >
@@ -290,10 +344,13 @@ export default function MarketWalletPage() {
           type="button"
           onClick={handleWalletRefresh}
           disabled={walletRefreshing}
-          title={isRTL ? "تحديث" : "Refresh"}
-          className="w-10 h-10 shrink-0 rounded-2xl bg-slate-900/60 border border-white/5 flex items-center justify-center text-slate-400 hover:text-white transition disabled:opacity-40"
+          aria-label={isRTL ? "تحديث المحفظة" : "Refresh wallet"}
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/5 bg-slate-900/60 text-slate-400 transition-colors hover:text-white disabled:opacity-40"
         >
-          <RefreshCw className={`w-4 h-4 ${walletRefreshing ? "animate-spin" : ""}`} />
+          <RefreshCw
+            className={`h-4 w-4 ${walletRefreshing ? "animate-spin" : ""}`}
+            aria-hidden="true"
+          />
         </button>
       </div>
 
@@ -303,13 +360,31 @@ export default function MarketWalletPage() {
       ) : (
         <div className="space-y-2">
           {depositsLoading ? (
-            <div className="space-y-2">
+            <div role="status" aria-live="polite" className="space-y-2">
+              <span className="sr-only">{t("loading_wallet")}</span>
               {[1, 2, 3].map((i) => (
-                <div key={i} className="h-16 bg-slate-900/60 rounded-2xl animate-pulse" />
+                <div
+                  key={i}
+                  aria-hidden="true"
+                  className="h-16 animate-pulse rounded-2xl bg-slate-900/60"
+                />
               ))}
             </div>
+          ) : depositsError ? (
+            <div className="flex flex-col items-center gap-2.5 rounded-2xl border border-rose-500/20 bg-slate-900/40 p-6 text-center">
+              <AlertCircle className="h-7 w-7 text-rose-400" aria-hidden="true" />
+              <p className="text-xs text-slate-300">{t("wallet_load_failed")}</p>
+              <button
+                type="button"
+                onClick={() => refetchDeposits()}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-primary px-4 text-xs font-bold text-primary-foreground hover:bg-primary-hover"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                {t("retry")}
+              </button>
+            </div>
           ) : !depositsData || (depositsData.items?.length ?? 0) === 0 ? (
-            <div className="p-6 rounded-2xl bg-slate-900/40 border border-white/5 text-center text-xs text-slate-400">
+            <div className="rounded-2xl border border-white/5 bg-slate-900/40 p-6 text-center text-xs text-slate-400">
               {isRTL ? "لا توجد إيداعات سابقة." : "No deposits yet."}
             </div>
           ) : (
@@ -325,33 +400,33 @@ export default function MarketWalletPage() {
                       setSelectedDeposit(item);
                       haptic.impact("light");
                     }}
-                    className="w-full p-3.5 rounded-2xl bg-slate-900/70 border border-white/5 flex items-center justify-between active:scale-[0.98] transition-transform text-left rtl:text-right"
+                    className="flex w-full items-center justify-between rounded-2xl border border-white/5 bg-slate-900/70 p-3.5 text-start transition-transform active:scale-[0.98]"
                   >
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex min-w-0 items-center gap-2.5">
                       <div
-                        className={`w-8 h-8 rounded-xl flex items-center justify-center ${
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
                           isCompleted
-                            ? "bg-emerald-500/20 text-emerald-400"
+                            ? "bg-emerald-500/15 text-emerald-400"
                             : isPending
-                            ? "bg-amber-500/20 text-amber-400"
-                            : "bg-rose-500/20 text-rose-400"
+                              ? "bg-amber-500/15 text-amber-400"
+                              : "bg-rose-500/15 text-rose-400"
                         }`}
                       >
-                        <ArrowDownLeft className="w-4 h-4" />
+                        <ArrowDownLeft className="h-4 w-4" aria-hidden="true" />
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <span className="block text-xs font-semibold text-white">
+                          <span className="block truncate text-xs font-semibold text-white">
                             {item.wallet_method.toUpperCase().replace("_", " ")}
                           </span>
                           {item.wallet_number_last4 && (
-                            <span className="text-[10px] text-slate-400 font-mono">
+                            <span dir="ltr" className="truncate font-mono text-2xs text-slate-400">
                               (••• {item.wallet_number_last4})
                             </span>
                           )}
                         </div>
-                        <span className="block text-[10px] text-slate-400 font-mono">
-                          {new Date(item.created_at).toLocaleDateString(isRTL ? "ar-EG" : "en-US", {
+                        <span className="block text-2xs text-slate-400">
+                          {new Date(item.created_at).toLocaleString(locale, {
                             month: "short",
                             day: "numeric",
                             hour: "2-digit",
@@ -361,17 +436,17 @@ export default function MarketWalletPage() {
                       </div>
                     </div>
 
-                    <div className="text-right rtl:text-left flex flex-col items-end rtl:items-start gap-1">
-                      <span className="text-sm font-bold text-emerald-400">
-                        +{Number(item.amount ?? 0).toFixed(2)} {item.currency}
+                    <div className="flex shrink-0 flex-col items-end gap-1 text-end">
+                      <span className="text-sm font-bold tabular-nums text-emerald-400">
+                        +{formatAmount(Number(item.amount ?? 0))} {item.currency}
                       </span>
                       <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                        className={`rounded-full border px-2 py-0.5 text-2xs font-bold ${
                           isCompleted
-                            ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/30"
+                            ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-400"
                             : isPending
-                            ? "bg-amber-500/20 text-amber-400 border-amber-500/30"
-                            : "bg-rose-500/20 text-rose-400 border-rose-500/30"
+                              ? "border-amber-500/30 bg-amber-500/15 text-amber-400"
+                              : "border-rose-500/30 bg-rose-500/15 text-rose-400"
                         }`}
                       >
                         {isCompleted
@@ -388,14 +463,19 @@ export default function MarketWalletPage() {
               })}
 
               {(depositsData.total_pages ?? 1) > 1 && (
-                <div className="flex items-center justify-between pt-2 px-1 text-xs text-slate-400">
+                <div className="flex items-center justify-between px-1 pt-2 text-xs text-slate-400">
                   <button
                     type="button"
                     onClick={() => setLedgerPage((p) => Math.max(1, p - 1))}
                     disabled={ledgerPage <= 1}
-                    className="p-2 rounded-xl bg-slate-900 border border-white/5 disabled:opacity-40"
+                    aria-label={isRTL ? "الصفحة السابقة" : "Previous page"}
+                    className="flex h-11 w-11 items-center justify-center rounded-xl border border-white/5 bg-slate-900 disabled:opacity-40"
                   >
-                    <ChevronLeft className="w-4 h-4" />
+                    {isRTL ? (
+                      <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                    )}
                   </button>
                   <span>
                     {isRTL
@@ -406,9 +486,14 @@ export default function MarketWalletPage() {
                     type="button"
                     onClick={() => setLedgerPage((p) => Math.min(depositsData.total_pages ?? 1, p + 1))}
                     disabled={ledgerPage >= (depositsData.total_pages ?? 1)}
-                    className="p-2 rounded-xl bg-slate-900 border border-white/5 disabled:opacity-40"
+                    aria-label={isRTL ? "الصفحة التالية" : "Next page"}
+                    className="flex h-11 w-11 items-center justify-center rounded-xl border border-white/5 bg-slate-900 disabled:opacity-40"
                   >
-                    <ChevronRight className="w-4 h-4" />
+                    {isRTL ? (
+                      <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                    )}
                   </button>
                 </div>
               )}
@@ -419,17 +504,18 @@ export default function MarketWalletPage() {
 
       {/* Active Pending Deposit Notification Banner */}
       {activePendingDeposit && (
-        <div className="p-4 rounded-3xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
-              <ArrowUpToLine className="w-5 h-5 animate-pulse" />
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-500/20 bg-emerald-500/[0.06] p-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
+              <ArrowUpToLine className="h-5 w-5" aria-hidden="true" />
             </div>
-            <div>
-              <span className="text-xs font-bold text-white block">
-                {isRTL ? "طلب إيداع قيد المتابعة" : "Pending Deposit in Progress"}
+            <div className="min-w-0">
+              <span className="block text-xs font-bold text-white">
+                {isRTL ? "طلب إيداع قيد المتابعة" : "Deposit pending"}
               </span>
-              <span className="text-[11px] text-emerald-400/90 block font-mono">
-                +{Number(activePendingDeposit.amount).toFixed(2)} EGP ({activePendingDeposit.wallet_method.toUpperCase()})
+              <span className="block truncate font-mono text-2xs text-emerald-400/90">
+                +{formatAmount(Number(activePendingDeposit.amount ?? 0))} EGP (
+                {activePendingDeposit.wallet_method.replace(/_/g, " ").toUpperCase()})
               </span>
             </div>
           </div>
@@ -439,9 +525,14 @@ export default function MarketWalletPage() {
               setSelectedDeposit(activePendingDeposit);
               haptic.impact("light");
             }}
-            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] transition shadow"
+            aria-label={
+              isRTL
+                ? `عرض طلب الإيداع بمبلغ ${formatAmount(Number(activePendingDeposit.amount ?? 0))} جنيه`
+                : `View deposit of ${formatAmount(Number(activePendingDeposit.amount ?? 0))} EGP`
+            }
+            className="min-h-11 shrink-0 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white transition-colors hover:bg-emerald-500"
           >
-            {isRTL ? "متابعة الطلب" : "View"}
+            {isRTL ? "متابعة" : "View"}
           </button>
         </div>
       )}

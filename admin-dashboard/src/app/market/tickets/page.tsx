@@ -48,7 +48,6 @@ export default function MarketTicketsPage() {
     isLoading: historyLoading,
     isFetching: historyFetching,
     isError: historyError,
-    error: historyErrObj,
     refetch: refetchHistory,
   } = useQuery<CustomerTicketHistoryResponse>({
     queryKey: ["market", "tickets", "history", { limit, offset }],
@@ -89,20 +88,17 @@ export default function MarketTicketsPage() {
   return (
     <div className="space-y-4 pb-16 max-w-2xl mx-auto" dir={isRTL ? "rtl" : "ltr"}>
       {/* 1. Hero Card */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-tr from-purple-950/90 via-slate-900 to-indigo-950/90 border border-purple-500/30 p-5 sm:p-6 shadow-2xl">
-        {/* Glow ambient background */}
-        <div className="absolute top-0 right-0 w-32 h-32 bg-purple-500/10 rounded-full blur-3xl pointer-events-none" />
-
+      <div className="relative overflow-hidden rounded-2xl border border-primary/25 bg-primary/[0.04] p-5 sm:p-6">
         <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2.5 text-purple-300 text-xs font-semibold">
-            <div className="w-8 h-8 rounded-xl bg-purple-500/20 text-purple-400 border border-purple-500/30 flex items-center justify-center shadow-inner">
+          <div className="flex items-center gap-2.5 text-xs font-semibold text-primary">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-primary/25 bg-primary/10 text-primary">
               <Ticket className="w-4 h-4" />
             </div>
             <div>
               <span className="font-bold text-white text-sm block">
                 {isRTL ? "محفظة تذاكر الحظ" : "Lucky Tickets Balance"}
               </span>
-              <span className="text-[10px] text-slate-400 block -mt-0.5">
+              <span className="text-2xs text-slate-400 block -mt-0.5">
                 {isRTL ? "سجل التذاكر وسحوبات المتجر" : "Store Raffles & Ticket Ledger"}
               </span>
             </div>
@@ -112,17 +108,17 @@ export default function MarketTicketsPage() {
             <button
               onClick={handleManualRefresh}
               disabled={historyFetching || balanceLoading}
-              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition disabled:opacity-50"
-              title={isRTL ? "تحديث الرصيد والسجل" : "Refresh balance & history"}
-              aria-label="Refresh"
+              className="flex h-11 w-11 items-center justify-center rounded-xl border border-white/5 bg-white/5 text-slate-400 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-50"
+              title={isRTL ? "تحديث الرصيد والسجل" : "Refresh balance and history"}
+              aria-label={isRTL ? "تحديث الرصيد والسجل" : "Refresh balance and history"}
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${
-                  historyFetching || balanceLoading ? "animate-spin text-purple-400" : ""
+                  historyFetching || balanceLoading ? "animate-spin text-primary" : ""
                 }`}
               />
             </button>
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30">
+            <span className="rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-2xs font-bold text-primary">
               {isRTL ? "تذاكر سارية" : "Active"}
             </span>
           </div>
@@ -134,15 +130,26 @@ export default function MarketTicketsPage() {
             {isRTL ? "رصيدك المتاح حالياً للاستخدام" : "Available Tickets"}
           </span>
           <div className="flex items-baseline gap-2">
-            <span className="text-4xl sm:text-5xl font-black text-white tracking-tight font-mono">
+            <span className="font-mono text-4xl font-bold tracking-tight text-white tabular-nums sm:text-5xl">
               {balanceLoading ? (
-                <span className="inline-block w-20 h-10 bg-slate-800 animate-pulse rounded-lg align-middle" />
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-10 w-20 animate-pulse rounded-lg bg-slate-800 align-middle"
+                />
+              ) : balanceError ? (
+                "—"
               ) : (
                 availableTickets
               )}
             </span>
-            <span className="text-xs sm:text-sm font-bold text-amber-400">
-              {isRTL ? "تذكرة متاحة" : "Tickets"}
+            <span className="text-xs font-bold text-amber-400 sm:text-sm">
+              {balanceError
+                ? isRTL
+                  ? "تعذر التحميل"
+                  : "unavailable"
+                : isRTL
+                  ? "متاحة للاستخدام"
+                  : "available to use"}
             </span>
           </div>
         </div>
@@ -154,7 +161,7 @@ export default function MarketTicketsPage() {
               <ArrowDownLeft className="w-3.5 h-3.5" />
             </div>
             <div className="min-w-0">
-              <span className="text-[10px] text-slate-400 block truncate">
+              <span className="text-2xs text-slate-400 block truncate">
                 {isRTL ? "إجمالي المكتسب" : "Total Earned"}
               </span>
               <span className="font-bold font-mono text-emerald-400 text-sm">
@@ -164,14 +171,14 @@ export default function MarketTicketsPage() {
           </div>
 
           <div className="flex items-center gap-2.5 p-2 rounded-2xl bg-slate-950/40 border border-white/5">
-            <div className="w-7 h-7 rounded-lg bg-purple-500/20 text-purple-400 border border-purple-500/30 flex items-center justify-center shrink-0">
-              <ArrowUpRight className="w-3.5 h-3.5" />
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-slate-800/60 text-slate-300">
+              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <span className="text-[10px] text-slate-400 block truncate">
+              <span className="text-2xs text-slate-400 block truncate">
                 {isRTL ? "إجمالي المستهلك" : "Total Spent"}
               </span>
-              <span className="font-bold font-mono text-purple-300 text-sm">
+              <span className="font-bold font-mono text-slate-300 text-sm">
                 -{totalSpent}
               </span>
             </div>
@@ -179,13 +186,33 @@ export default function MarketTicketsPage() {
         </div>
       </div>
 
+      {balanceError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-2xl border border-rose-500/25 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-300"
+        >
+          <span className="flex items-center gap-1.5">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {isRTL ? "تعذر تحميل رصيد التذاكر." : "Could not load your ticket balance."}
+          </span>
+          <button
+            type="button"
+            onClick={() => refetchBalance()}
+            className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg bg-rose-500/20 px-2.5 font-semibold text-rose-200 hover:bg-rose-500/30"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            {isRTL ? "إعادة المحاولة" : "Retry"}
+          </button>
+        </div>
+      )}
+
       {/* 2. Educational Tip Card */}
-      <div className="bg-slate-900/60 border border-white/5 rounded-3xl p-4 text-xs space-y-2 text-slate-300 shadow-sm">
+      <div className="space-y-2 rounded-2xl border border-white/5 bg-slate-900/60 p-4 text-xs text-slate-300">
         <div className="flex items-center gap-2 font-bold text-white">
           <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
           <span>{isRTL ? "كيف تكسب المزيد من التذاكر؟" : "How to Earn More Tickets?"}</span>
         </div>
-        <ul className="list-disc list-inside space-y-1.5 text-slate-400 text-[11px] leading-relaxed">
+        <ul className="list-disc list-inside space-y-1.5 text-slate-400 text-2xs leading-relaxed">
           <li>
             {isRTL
               ? "تحصل على تذاكر عند كل عملية شراء مكتملة في المتجر."
@@ -210,18 +237,18 @@ export default function MarketTicketsPage() {
         <div className="flex items-center justify-between px-1">
           <div className="flex items-center gap-2">
             <h2 className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
-              <History className="w-4 h-4 text-purple-400" />
+              <History className="h-4 w-4 text-primary" aria-hidden="true" />
               <span>{isRTL ? "سجل حركات التذاكر" : "Ticket Ledger History"}</span>
             </h2>
             {total > 0 && (
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700/60">
+              <span className="px-2 py-0.5 rounded-full rounded-full border border-slate-700/60 bg-slate-800 px-2 py-0.5 text-2xs font-bold text-slate-300">
                 {total}
               </span>
             )}
           </div>
           {historyFetching && (
-            <div className="flex items-center gap-1 text-[11px] text-slate-400">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-purple-400" />
+            <div className="flex items-center gap-1 text-2xs text-slate-400">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" aria-hidden="true" />
               <span className="hidden sm:inline">{isRTL ? "جاري التحديث..." : "Updating..."}</span>
             </div>
           )}
@@ -229,24 +256,25 @@ export default function MarketTicketsPage() {
 
         {/* Error State */}
         {historyError && (
-          <div className="p-4 rounded-2xl bg-red-950/40 border border-red-500/30 space-y-3 text-red-200 text-xs">
+          <div className="space-y-3 rounded-2xl border border-rose-500/25 bg-rose-500/10 p-4 text-xs text-rose-200">
             <div className="flex items-start gap-2.5">
-              <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
               <div>
                 <span className="font-bold block">
                   {isRTL ? "تعذر تحميل سجل التذاكر" : "Failed to load ticket history"}
                 </span>
-                <span className="text-[11px] text-red-300/80 mt-0.5 block">
-                  {(historyErrObj as Error)?.message ||
-                    (isRTL ? "حدث خطأ أثناء الاتصال بالخادم. يرجى إعادة المحاولة." : "Network or server error. Please retry.")}
+                <span className="mt-0.5 block text-2xs text-rose-200/80">
+                  {isRTL
+                    ? "حدث خطأ أثناء الاتصال بالخادم. يرجى إعادة المحاولة."
+                    : "Could not reach the server. Please try again."}
                 </span>
               </div>
             </div>
             <button
               onClick={() => refetchHistory()}
-              className="px-3.5 py-1.5 rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-200 font-bold text-xs flex items-center gap-1.5 transition"
+              className="flex min-h-11 items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/15 px-3.5 text-xs font-bold text-rose-200 transition-colors hover:bg-rose-500/25"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{isRTL ? "إعادة المحاولة" : "Retry"}</span>
             </button>
           </div>
@@ -258,7 +286,7 @@ export default function MarketTicketsPage() {
             {[1, 2, 3, 4].map((i) => (
               <div
                 key={i}
-                className="h-16 bg-slate-900/70 border border-white/5 rounded-2xl animate-pulse flex items-center justify-between p-3.5"
+                className="flex h-16 animate-pulse items-center justify-between rounded-2xl border border-white/5 bg-slate-900/70 p-3.5"
               >
                 <div className="flex items-center gap-2.5">
                   <div className="w-8 h-8 rounded-xl bg-slate-800" />
@@ -267,24 +295,24 @@ export default function MarketTicketsPage() {
                     <div className="w-16 h-2.5 bg-slate-800/60 rounded" />
                   </div>
                 </div>
-                <div className="space-y-1.5 text-right">
-                  <div className="w-10 h-3 bg-slate-800 rounded ml-auto" />
-                  <div className="w-14 h-2.5 bg-slate-800/60 rounded ml-auto" />
+                <div className="space-y-1.5 text-end">
+                  <div className="w-10 h-3 bg-slate-800 ms-auto rounded" />
+                  <div className="w-14 h-2.5 bg-slate-800/60 ms-auto rounded" />
                 </div>
               </div>
             ))}
           </div>
         ) : !historyError && (!historyData || historyData.items.length === 0) ? (
           /* Empty State */
-          <div className="p-8 rounded-3xl bg-slate-900/40 border border-white/5 text-center space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-purple-500/10 border border-purple-500/20 text-purple-400 flex items-center justify-center mx-auto">
-              <Ticket className="w-6 h-6" />
+          <div className="space-y-3 rounded-2xl border border-white/5 bg-slate-900/40 p-8 text-center">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-primary/20 bg-primary/10 text-primary">
+              <Ticket className="h-6 w-6" aria-hidden="true" />
             </div>
             <div className="space-y-1">
               <h3 className="text-xs sm:text-sm font-bold text-white">
                 {isRTL ? "لا توجد حركات تذاكر سابقة" : "No Ticket Activity Yet"}
               </h3>
-              <p className="text-[11px] text-slate-400 max-w-xs mx-auto leading-relaxed">
+              <p className="text-2xs text-slate-400 max-w-xs mx-auto leading-relaxed">
                 {isRTL
                   ? "لم تقم باكتساب أو استهلاك أي تذاكر حتى الآن. شارك في العروض وأكمل طلباتك لجمع التذاكر!"
                   : "You haven't earned or used any tickets yet. Complete orders or invite friends to start earning!"}
@@ -302,7 +330,7 @@ export default function MarketTicketsPage() {
               return (
                 <div
                   key={entry.sequence}
-                  className="p-3.5 rounded-2xl bg-slate-900/70 border border-white/5 hover:border-white/10 flex items-center justify-between gap-3 transition-colors shadow-sm"
+                  className="flex items-center justify-between gap-3 rounded-2xl border border-white/5 bg-slate-900/70 p-3.5 transition-colors hover:border-white/10"
                 >
                   {/* Left: Icon & Description */}
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -310,13 +338,13 @@ export default function MarketTicketsPage() {
                       className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border ${
                         isEarn
                           ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
-                          : "bg-purple-500/15 border-purple-500/30 text-purple-400"
+                          : "bg-slate-800/80 border-white/10 text-slate-300"
                       }`}
                     >
                       {isEarn ? (
-                        <ArrowDownLeft className="w-4 h-4" />
+                        <ArrowDownLeft className="h-4 w-4" aria-hidden="true" />
                       ) : (
-                        <ArrowUpRight className="w-4 h-4" />
+                        <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
                       )}
                     </div>
                     <div className="min-w-0">
@@ -324,10 +352,10 @@ export default function MarketTicketsPage() {
                         {displayDesc}
                       </span>
                       <div className="flex items-center gap-1.5 mt-0.5">
-                        <span className="text-[10px] text-slate-400 font-mono">
+                        <span className="text-2xs text-slate-400 font-mono">
                           {formattedDate}
                         </span>
-                        <span className="text-[9px] font-mono text-slate-500 px-1 py-0.2 rounded bg-slate-800/80 border border-slate-700/50">
+                        <span className="text-2xs font-mono text-slate-500 px-1 py-0.2 rounded bg-slate-800/80 border border-slate-700/50">
                           #{entry.sequence}
                         </span>
                       </div>
@@ -335,15 +363,15 @@ export default function MarketTicketsPage() {
                   </div>
 
                   {/* Right: Delta & Balance After */}
-                  <div className="text-right rtl:text-left shrink-0">
+                  <div className="shrink-0 text-end">
                     <span
                       className={`text-sm font-bold font-mono block ${
-                        isEarn ? "text-emerald-400" : "text-purple-300"
+                        isEarn ? "text-emerald-400" : "text-slate-300"
                       }`}
                     >
                       {isEarn ? `+${entry.delta}` : entry.delta}
                     </span>
-                    <span className="text-[10px] text-slate-400 font-mono block mt-0.5">
+                    <span className="text-2xs text-slate-400 font-mono block mt-0.5">
                       {isRTL ? "الرصيد بعد:" : "Bal:"} {entry.balance_after}
                     </span>
                   </div>
@@ -356,7 +384,7 @@ export default function MarketTicketsPage() {
         {/* 4. Pagination Bar */}
         {!historyLoading && !historyError && total > limit && (
           <div className="pt-2 flex items-center justify-between text-xs text-slate-400">
-            <span className="text-[11px] font-mono">
+            <span className="text-2xs font-mono">
               {isRTL
                 ? `صفحة ${currentPage} من ${totalPages}`
                 : `Page ${currentPage} of ${totalPages}`}
@@ -366,8 +394,8 @@ export default function MarketTicketsPage() {
               <button
                 onClick={handlePrevPage}
                 disabled={!hasPrev || historyFetching}
-                className="px-3 py-1.5 rounded-xl bg-slate-900 border border-white/10 hover:border-white/20 text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-1 transition"
-                aria-label="Previous Page"
+                className="flex min-h-11 items-center gap-1 rounded-xl border border-white/10 bg-slate-900 px-3 text-white transition-colors hover:border-white/20 disabled:pointer-events-none disabled:opacity-40"
+                aria-label={isRTL ? "الصفحة السابقة" : "Previous page"}
               >
                 <PrevChevron className="w-3.5 h-3.5" />
                 <span>{isRTL ? "السابق" : "Prev"}</span>
@@ -376,8 +404,8 @@ export default function MarketTicketsPage() {
               <button
                 onClick={handleNextPage}
                 disabled={!hasNext || historyFetching}
-                className="px-3 py-1.5 rounded-xl bg-slate-900 border border-white/10 hover:border-white/20 text-white disabled:opacity-40 disabled:pointer-events-none flex items-center gap-1 transition"
-                aria-label="Next Page"
+                className="flex min-h-11 items-center gap-1 rounded-xl border border-white/10 bg-slate-900 px-3 text-white transition-colors hover:border-white/20 disabled:pointer-events-none disabled:opacity-40"
+                aria-label={isRTL ? "الصفحة التالية" : "Next page"}
               >
                 <span>{isRTL ? "التالي" : "Next"}</span>
                 <NextChevron className="w-3.5 h-3.5" />

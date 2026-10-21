@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { X, Wallet, HelpCircle, ExternalLink, ShieldCheck, ArrowRight, ArrowLeft } from "lucide-react";
+import { X, Wallet, HelpCircle, ExternalLink, ShieldCheck } from "lucide-react";
 import { useTelegram } from "@/context/TelegramContext";
 
 interface PaymentGuideModalProps {

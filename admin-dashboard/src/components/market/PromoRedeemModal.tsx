@@ -5,6 +5,7 @@ import { Gift, CheckCircle2, AlertCircle, X, Sparkles, Loader2 } from "lucide-re
 import { useTelegram } from "@/context/TelegramContext";
 import { redeemStandalonePromoCode } from "@/lib/api/market";
 import { PromoRedeemResult } from "@/types/market";
+import { useModalAccessibility } from "@/lib/useModalAccessibility";
 
 interface PromoRedeemModalProps {
   isOpen: boolean;
@@ -19,14 +20,20 @@ export function PromoRedeemModal({ isOpen, onClose, onSuccess }: PromoRedeemModa
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<PromoRedeemResult | null>(null);
 
-  if (!isOpen) return null;
-
   const handleClose = () => {
     setCode("");
     setError(null);
     setResult(null);
     onClose();
   };
+
+  const modalRef = useModalAccessibility<HTMLDivElement>({
+    isOpen,
+    onRequestClose: handleClose,
+    closeOnEscape: !loading,
+  });
+
+  if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -49,9 +56,15 @@ export function PromoRedeemModal({ isOpen, onClose, onSuccess }: PromoRedeemModa
         haptic.notification("error");
         setError(res.message || (isRTL ? "فشل استرداد الكود" : "Failed to redeem code"));
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       haptic.notification("error");
-      setError(err?.message || (isRTL ? "حدث خطأ أثناء استرداد الكود" : "An error occurred while redeeming code"));
+      const msg =
+        err && typeof err === "object" && "message" in err && typeof (err as { message: unknown }).message === "string"
+          ? (err as { message: string }).message
+          : isRTL
+            ? "حدث خطأ أثناء استرداد الكود"
+            : "An error occurred while redeeming code";
+      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -59,30 +72,35 @@ export function PromoRedeemModal({ isOpen, onClose, onSuccess }: PromoRedeemModa
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-fadeIn"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
       dir={isRTL ? "rtl" : "ltr"}
     >
-      <div className="relative w-full max-w-sm rounded-3xl bg-slate-900 border border-white/10 p-6 shadow-2xl text-white overflow-hidden">
-        {/* Ambient Top Glow */}
-        <div className="absolute -top-12 left-1/2 -translate-x-1/2 w-48 h-24 bg-primary/25 blur-3xl pointer-events-none rounded-full" />
-
+      <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="promo-redeem-title"
+        tabIndex={-1}
+        className="relative w-full max-w-sm overflow-hidden rounded-2xl border border-white/10 bg-surface-raised p-6 text-white outline-none"
+      >
         {/* Close Button */}
         <button
+          type="button"
           onClick={handleClose}
-          className="absolute top-4 right-4 p-2 rounded-full text-slate-400 hover:text-white bg-slate-800/60 hover:bg-slate-800 transition"
-          aria-label="Close"
+          className="absolute end-4 top-4 flex h-11 w-11 items-center justify-center rounded-xl border border-white/5 bg-slate-800/60 text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
+          aria-label={isRTL ? "إغلاق" : "Close"}
         >
-          <X className="w-4 h-4" />
+          <X className="h-4 w-4" aria-hidden="true" />
         </button>
 
         {!result ? (
           <div>
             <div className="flex items-center gap-3 mb-4">
-              <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-amber-500/20 to-orange-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400">
-                <Gift className="w-6 h-6" />
+              <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-300">
+                <Gift className="h-6 w-6" aria-hidden="true" />
               </div>
               <div>
-                <h3 className="font-bold text-lg text-white">
+                <h3 id="promo-redeem-title" className="text-lg font-bold text-white">
                   {t("redeem_promo_title")}
                 </h3>
                 <p className="text-xs text-slate-400">
@@ -91,26 +109,32 @@ export function PromoRedeemModal({ isOpen, onClose, onSuccess }: PromoRedeemModa
               </div>
             </div>
 
-            <p className="text-xs text-slate-300 mb-5 leading-relaxed bg-slate-800/40 p-3 rounded-xl border border-white/5">
+            <p id="promo-redeem-description" className="mb-5 rounded-xl border border-white/5 bg-slate-800/40 p-3 text-xs leading-relaxed text-slate-300">
               {t("redeem_promo_desc")}
             </p>
 
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
+                <label htmlFor="promo-code" className="sr-only">
+                  {isRTL ? "كود الهدية أو القسيمة" : "Voucher or gift code"}
+                </label>
                 <input
+                  id="promo-code"
                   type="text"
                   value={code}
                   onChange={(e) => setCode(e.target.value.toUpperCase())}
-                  placeholder="e.g. TRIAL02 / GIFT50"
-                  className="w-full text-center tracking-widest uppercase font-mono font-bold text-base py-3 px-4 rounded-xl bg-slate-950/80 border border-white/10 text-white placeholder:text-slate-600 focus:outline-none focus:border-amber-400/80 focus:ring-2 focus:ring-amber-400/20 transition"
-                  autoFocus
+                  placeholder={isRTL ? "مثال: TRIAL02" : "e.g. TRIAL02"}
+                  aria-describedby="promo-redeem-description"
+                  autoComplete="off"
+                  autoCapitalize="characters"
+                  className="w-full rounded-xl border border-white/10 bg-slate-950/80 px-4 py-3 text-center font-mono text-base font-bold uppercase tracking-widest text-white transition placeholder:text-slate-600 focus:border-amber-400/80 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
                   disabled={loading}
                 />
               </div>
 
               {error && (
-                <div className="flex items-center gap-2 p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs animate-shake">
-                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                <div role="alert" className="flex items-center gap-2 rounded-xl border border-rose-500/20 bg-rose-500/10 p-3 text-xs text-rose-300">
+                  <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
                   <span>{error}</span>
                 </div>
               )}
@@ -118,16 +142,16 @@ export function PromoRedeemModal({ isOpen, onClose, onSuccess }: PromoRedeemModa
               <button
                 type="submit"
                 disabled={loading || !code.trim()}
-                className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 font-bold text-sm shadow-lg shadow-amber-500/20 active:scale-[0.98] transition disabled:opacity-50 disabled:pointer-events-none flex items-center justify-center gap-2"
+                className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 text-sm font-bold text-slate-950 transition-colors hover:bg-amber-300 disabled:pointer-events-none disabled:opacity-50"
               >
                 {loading ? (
                   <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                     <span>{isRTL ? "جاري التحقق..." : "Validating..."}</span>
                   </>
                 ) : (
                   <>
-                    <Sparkles className="w-4 h-4" />
+                    <Sparkles className="h-4 w-4" aria-hidden="true" />
                     <span>{t("redeem_btn")}</span>
                   </>
                 )}
@@ -135,25 +159,26 @@ export function PromoRedeemModal({ isOpen, onClose, onSuccess }: PromoRedeemModa
             </form>
           </div>
         ) : (
-          <div className="text-center py-2 space-y-4">
-            <div className="w-16 h-16 mx-auto rounded-full bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400 animate-bounce">
-              <CheckCircle2 className="w-8 h-8" />
+          <div className="space-y-4 py-2 text-center">
+            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+              <CheckCircle2 className="h-8 w-8" aria-hidden="true" />
             </div>
 
             <div>
-              <h3 className="font-bold text-lg text-emerald-300">
+              <h3 className="text-lg font-bold text-emerald-300">
                 {t("redeem_success")}
               </h3>
-              <p className="text-xs text-slate-300 mt-2 bg-slate-800/60 p-3 rounded-xl border border-white/5 whitespace-pre-line">
+              <p className="mt-2 whitespace-pre-line rounded-xl border border-white/5 bg-slate-800/60 p-3 text-xs text-slate-300">
                 {result.message}
               </p>
             </div>
 
             <button
+              type="button"
               onClick={handleClose}
-              className="w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold text-xs transition"
+              className="min-h-11 w-full rounded-xl bg-slate-800 px-4 text-xs font-semibold text-white transition-colors hover:bg-slate-700"
             >
-              {isRTL ? "إغلاق ومتابعة" : "Close & Continue"}
+              {isRTL ? "إغلاق ومتابعة" : "Close and continue"}
             </button>
           </div>
         )}

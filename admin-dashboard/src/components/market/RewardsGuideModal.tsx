@@ -11,11 +11,7 @@ import {
   CheckCircle2,
   Clock,
   ShieldCheck,
-  ChevronRight,
-  ChevronLeft,
-  Flame,
   Coins,
-  ArrowRight,
 } from "lucide-react";
 import { useTelegram } from "@/context/TelegramContext";
 import clsx from "clsx";

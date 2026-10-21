@@ -70,7 +70,7 @@ export function formatTicketDate(dateStr: string | null | undefined, isRTL: bool
   try {
     const d = new Date(dateStr);
     if (isNaN(d.getTime())) return dateStr;
-    return d.toLocaleDateString(isRTL ? "ar-EG" : "en-US", {
+    return d.toLocaleDateString(isRTL ? "ar-EG-u-nu-latn" : "en-US", {
       month: "short",
       day: "numeric",
       hour: "2-digit",

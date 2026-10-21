@@ -4,8 +4,9 @@ import "./globals.css";
 import { Providers } from "./providers";
 
 export const metadata: Metadata = {
-  title: "Subzone Admin Console",
-  description: "Operations Management Dashboard for Subzone Store",
+  title: "SubZone",
+  description:
+    "SubZone — digital products, subscriptions and wallet services on Telegram.",
 };
 
 export default function RootLayout({

@@ -39,10 +39,16 @@ import {
 import { PromoRedeemModal } from "@/components/market/PromoRedeemModal";
 import { EventsSubNav } from "@/components/market/EventsSubNav";
 import { GiveawayCelebration } from "@/components/market/GiveawayCelebration";
+import { formatCount } from "@/lib/plural";
+import { getIntlLocale } from "@/lib/intl";
 
 export default function GiveawaysPage() {
   const queryClient = useQueryClient();
-  const { t, isRTL, haptic, isReady, user, openTelegramLink } = useTelegram();
+  const { t, isRTL, haptic, isReady, user, openTelegramLink, lang } = useTelegram();
+  const locale = getIntlLocale(lang);
+  const ticketForms = isRTL
+    ? { zero: "تذكرة", one: "تذكرة", two: "تذكرتان", few: "تذاكر", many: "تذكرة", other: "تذكرة" }
+    : { one: "ticket", other: "tickets" };
   const [giveaways, setGiveaways] = useState<MarketGiveaway[]>([]);
   const [selectedGiveaway, setSelectedGiveaway] = useState<MarketGiveawayDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -239,66 +245,58 @@ export default function GiveawaysPage() {
       <EventsSubNav />
 
       {/* Header Banner Card */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#1e1710] via-slate-900 to-slate-950 p-5 border border-amber-500/20 shadow-xl shadow-amber-950/10">
-        <div className="absolute top-0 right-1/4 w-72 h-44 bg-amber-500/10 blur-3xl pointer-events-none rounded-full" />
-
-        <div className="flex items-center justify-between gap-4 mb-4">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-amber-500 to-orange-500 flex items-center justify-center text-slate-950 font-black shadow-lg shadow-orange-500/20">
-              <Trophy className="w-6 h-6" />
+      <div className="relative overflow-hidden rounded-2xl border border-amber-500/25 bg-amber-500/[0.04] p-5">
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-amber-400 text-slate-950">
+              <Trophy className="h-6 w-6" aria-hidden="true" />
             </div>
-            <div>
-              <h1 className="text-xl font-black tracking-tight text-white flex items-center gap-2">
+            <div className="min-w-0">
+              <h1 className="flex flex-wrap items-center gap-2 text-xl font-bold tracking-tight text-white">
                 <span>{t("giveaways_title")}</span>
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                  <Flame className="w-3 h-3 me-0.5" />
-                  FREE
+                <span className="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-2xs font-bold text-amber-300">
+                  <Flame className="h-3 w-3 me-0.5" aria-hidden="true" />
+                  {isRTL ? "مجاني" : "Free"}
                 </span>
               </h1>
-              <p className="text-xs text-slate-400">
-                {t("giveaways_subtitle")}
-              </p>
+              <p className="mt-0.5 text-xs text-slate-400">{t("giveaways_subtitle")}</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="flex min-h-11 items-center gap-1.5 rounded-xl border border-amber-500/20 bg-amber-500/10 px-3 text-xs font-bold text-amber-300">
+              <Ticket className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{formatCount(locale, giveawayTickets, ticketForms)}</span>
+            </span>
             <button
+              type="button"
               onClick={() => {
                 haptic.impact("light");
                 setIsRedeemOpen(true);
               }}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 text-amber-300 text-xs font-bold shadow-inner transition cursor-pointer"
-              title={isRTL ? "تذاكر السحب المتاحة" : "Available giveaway tickets"}
+              className="flex min-h-11 items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 text-xs font-bold text-amber-300 transition-colors hover:bg-amber-500/20"
             >
-              <Ticket className="w-3.5 h-3.5" />
-              <span>{giveawayTickets} {isRTL ? "تذكرة" : "Tickets"}</span>
-            </button>
-            <button
-              onClick={() => {
-                haptic.impact("light");
-                setIsRedeemOpen(true);
-              }}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 text-xs font-bold transition shadow-sm"
-            >
-              <Tag className="w-3.5 h-3.5" />
-              <span>{isRTL ? "كود هدية" : "Redeem Code"}</span>
+              <Tag className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{isRTL ? "استخدام كود" : "Redeem code"}</span>
             </button>
           </div>
         </div>
 
         {/* Giveaway Selector Pills if multiple */}
         {giveaways.length > 1 && (
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
+          <div className="no-scrollbar flex items-center gap-2 overflow-x-auto py-1">
             {giveaways.map((g) => {
               const active = selectedGiveaway?.id === g.id;
               return (
                 <button
+                  type="button"
                   key={g.id}
                   onClick={() => handleSelectGiveaway(g)}
-                  className={`shrink-0 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition border ${
+                  aria-pressed={active}
+                  className={`min-h-11 shrink-0 rounded-xl border px-3.5 text-xs font-semibold transition-colors ${
                     active
-                      ? "bg-primary text-primary-foreground border-primary shadow-md shadow-primary/20"
-                      : "bg-slate-900/80 text-slate-400 border-white/5 hover:text-white"
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-white/5 bg-slate-900/80 text-slate-400 hover:text-white"
                   }`}
                 >
                   {g.name}
@@ -344,7 +342,7 @@ export default function GiveawaysPage() {
         ) : (
           <>
             {/* Active Prize Hero Card */}
-            <div className="relative overflow-hidden rounded-3xl bg-slate-900/80 border border-white/10 p-4 shadow-xl">
+            <div className="relative overflow-hidden rounded-3xl bg-slate-900/80 border border-white/10 p-4">
               <div className="flex gap-3.5 items-center">
                 <div className="relative w-16 h-16 rounded-2xl overflow-hidden bg-slate-800 border border-white/10 shrink-0 flex items-center justify-center">
                   {!imgError && selectedGiveaway.prize_image_url ? (
@@ -355,7 +353,7 @@ export default function GiveawaysPage() {
                       onError={() => setImgError(true)}
                     />
                   ) : (
-                    <div className="w-full h-full bg-gradient-to-tr from-amber-500/20 via-orange-500/20 to-amber-500/10 flex items-center justify-center text-amber-400">
+                    <div className="flex h-full w-full items-center justify-center bg-amber-500/10 text-amber-400">
                       <Gift className="w-8 h-8" />
                     </div>
                   )}
@@ -363,10 +361,10 @@ export default function GiveawaysPage() {
 
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 mb-1">
-                    <span className="text-[10px] uppercase font-black tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                    <span className="text-2xs uppercase font-black tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
                       {isRTL ? "سحب نشط" : "LIVE GIVEAWAY"}
                     </span>
-                    <span className="text-[11px] text-slate-400">
+                    <span className="text-2xs text-slate-400">
                       {t("win_chance")}: <strong className="text-amber-300">{selectedGiveaway.win_probability_percent}%</strong>
                     </span>
                   </div>
@@ -377,11 +375,17 @@ export default function GiveawaysPage() {
 
                   <div className="flex items-center gap-3 text-xs text-slate-400 mt-1">
                     <span>
-                      {selectedGiveaway.winner_count} {t("winners_count")}
+                      {formatCount(
+                        locale,
+                        selectedGiveaway.winner_count,
+                        isRTL
+                          ? { zero: "فائز", one: "فائز", two: "فائزان", few: "فائزين", many: "فائزاً", other: "فائز" }
+                          : { one: "winner", other: "winners" }
+                      )}
                     </span>
-                    <span>•</span>
+                    <span aria-hidden="true">•</span>
                     <span>
-                      {claimedSet.size} / {totalTickets} {isRTL ? "تذكرة محجوزة" : "claimed"}
+                      {claimedSet.size} / {totalTickets} {isRTL ? "محجوز" : "claimed"}
                     </span>
                   </div>
                 </div>
@@ -389,13 +393,13 @@ export default function GiveawaysPage() {
 
               {/* Status / Alert Banners */}
               {selectedGiveaway.is_winner && (
-                <div className="mt-3.5 p-3 rounded-2xl bg-gradient-to-r from-emerald-500/20 to-teal-500/20 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2.5">
+                <div className="mt-3.5 flex items-center gap-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-3 text-xs text-emerald-300">
                   <Trophy className="w-5 h-5 shrink-0 text-emerald-400" />
                   <div className="flex-1">
                     <p className="font-bold">{t("congrats_win")}</p>
                     <Link
                       href="/market/orders"
-                      className="underline text-[11px] text-emerald-200 mt-0.5 inline-block"
+                      className="underline text-2xs text-emerald-200 mt-0.5 inline-block"
                     >
                       {isRTL ? "عرض بيانات الجائزة في قائمة الطلبات ←" : "View prize credentials in Orders →"}
                     </Link>
@@ -408,26 +412,24 @@ export default function GiveawaysPage() {
                 <div
                   className={`mt-3.5 p-3 rounded-2xl border text-xs flex items-center gap-2.5 ${
                     isBonusReady
-                      ? "bg-indigo-500/10 border-indigo-500/20 text-indigo-200"
-                      : bonusCooldownSeconds > 0 && giveawayTickets > 0
-                      ? "bg-purple-500/10 border-purple-500/20 text-purple-200"
+                      ? "bg-primary/10 border-primary/20 text-primary"
                       : "bg-amber-500/10 border-amber-500/20 text-amber-300"
                   }`}
                 >
                   {giveawayTickets > 0 ? (
-                    <Zap className="w-5 h-5 shrink-0 text-indigo-400" />
+                    <Zap className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
                   ) : (
-                    <Clock className="w-5 h-5 shrink-0 text-amber-400 animate-pulse" />
+                    <Clock className="h-5 w-5 shrink-0 text-amber-400" aria-hidden="true" />
                   )}
                   <div className="flex-1">
                     {isBonusReady ? (
                       <div>
-                        <span className="font-semibold block text-indigo-300">
+                        <span className="font-semibold block text-primary">
                           {isRTL
                             ? `تذكرة إضافية جاهزة للمشاركة الفورية!`
                             : `Bonus ticket ready to use now!`}
                         </span>
-                        <span className="text-[11px] text-indigo-400/80">
+                        <span className="text-2xs text-primary/80">
                           {isRTL
                             ? `الفرصة المجانية القادمة بعد (${formatTime(freeCooldownSeconds)}) — اضغط على أي رقم للمشاركة.`
                             : `Next free turn in (${formatTime(freeCooldownSeconds)}) — tap any number to pick now.`}
@@ -435,12 +437,12 @@ export default function GiveawaysPage() {
                       </div>
                     ) : bonusCooldownSeconds > 0 && giveawayTickets > 0 ? (
                       <div>
-                        <span className="font-semibold block text-purple-300">
+                        <span className="font-semibold block text-amber-300">
                           {isRTL
                             ? `انتظار التذكرة الإضافية (${formatTime(bonusCooldownSeconds)})`
                             : `Bonus ticket cooldown: ready in (${formatTime(bonusCooldownSeconds)})`}
                         </span>
-                        <span className="text-[11px] text-purple-400/80">
+                        <span className="text-2xs text-amber-400/80">
                           {isRTL
                             ? `الفرصة المجانية بعد (${formatTime(freeCooldownSeconds)}) (مؤقت غير متأثر).`
                             : `Free turn in (${formatTime(freeCooldownSeconds)}) (uninterrupted timer).`}
@@ -462,7 +464,7 @@ export default function GiveawaysPage() {
             {/* Win / Loss Result Toast / Banner */}
             {pickResult && (
               <div
-                className={`p-4 rounded-2xl border text-xs shadow-lg animate-scaleIn ${
+                className={`p-4 rounded-2xl border text-xs  ${
                   pickResult.type === "WIN"
                     ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-200"
                     : "bg-slate-900 border-amber-500/30 text-amber-300"
@@ -470,7 +472,7 @@ export default function GiveawaysPage() {
               >
                 <div className="flex items-center gap-3">
                   {pickResult.type === "WIN" ? (
-                    <Trophy className="w-6 h-6 text-emerald-400 shrink-0 animate-bounce" />
+                    <Trophy className="w-6 h-6 text-emerald-400 shrink-0" />
                   ) : (
                     <Clock className="w-6 h-6 text-amber-400 shrink-0" />
                   )}
@@ -500,29 +502,26 @@ export default function GiveawaysPage() {
             )}
 
             {/* Real-time Player Status Strip */}
-            <div className="p-3.5 rounded-2xl bg-slate-900/90 border border-white/5 flex items-center justify-between gap-3 text-xs shadow-inner">
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/5 bg-slate-900/90 p-3.5 text-xs">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="relative flex h-2.5 w-2.5 shrink-0">
-                  <span
-                    className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
-                      canPick ? "bg-emerald-400" : "bg-amber-400"
-                    }`}
-                  />
-                  <span
-                    className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
-                      canPick ? "bg-emerald-500" : "bg-amber-500"
-                    }`}
-                  />
-                </span>
-                <p className="font-semibold text-slate-200 truncate">
+                <span
+                  className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                    canPick ? "bg-emerald-500" : "bg-amber-500"
+                  }`}
+                  aria-hidden="true"
+                />
+                <p className="truncate font-semibold text-slate-200">
                   {isFreeReady
                     ? isRTL
                       ? "محاولتك المجانية جاهزة الآن! اختر رقمك المحظوظ"
-                      : "1 Free Pick Available! Tap any open number to test luck"
+                      : "One free pick available. Tap any open number to try your luck."
                     : isBonusReady
                     ? isRTL
-                      ? `لديك ${giveawayTickets} تذكرة إضافية جاهزة للمشاركة الفورية!`
-                      : `You have ${giveawayTickets} bonus ticket(s) ready for instant picks!`
+                      ? `لديك ${formatCount(locale, giveawayTickets, ticketForms)} إضافية جاهزة للمشاركة الفورية!`
+                      : `You have ${formatCount(locale, giveawayTickets, {
+                          one: "bonus ticket",
+                          other: "bonus tickets",
+                        })} ready for instant picks!`
                     : giveawayTickets > 0 && bonusCooldownSeconds > 0
                     ? isRTL
                       ? `انتظار التذكرة (${formatTime(bonusCooldownSeconds)}) • الفرصة المجانية (${formatTime(freeCooldownSeconds)})`
@@ -539,7 +538,7 @@ export default function GiveawaysPage() {
                     haptic.impact("light");
                     setIsRedeemOpen(true);
                   }}
-                  className="text-amber-400 hover:text-amber-300 font-bold underline shrink-0 text-[11px]"
+                  className="min-h-11 shrink-0 text-2xs font-bold text-amber-400 underline hover:text-amber-300"
                 >
                   {isRTL ? "إدخال كود" : "Redeem Code"}
                 </button>
@@ -547,19 +546,21 @@ export default function GiveawaysPage() {
             </div>
 
             {/* Interactive Number Matrix (5 Columns) */}
-            <div className="rounded-3xl bg-slate-900/60 border border-white/5 p-4 shadow-xl">
-              <div className="flex items-center justify-between mb-3.5 flex-wrap gap-2">
-                <h3 className="text-xs font-bold text-slate-300 flex items-center gap-2 flex-wrap">
-                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                  <span>{t("pick_number")} (🎟️ 01 - {totalTickets.toString().padStart(2, "0")})</span>
+            <div className="rounded-2xl border border-white/5 bg-slate-900/60 p-3.5">
+              <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-300">
+                  <Sparkles className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                  <span>
+                    {t("pick_number")} (01 - {totalTickets.toString().padStart(2, "0")})
+                  </span>
                   {activeCooldownSeconds > 0 && (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 font-mono text-xs font-bold animate-pulse">
-                      <Clock className="w-3 h-3 text-amber-400" />
+                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/15 px-2.5 py-0.5 font-mono text-xs font-bold text-amber-300">
+                      <Clock className="h-3 w-3 text-amber-400" aria-hidden="true" />
                       <span>{formatTime(activeCooldownSeconds)}</span>
                     </span>
                   )}
                 </h3>
-                <span className="text-[11px] text-slate-500">
+                <span className="text-2xs text-slate-500">
                   {activeCooldownSeconds > 0
                     ? isRTL
                       ? "فترة انتظار نشطة"
@@ -570,7 +571,7 @@ export default function GiveawaysPage() {
                 </span>
               </div>
 
-              <div className="grid grid-cols-5 gap-2.5">
+              <div className="grid grid-cols-5 gap-2">
                 {Array.from({ length: totalTickets }, (_, i) => i + 1).map((num) => {
                   const isClaimed = claimedSet.has(num);
                   const isCurrentPicking = pickingTicket === num;
@@ -578,15 +579,29 @@ export default function GiveawaysPage() {
 
                   return (
                     <button
+                      type="button"
                       key={num}
                       onClick={() => !isLocked && handlePickTicket(num)}
                       disabled={isLocked || pickingTicket !== null}
-                      className={`relative aspect-[1/1] sm:aspect-[1.1/1] rounded-2xl text-xs font-mono font-bold flex flex-col items-center justify-center p-2 transition-all ${
+                      aria-label={`${isRTL ? "رقم التذكرة" : "Ticket number"} ${num} — ${
+                        isClaimed
+                          ? isRTL
+                            ? "محجوز"
+                            : "taken"
+                          : isLocked
+                            ? isRTL
+                              ? "غير متاح"
+                              : "unavailable"
+                            : isRTL
+                              ? "متاح"
+                              : "available"
+                      }`}
+                      className={`relative flex aspect-square flex-col items-center justify-center rounded-xl p-2 font-mono text-xs font-bold transition-colors sm:aspect-[1.1/1] ${
                         isClaimed
                           ? "bg-slate-950/40 text-slate-600 border border-white/[0.02] cursor-not-allowed opacity-40 line-through"
                           : isLocked
                           ? "bg-slate-900/80 text-slate-500 border border-white/5 cursor-not-allowed opacity-60"
-                          : "bg-gradient-to-b from-slate-800 to-slate-900 hover:from-amber-500/20 hover:to-orange-500/20 border border-white/10 hover:border-amber-400/50 text-white hover:text-amber-300 active:scale-95 shadow-md"
+                          : "border border-white/10 bg-slate-800 text-white hover:border-amber-400/50 hover:bg-amber-500/10 hover:text-amber-300 active:scale-95"
                       }`}
                     >
                       {isCurrentPicking ? (
@@ -594,7 +609,7 @@ export default function GiveawaysPage() {
                       ) : isClaimed ? (
                         <>
                           <span className="text-sm">#{num.toString().padStart(2, "0")}</span>
-                          <span className="text-[9px] font-sans font-semibold text-slate-600 mt-1 flex items-center gap-0.5">
+                          <span className="text-2xs font-sans font-semibold text-slate-600 mt-1 flex items-center gap-0.5">
                             <Lock className="w-2.5 h-2.5" />
                             {isRTL ? "محجوز" : "TAKEN"}
                           </span>
@@ -602,7 +617,7 @@ export default function GiveawaysPage() {
                       ) : (
                         <>
                           <span className="text-sm tracking-tight">#{num.toString().padStart(2, "0")}</span>
-                          <span className="text-[9px] font-sans font-semibold text-amber-400/80 mt-1">
+                          <span className="text-2xs font-sans font-semibold text-amber-400/80 mt-1">
                             {isRTL ? "متاح" : "OPEN"}
                           </span>
                         </>
@@ -614,10 +629,10 @@ export default function GiveawaysPage() {
             </div>
 
             {/* Referral / Earn Extra Tickets Card */}
-            <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-indigo-950/30 via-slate-900 to-slate-950 p-4 border border-indigo-500/20 shadow-xl">
+            <div className="relative overflow-hidden rounded-2xl border border-slate-800 bg-surface-raised p-4">
               <div className="flex items-start gap-3 mb-3">
-                <div className="w-10 h-10 rounded-2xl bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
-                  <Share2 className="w-5 h-5" />
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-primary">
+                  <Share2 className="h-5 w-5" aria-hidden="true" />
                 </div>
                 <div className="flex-1 min-w-0">
                   <h4 className="font-bold text-white text-sm">
@@ -634,19 +649,25 @@ export default function GiveawaysPage() {
               {referralLink && (
                 <div className="flex items-center gap-2 pt-1">
                   <button
+                    type="button"
                     onClick={handleShareTelegram}
-                    className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-gradient-to-r from-primary to-indigo-600 hover:from-primary/90 hover:to-indigo-500 text-white font-bold text-xs shadow-md shadow-primary/20 transition active:scale-[0.98]"
+                    className="flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-primary px-3 text-xs font-bold text-primary-foreground transition-colors hover:bg-primary-hover active:scale-[0.98]"
                   >
-                    <Share2 className="w-3.5 h-3.5" />
+                    <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{isRTL ? "مشاركة عبر تيليجرام" : "Share on Telegram"}</span>
                   </button>
 
                   <button
+                    type="button"
                     onClick={handleCopyLink}
-                    className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-200 font-bold text-xs transition active:scale-[0.98]"
+                    className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-slate-800 px-3 text-xs font-bold text-slate-200 transition-colors hover:bg-slate-700 active:scale-[0.98]"
                   >
-                    {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copied ? (isRTL ? "تم النسخ" : "Copied!") : (isRTL ? "نسخ الرابط" : "Copy Link")}</span>
+                    {copied ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>{copied ? (isRTL ? "تم النسخ" : "Copied!") : (isRTL ? "نسخ الرابط" : "Copy link")}</span>
                   </button>
                 </div>
               )}
@@ -665,7 +686,7 @@ export default function GiveawaysPage() {
                     <span>1.</span>
                     <span>{isRTL ? "اختر رقمك" : "Pick a Number"}</span>
                   </span>
-                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                  <p className="text-2xs text-slate-400 leading-relaxed">
                     {isRTL
                       ? "لكل لاعب محاولة مجانية دورية كل ساعة لاختيار أي رقم مفتوح في السحب."
                       : "Every player gets 1 free pick every cycle to test their luck on any open number."}
@@ -677,7 +698,7 @@ export default function GiveawaysPage() {
                     <span>2.</span>
                     <span>{isRTL ? "فوز فوري" : "Instant Win"}</span>
                   </span>
-                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                  <p className="text-2xs text-slate-400 leading-relaxed">
                     {isRTL
                       ? "إذا كان رقمك مطابقاً لتذكرة فائزة، تُضاف بيانات الاشتراك لحسابك فوراً في قسم طلباتي!"
                       : "If your ticket hits a pre-selected winning number, credentials appear immediately in Orders!"}
@@ -685,11 +706,11 @@ export default function GiveawaysPage() {
                 </div>
 
                 <div className="p-3 rounded-2xl bg-slate-950/60 border border-white/5 space-y-1">
-                  <span className="font-bold text-indigo-300 flex items-center gap-1">
+                  <span className="font-bold text-primary flex items-center gap-1">
                     <span>3.</span>
                     <span>{isRTL ? "تخطَّ الانتظار" : "Skip Cooldown"}</span>
                   </span>
-                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                  <p className="text-2xs text-slate-400 leading-relaxed">
                     {isRTL
                       ? "استخدم تذاكر الإحالة أو أدخل أكواد الهدايا لتخطي فترة الانتظار والمشاركة مجدداً فوراً."
                       : "Use bonus tickets or redeem gift promo codes to skip cooldowns and play right away."}

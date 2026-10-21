@@ -1,21 +1,23 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React, { useId, useMemo, useState } from "react";
+import { Check, ChevronDown, ChevronUp, Copy, ExternalLink, ShieldAlert } from "lucide-react";
+import { useTelegram } from "@/context/TelegramContext";
+import { safeCopyToClipboard } from "@/lib/clipboard";
 import {
-  ShieldAlert,
-  CheckCircle2,
-  ExternalLink,
-  Layers,
-  Sparkles,
-  Info,
-} from "lucide-react";
+  getLinkHostname,
+  getLinkPurpose,
+  sanitizeExternalUrl,
+  splitUrlSuffix,
+  URL_PATTERN,
+} from "@/lib/linkify";
+import { LinkifiedText } from "./LinkifiedText";
 
 interface ProductDescriptionProps {
   rawDescription: string;
 }
 
 interface ParsedSection {
-  title?: string;
   items: Array<{ label: string; value: string }>;
   generalText: string[];
   warranty?: string;
@@ -43,122 +45,193 @@ export function cleanTelegramMarkup(text: string): string {
 }
 
 export function ProductDescription({ rawDescription }: ProductDescriptionProps) {
+  const { t, haptic } = useTelegram();
+  const [copied, setCopied] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
+
+  const cleaned = useMemo(() => cleanTelegramMarkup(rawDescription), [rawDescription]);
+
   const parsed = useMemo<ParsedSection>(() => {
-    const cleaned = cleanTelegramMarkup(rawDescription);
-    const lines = cleaned.split("\n").map((l) => l.trim()).filter(Boolean);
+    const lines = cleaned.split("\n").map((line) => line.trim()).filter(Boolean);
 
     const items: Array<{ label: string; value: string }> = [];
     const generalText: string[] = [];
     const links: string[] = [];
-    let warranty: string | undefined = undefined;
+    let warranty: string | undefined;
 
     for (const line of lines) {
-      // Check for URLs
-      const urlMatch = line.match(/(https?:\/\/[^\s]+)/gi);
-      if (urlMatch) {
-        links.push(...urlMatch);
+      const urlMatches = line.match(URL_PATTERN);
+      if (urlMatches) {
+        for (const match of urlMatches) {
+          const safe = sanitizeExternalUrl(splitUrlSuffix(match).url);
+          if (safe) links.push(safe);
+        }
       }
 
-      // Check for Warranty line
       if (/warranty:/i.test(line) || /ضمان:/i.test(line)) {
         warranty = line.replace(/^(?:warranty|ضمان):\s*/i, "").trim();
         continue;
       }
 
-      // Check for Key: Value patterns (e.g. Plan: Pro 1 Month, Credits: 3,500, Supports: Veo 3)
+      // Key: Value lines (Plan, Credits, Supports, etc.) become a definition list.
       const kvMatch = line.match(/^([^:]{2,20}):\s*(.+)$/i);
       if (kvMatch) {
         const key = kvMatch[1].trim();
-        const val = kvMatch[2].trim();
-        // Ignore lines that look like generic sentences or URLs
-        if (!key.startsWith("http") && val.length < 200) {
-          items.push({ label: key, value: val });
+        const value = kvMatch[2].trim();
+        if (!key.startsWith("http") && value.length < 200) {
+          items.push({ label: key, value });
           continue;
         }
       }
 
-      // If line is just a URL, skip adding to general text since it's in links
-      if (/^https?:\/\/[^\s]+$/i.test(line)) {
-        continue;
-      }
-
+      if (/^(?:https?:\/\/|www\.)[^\s]+$/i.test(line)) continue;
       generalText.push(line);
     }
 
-    return { items, generalText, warranty, links };
-  }, [rawDescription]);
+    return {
+      items,
+      generalText,
+      warranty,
+      links: Array.from(new Set(links)),
+    };
+  }, [cleaned]);
+
+  const handleCopy = async () => {
+    const success = await safeCopyToClipboard(cleaned);
+    if (!success) {
+      haptic.notification("error");
+      return;
+    }
+    haptic.notification("success");
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
+  };
 
   if (!rawDescription) return null;
 
+  const canCollapse =
+    cleaned.length > 320 || parsed.items.length > 4 || parsed.generalText.length > 4;
+  const isCollapsed = canCollapse && !expanded;
+
   return (
-    <div className="space-y-3">
-      {/* Specifications / Key-Value Grid */}
-      {parsed.items.length > 0 && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {parsed.items.map((item, idx) => (
-            <div
-              key={idx}
-              className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800/80 flex items-start gap-2 text-xs"
-            >
-              <div className="w-1.5 h-1.5 rounded-full bg-indigo-400 mt-1.5 shrink-0" />
-              <div>
-                <span className="font-semibold text-slate-400 block text-[11px]">
+    <section className="select-text space-y-3" aria-label={t("product_details")}>
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+          {t("product_details")}
+        </h3>
+        <button
+          type="button"
+          onClick={handleCopy}
+          aria-label={t("copy_description")}
+          className={`inline-flex min-h-11 items-center gap-1.5 rounded-xl border px-3 text-2xs font-medium transition-colors ${
+            copied
+              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+              : "border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-white"
+          }`}
+        >
+          {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+          <span>{copied ? t("copied") : t("copy_description")}</span>
+        </button>
+        <span className="sr-only" role="status" aria-live="polite">
+          {copied ? t("description_copied") : ""}
+        </span>
+      </div>
+
+      <div
+        id={detailsId}
+        inert={isCollapsed}
+        className={`relative space-y-3 ${isCollapsed ? "max-h-48 overflow-hidden" : ""}`}
+      >
+        {parsed.items.length > 0 && (
+          <dl className="divide-y divide-slate-800/70 border-y border-slate-800/70">
+            {parsed.items.map((item, index) => (
+              <div key={`${item.label}-${index}`} className="grid gap-0.5 py-2.5 sm:grid-cols-[9rem_1fr] sm:gap-3">
+                <dt className="text-2xs font-semibold uppercase tracking-wide text-slate-500">
                   {item.label}
-                </span>
-                <span className="font-bold text-white text-xs leading-snug">
-                  {item.value}
-                </span>
+                </dt>
+                <dd className="break-words text-[13px] font-medium leading-5 text-slate-200">
+                  <LinkifiedText text={item.value} />
+                </dd>
               </div>
-            </div>
-          ))}
-        </div>
-      )}
+            ))}
+          </dl>
+        )}
 
-      {/* Clean General Description Paragraphs */}
-      {parsed.generalText.length > 0 && (
-        <div className="p-3.5 bg-slate-900/60 rounded-xl border border-slate-800/70 space-y-2 text-xs text-slate-300 leading-relaxed">
-          {parsed.generalText.map((paragraph, idx) => (
-            <p key={idx}>{paragraph}</p>
-          ))}
-        </div>
-      )}
-
-      {/* Warranty Notice Box */}
-      {parsed.warranty && (
-        <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-200 space-y-1">
-          <div className="flex items-center gap-1.5 font-bold text-amber-300">
-            <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-            <span>Warranty & Policy (سياسة الضمان)</span>
+        {parsed.generalText.length > 0 && (
+          <div className="space-y-2 text-[13px] leading-6 text-slate-300">
+            {parsed.generalText.map((paragraph, index) => (
+              <p key={index} className="break-words">
+                <LinkifiedText text={paragraph} />
+              </p>
+            ))}
           </div>
-          <p className="text-[11px] text-amber-200/90 leading-relaxed">
-            {parsed.warranty}
-          </p>
-        </div>
-      )}
+        )}
 
-      {/* External Link Buttons if any */}
-      {parsed.links.length > 0 && (
-        <div className="flex flex-wrap gap-2 pt-1">
-          {parsed.links.slice(0, 2).map((link, idx) => {
-            let hostname = link;
-            try {
-              hostname = new URL(link).hostname.replace(/^www\./, "");
-            } catch {}
-            return (
-              <a
-                key={idx}
-                href={link}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700 text-indigo-400 text-xs font-medium hover:text-indigo-300 transition-colors"
-              >
-                <span>{hostname}</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
-            );
-          })}
-        </div>
+        {parsed.warranty && (
+          <div className="space-y-1 rounded-xl border border-amber-500/25 bg-amber-500/10 p-3 text-2xs text-amber-200">
+            <div className="flex items-center gap-1.5 font-bold text-amber-300">
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+              <span>{t("warranty_policy")}</span>
+            </div>
+            <p className="leading-relaxed text-amber-200/90">
+              <LinkifiedText text={parsed.warranty} />
+            </p>
+          </div>
+        )}
+
+        {parsed.links.length > 0 && (
+          <div className="space-y-2 pt-1">
+            {parsed.links.slice(0, 4).map((link) => {
+              const purpose = getLinkPurpose(link);
+              const hostname = getLinkHostname(link);
+              const label =
+                purpose === "redeem"
+                  ? t("redeem_link")
+                  : purpose === "setup"
+                    ? t("setup_guide")
+                    : hostname;
+
+              return (
+                <a
+                  key={link}
+                  href={link}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={link}
+                  aria-label={`${label} — ${hostname}`}
+                  className="flex min-h-11 items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/70 px-3 text-xs font-medium text-primary transition-colors hover:border-slate-700 hover:text-primary-hover"
+                >
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                  <span className="shrink-0">{label}</span>
+                  {purpose !== "link" && (
+                    <span dir="ltr" className="ms-auto truncate text-2xs font-normal text-slate-500">
+                      {hostname}
+                    </span>
+                  )}
+                </a>
+              );
+            })}
+          </div>
+        )}
+
+        {isCollapsed && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[#0d111b] to-transparent" />
+        )}
+      </div>
+
+      {canCollapse && (
+        <button
+          type="button"
+          onClick={() => setExpanded((value) => !value)}
+          aria-expanded={expanded}
+          aria-controls={detailsId}
+          className="inline-flex min-h-11 items-center gap-1.5 text-xs font-semibold text-primary hover:text-primary-hover"
+        >
+          {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+          {expanded ? t("hide_full_details") : t("show_full_details")}
+        </button>
       )}
-    </div>
+    </section>
   );
 }

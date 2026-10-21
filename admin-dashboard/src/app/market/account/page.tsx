@@ -2,13 +2,12 @@
 
 import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   getCustomerAccount,
   getMarketConfig,
   getLuckyBoxes,
   openLuckyBox,
-  getCustomerWallet,
-  getCustomerWalletHistory,
   getMarketActiveCampaign,
 } from "@/lib/api/market";
 import { safeCopyToClipboard } from "@/lib/clipboard";
@@ -17,8 +16,6 @@ import {
   MarketConfig,
   LuckyBoxesInfo,
   OpenLuckyBoxResult,
-  CustomerWalletInfo,
-  CustomerWalletHistoryResponse,
   CustomerCampaignDetail,
   CustomerCampaignWonPrizeSummary,
 } from "@/types/market";
@@ -34,7 +31,8 @@ import {
   Headphones,
   Globe,
   Loader2,
-  ShieldCheck,
+  AlertCircle,
+  RotateCcw,
   Sparkles,
   Trophy,
   Wallet,
@@ -43,44 +41,35 @@ import {
   Award,
   ChevronRight,
   ChevronLeft,
-  ExternalLink,
-  Coins,
   Users,
-  ArrowDownLeft,
-  ArrowUpRight,
-  History,
-  ArrowDownToLine,
   Ticket,
 } from "lucide-react";
 import clsx from "clsx";
 import { PromoRedeemModal } from "@/components/market/PromoRedeemModal";
 import { PaymentGuideModal } from "@/components/market/PaymentGuideModal";
-import { WithdrawalModal } from "@/components/market/WithdrawalModal";
 import { TicketLedgerDrawer } from "@/components/market/TicketLedgerDrawer";
 import { RewardsGuideModal } from "@/components/market/RewardsGuideModal";
 
 export default function MarketAccountPage() {
-  const { t, user, lang, setLang, currency, setCurrency, formatPrice, isRTL, haptic, openTelegramLink, isReady } = useTelegram();
+  const router = useRouter();
+  const { t, user, lang, setLang, currency, setCurrency, isRTL, haptic, openTelegramLink, isReady } = useTelegram();
 
   const [account, setAccount] = useState<MarketAccountInfo | null>(null);
   const [config, setConfig] = useState<MarketConfig | null>(null);
   const [luckyBoxes, setLuckyBoxes] = useState<LuckyBoxesInfo | null>(null);
   const [activeCampaign, setActiveCampaign] = useState<CustomerCampaignDetail | null>(null);
   const [wonPrizes, setWonPrizes] = useState<CustomerCampaignWonPrizeSummary[]>([]);
-  const [wallet, setWallet] = useState<CustomerWalletInfo | null>(null);
-  const [walletHistory, setWalletHistory] = useState<CustomerWalletHistoryResponse | null>(null);
-  const [walletHistoryLoading, setWalletHistoryLoading] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [copied, setCopied] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
 
-  // Active Tab: "rewards" | "wallet" | "account"
-  const [activeTab, setActiveTab] = useState<"rewards" | "wallet" | "account">("rewards");
+  // Wallet is a canonical top-level surface at /market/wallet.
+  const [activeTab, setActiveTab] = useState<"rewards" | "account">("rewards");
 
   // Modals state
   const [isPromoModalOpen, setIsPromoModalOpen] = useState(false);
   const [isPaymentGuideOpen, setIsPaymentGuideOpen] = useState(false);
-  const [isWithdrawalModalOpen, setIsWithdrawalModalOpen] = useState(false);
   const [isTicketDrawerOpen, setIsTicketDrawerOpen] = useState(false);
   const [isRewardsGuideOpen, setIsRewardsGuideOpen] = useState(false);
   const [guideDefaultTopic, setGuideDefaultTopic] = useState<"boxes" | "giveaways" | "luck" | "referral">("boxes");
@@ -91,13 +80,13 @@ export default function MarketAccountPage() {
   const [boxResult, setBoxResult] = useState<OpenLuckyBoxResult | null>(null);
 
   const loadData = useCallback(async () => {
+    setLoadFailed(false);
     try {
-      const [acc, cfg, boxes, campRes, wllt] = await Promise.all([
+      const [acc, cfg, boxes, campRes] = await Promise.all([
         getCustomerAccount().catch(() => null),
         getMarketConfig().catch(() => null),
         getLuckyBoxes().catch(() => null),
         getMarketActiveCampaign().catch(() => null),
-        getCustomerWallet().catch(() => null),
       ]);
       if (acc) setAccount(acc);
       if (cfg) setConfig(cfg);
@@ -106,9 +95,10 @@ export default function MarketAccountPage() {
         setActiveCampaign(campRes.campaign || null);
         setWonPrizes(campRes.won_prizes || []);
       }
-      if (wllt) setWallet(wllt);
+      if (!acc && !cfg && !boxes && !campRes) setLoadFailed(true);
     } catch (err) {
       console.error("Failed to load account info:", err);
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -119,18 +109,7 @@ export default function MarketAccountPage() {
     loadData();
   }, [loadData, isReady]);
 
-  useEffect(() => {
-    if (!isReady) return; // Fix CRASH-5: wait for auth
-    if (activeTab === "wallet" && !walletHistory) {
-      setWalletHistoryLoading(true);
-      getCustomerWalletHistory(1, 30)
-        .then((h) => setWalletHistory(h))
-        .catch((err) => console.error("Failed to load wallet history:", err))
-        .finally(() => setWalletHistoryLoading(false));
-    }
-  }, [activeTab, walletHistory, isReady]);
-
-  // Deep-link / tab query parameter routing (e.g. ?tab=referral, ?tab=wallet, ?action=redeem)
+  // Deep-link / tab query parameter routing (e.g. ?tab=referral, ?action=redeem)
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
@@ -163,7 +142,8 @@ export default function MarketAccountPage() {
           }
         }, 350);
       } else if (tabParam === "wallet" || tgParam === "wallet") {
-        setActiveTab("wallet");
+        // Preserve old deep links while keeping one canonical wallet surface.
+        router.replace("/market/wallet");
       } else if (tabParam === "account" || tabParam === "profile" || tgParam === "account") {
         setActiveTab("account");
       } else if (tabParam === "rewards" || tgParam === "rewards") {
@@ -176,7 +156,7 @@ export default function MarketAccountPage() {
     } catch {
       // Ignore URL parsing errors
     }
-  }, []);
+  }, [router]);
 
   const rawLink = account?.referral_link || "";
   const isInvalidLink = !rawLink || /t\.me\/\d+(\?|$)/.test(rawLink);
@@ -230,7 +210,7 @@ export default function MarketAccountPage() {
 
       // Refresh account & boxes count
       await loadData();
-    } catch (err: any) {
+    } catch (err: unknown) {
       haptic.notification("error");
       console.error("Failed to open lucky box:", err);
     } finally {
@@ -241,8 +221,8 @@ export default function MarketAccountPage() {
   if (loading) {
     return (
       <div className="py-24 flex flex-col items-center justify-center text-center space-y-3">
-        <Loader2 className="w-8 h-8 text-primary animate-spin" />
-        <p className="text-xs text-slate-400">Loading profile & rewards...</p>
+        <Loader2 className="w-8 h-8 text-primary animate-spin" aria-hidden="true" />
+        <p role="status" className="text-xs text-slate-400">{t("loading_account")}</p>
       </div>
     );
   }
@@ -258,17 +238,16 @@ export default function MarketAccountPage() {
   const completedOrders = Number(account?.completed_orders_count ?? 0);
   const totalOrders = Number(account?.orders_count ?? 0);
 
-  const supportUrl =
-    config?.support_url || `https://t.me/${config?.support_username || "SubZone_Support"}`;
+  const supportUsername = config?.support_username?.replace(/^@/, "");
+  const supportUrl = config?.support_url || (supportUsername ? `https://t.me/${supportUsername}` : "");
 
   const ChevronIcon = isRTL ? ChevronLeft : ChevronRight;
 
   return (
     <div className="space-y-4 pb-20" dir={isRTL ? "rtl" : "ltr"}>
       {/* 1. Compact Premium Hero Header */}
-      <div className="p-4 rounded-3xl bg-gradient-to-br from-slate-900/95 via-slate-900/80 to-slate-950 border border-white/10 shadow-xl relative overflow-hidden">
+      <div className="p-4 rounded-3xl border border-white/10 bg-surface-raised relative overflow-hidden">
         {/* Subtle Ambient Glow */}
-        <div className="absolute top-0 right-0 w-36 h-36 bg-primary/15 rounded-full blur-2xl pointer-events-none" />
 
         {/* Top Profile Bar with Language & Support Shortcuts */}
         <div className="flex items-center justify-between gap-3">
@@ -276,7 +255,7 @@ export default function MarketAccountPage() {
             {/* Avatar with glowing ring */}
             <div className="relative shrink-0">
               {user?.photo_url && !avatarFailed ? (
-                <div className="w-12 h-12 rounded-2xl overflow-hidden shadow-lg shadow-primary/25 ring-2 ring-primary/30 bg-slate-800">
+                <div className="w-12 h-12 rounded-2xl overflow-hidden ring-2 ring-primary/30 bg-slate-800">
                   <img
                     src={user.photo_url}
                     alt={displayName}
@@ -285,12 +264,12 @@ export default function MarketAccountPage() {
                   />
                 </div>
               ) : (
-                <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-primary via-indigo-600 to-purple-600 flex items-center justify-center text-white font-extrabold text-lg shadow-lg shadow-primary/25 ring-2 ring-primary/30">
+                <div className="w-12 h-12 rounded-2xl bg-primary flex items-center justify-center text-white font-extrabold text-lg ring-2 ring-primary/30">
                   {displayName.slice(0, 1).toUpperCase()}
                 </div>
               )}
               {user?.is_premium && (
-                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-500 text-[9px] text-slate-950 font-bold flex items-center justify-center ring-2 ring-slate-900">
+                <span className="absolute -top-1 -end-1 w-4 h-4 rounded-full bg-amber-500 text-2xs text-slate-950 font-bold flex items-center justify-center ring-2 ring-slate-900">
                   ★
                 </span>
               )}
@@ -302,12 +281,12 @@ export default function MarketAccountPage() {
                   {displayName}
                 </h1>
                 {user?.is_premium && (
-                  <span className="text-[9px] bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded-md border border-amber-500/30 font-semibold shrink-0">
+                  <span className="text-2xs bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded-md border border-amber-500/30 font-semibold shrink-0">
                     Premium
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-slate-400 font-mono truncate">
+              <p className="text-2xs text-slate-400 font-mono truncate">
                 {account?.username ? `@${account.username}` : `ID: ${user?.id || account?.telegram_user_id}`}
               </p>
             </div>
@@ -316,51 +295,38 @@ export default function MarketAccountPage() {
           {/* Quick Header Utilities (Language switcher + Support button) */}
           <div className="flex items-center gap-1.5 shrink-0">
             {/* Compact Language Toggle */}
-            <div className="flex items-center p-0.5 bg-slate-950/80 rounded-xl border border-white/10 text-[11px]">
-              <button
-                onClick={() => {
-                  haptic.selection();
-                  setLang(lang === "ar" ? "en" : "ar");
-                }}
-                className="px-2 py-1 rounded-lg font-bold text-slate-300 hover:text-white flex items-center gap-1 transition-colors"
-                title="Change Language"
-              >
-                <Globe className="w-3 h-3 text-indigo-400" />
-                <span>{lang === "ar" ? "EN" : "عربي"}</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                haptic.selection();
+                setLang(lang === "ar" ? "en" : "ar");
+              }}
+              aria-label={lang === "ar" ? "Switch to English" : "التبديل إلى العربية"}
+              className="flex min-h-11 items-center gap-1 rounded-xl border border-white/10 bg-slate-950/80 px-2.5 text-2xs font-bold text-slate-300 transition-colors hover:text-white"
+            >
+              <Globe className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+              <span>{lang === "ar" ? "EN" : "عربي"}</span>
+            </button>
 
             {/* Currency Switcher Toggle */}
-            <div className="flex items-center p-0.5 bg-slate-950/80 rounded-xl border border-white/10 text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  haptic.selection();
-                  setCurrency(currency === "EGP" ? "USD" : "EGP");
-                }}
-                className={clsx(
-                  "px-2.5 py-1 rounded-lg font-mono font-bold transition-all active:scale-95 flex items-center gap-1",
-                  currency === "USD"
-                    ? "bg-emerald-600 text-white shadow-sm"
-                    : "text-slate-300 hover:text-white"
-                )}
-                title="Switch Currency (EGP / USD)"
-              >
-                <span>{currency === "EGP" ? "EGP (ج.م)" : "USD ($)"}</span>
-              </button>
-            </div>
-
-            {/* Support Quick Shortcut */}
             <button
+              type="button"
               onClick={() => {
-                haptic.impact("light");
-                openTelegramLink(supportUrl);
+                haptic.selection();
+                setCurrency(currency === "EGP" ? "USD" : "EGP");
               }}
-              className="p-2 rounded-xl bg-slate-950/80 hover:bg-slate-800 border border-white/10 text-slate-300 hover:text-primary transition-colors"
-              title={t("support_btn")}
-              aria-label={t("support_btn")}
+              aria-label={
+                currency === "EGP"
+                  ? isRTL
+                    ? "التبديل إلى الدولار"
+                    : "Switch to US dollars"
+                  : isRTL
+                    ? "التبديل إلى الجنيه المصري"
+                    : "Switch to Egyptian pounds"
+              }
+              className="flex min-h-11 items-center rounded-xl border border-white/10 bg-slate-950/80 px-2.5 font-mono text-2xs font-bold text-slate-300 transition-colors hover:text-white"
             >
-              <Headphones className="w-3.5 h-3.5" />
+              {currency}
             </button>
           </div>
         </div>
@@ -375,14 +341,14 @@ export default function MarketAccountPage() {
             }}
             className="p-2.5 rounded-2xl bg-slate-950/50 hover:bg-slate-950/80 border border-white/5 text-center transition active:scale-[0.97]"
           >
-            <span className="text-[10px] text-slate-400 block mb-0.5 font-medium flex items-center justify-center gap-1">
+            <span className="text-2xs text-slate-400 block mb-0.5 font-medium flex items-center justify-center gap-1">
               <Gift className="w-3 h-3 text-amber-400" />
               <span>{t("stat_boxes")}</span>
             </span>
             <span
               className={clsx(
                 "font-extrabold text-sm block",
-                totalBoxes > 0 ? "text-amber-400 animate-pulse" : "text-white"
+                totalBoxes > 0 ? "text-amber-400" : "text-white"
               )}
             >
               {totalBoxes}
@@ -397,7 +363,7 @@ export default function MarketAccountPage() {
             }}
             className="p-2.5 rounded-2xl bg-slate-950/50 hover:bg-slate-950/80 border border-white/5 text-center transition active:scale-[0.97]"
           >
-            <span className="text-[10px] text-slate-400 block mb-0.5 font-medium flex items-center justify-center gap-1">
+            <span className="text-2xs text-slate-400 block mb-0.5 font-medium flex items-center justify-center gap-1">
               <Users className="w-3 h-3 text-indigo-400" />
               <span>{t("stat_referrals")}</span>
             </span>
@@ -407,82 +373,84 @@ export default function MarketAccountPage() {
           </button>
 
           {/* Orders Metric */}
-          <button
-            onClick={() => {
-              haptic.selection();
-              setActiveTab("account");
-            }}
+          <Link
+            href="/market/orders"
+            onClick={() => haptic.selection()}
+            aria-label={t("view_all_orders")}
             className="p-2.5 rounded-2xl bg-slate-950/50 hover:bg-slate-950/80 border border-white/5 text-center transition active:scale-[0.97]"
           >
-            <span className="text-[10px] text-slate-400 block mb-0.5 font-medium flex items-center justify-center gap-1">
+            <span className="text-2xs text-slate-400 block mb-0.5 font-medium flex items-center justify-center gap-1">
               <Package className="w-3 h-3 text-emerald-400" />
               <span>{t("stat_orders")}</span>
             </span>
             <span className="font-extrabold text-sm text-emerald-400 block">
               {completedOrders}
-              <span className="text-[10px] font-normal text-slate-400 ml-1">/ {totalOrders}</span>
+              <span className="text-2xs font-normal text-slate-400 ms-1">/ {totalOrders}</span>
             </span>
-          </button>
+          </Link>
         </div>
       </div>
 
+      {loadFailed && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-2xl border border-rose-500/25 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-300"
+        >
+          <span className="flex items-center gap-1.5">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {t("account_load_failed")}
+          </span>
+          <button
+            type="button"
+            onClick={loadData}
+            className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg bg-rose-500/20 px-2.5 font-semibold text-rose-200 hover:bg-rose-500/30"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("retry")}
+          </button>
+        </div>
+      )}
+
       {/* 2. Segmented Navigation Switcher */}
-      <div className="p-1 rounded-2xl bg-slate-950/90 border border-white/10 grid grid-cols-3 gap-1 shadow-inner">
+      <div className="grid grid-cols-2 gap-1 rounded-2xl border border-white/10 bg-slate-950/90 p-1">
         <button
+          type="button"
           onClick={() => {
             haptic.selection();
             setActiveTab("rewards");
           }}
+          aria-pressed={activeTab === "rewards"}
           className={clsx(
-            "py-2.5 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all duration-200",
+            "flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-bold transition-colors",
             activeTab === "rewards"
-              ? "bg-gradient-to-r from-primary to-indigo-600 text-white shadow-md shadow-primary/20 scale-[1.01]"
+              ? "bg-primary text-primary-foreground"
               : "text-slate-400 hover:text-white"
           )}
         >
-          <Gift className="w-4 h-4" />
+          <Gift className="h-4 w-4" aria-hidden="true" />
           <span>{t("tab_rewards")}</span>
           {totalBoxes > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full text-[9px] font-extrabold bg-amber-400 text-slate-950 animate-pulse">
+            <span className="rounded-full bg-amber-400 px-1.5 py-0.5 text-2xs font-extrabold text-slate-950">
               {totalBoxes}
             </span>
           )}
         </button>
 
         <button
-          onClick={() => {
-            haptic.selection();
-            setActiveTab("wallet");
-          }}
-          className={clsx(
-            "py-2.5 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all duration-200",
-            activeTab === "wallet"
-              ? "bg-gradient-to-r from-primary to-indigo-600 text-white shadow-md shadow-primary/20 scale-[1.01]"
-              : "text-slate-400 hover:text-white"
-          )}
-        >
-          <Wallet className="w-4 h-4" />
-          <span>{isRTL ? "المحفظة" : "Wallet"}</span>
-          {wallet && Number(wallet.balance) > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full text-[9px] font-extrabold bg-emerald-400 text-slate-950">
-              {Number(wallet.balance).toFixed(0)}
-            </span>
-          )}
-        </button>
-
-        <button
+          type="button"
           onClick={() => {
             haptic.selection();
             setActiveTab("account");
           }}
+          aria-pressed={activeTab === "account"}
           className={clsx(
-            "py-2.5 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all duration-200",
+            "flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-bold transition-colors",
             activeTab === "account"
-              ? "bg-gradient-to-r from-primary to-indigo-600 text-white shadow-md shadow-primary/20 scale-[1.01]"
+              ? "bg-primary text-primary-foreground"
               : "text-slate-400 hover:text-white"
           )}
         >
-          <User className="w-4 h-4" />
+          <User className="h-4 w-4" aria-hidden="true" />
           <span>{t("tab_account")}</span>
         </button>
       </div>
@@ -494,16 +462,16 @@ export default function MarketAccountPage() {
         <div className="space-y-3.5 animate-fadeIn">
           {/* Winner Celebration Card (if customer won in any raffle) */}
           {wonPrizes && wonPrizes.length > 0 && (
-            <div className="p-4 rounded-3xl bg-gradient-to-r from-amber-500/20 via-purple-500/20 to-indigo-500/20 border border-amber-500/40 shadow-xl space-y-2.5 text-center relative overflow-hidden">
-              <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-amber-400 to-yellow-300 text-slate-950 font-black text-xl flex items-center justify-center mx-auto shadow-lg animate-bounce">
+            <div className="p-4 rounded-3xl border border-amber-500/30 bg-amber-500/[0.06] space-y-2.5 text-center relative overflow-hidden">
+              <div className="w-12 h-12 rounded-2xl bg-amber-400 text-slate-950 font-black text-xl flex items-center justify-center mx-auto">
                 🏆
               </div>
               <h3 className="font-extrabold text-sm text-white">
-                {isRTL ? "🎉 تهانينا للفائز!" : "🎉 Congratulations!"}
+                {isRTL ? "تهانينا للفائز!" : "Congratulations!"}
               </h3>
-              {wonPrizes.map((wp: any) => (
+              {wonPrizes.map((wp) => (
                 <div key={wp.winner_id} className="p-3 bg-slate-950/60 rounded-2xl border border-amber-500/30 text-xs text-amber-200 space-y-1">
-                  <div>{isRTL ? "🎁 الجائزة: " : "🎁 Prize: "}<b>{wp.prize_title}</b></div>
+                  <div>{isRTL ? "الجائزة: " : "Prize: "}<b>{wp.prize_title}</b></div>
                   {wp.claim_reference && (
                     <div className="flex items-center justify-center gap-1.5 text-xs text-amber-300 font-mono">
                       <span className="text-slate-400">{isRTL ? "كود الاستلام:" : "Claim Reference:"}</span>
@@ -512,32 +480,34 @@ export default function MarketAccountPage() {
                       </span>
                     </div>
                   )}
-                  <div className="text-[11px] text-slate-300 pt-0.5">
-                    {isRTL ? "يرجى التواصل مع فريق الدعم لتقديم كود الاستلام واستلام جائزتك ❤️" : "Please contact our support team with your claim reference to claim your prize ❤️"}
+                  <div className="text-2xs text-slate-300 pt-0.5">
+                    {isRTL ? "يرجى التواصل مع فريق الدعم لتقديم كود الاستلام واستلام جائزتك." : "Please contact our support team with your claim reference to claim your prize."}
                   </div>
                 </div>
               ))}
-              <a
-                href={supportUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 text-slate-950 font-bold text-xs shadow-md mt-1"
-              >
-                <Headphones className="w-3.5 h-3.5" />
-                <span>{isRTL ? "تواصل مع الدعم للاستلام" : "Contact Support to Claim"}</span>
-              </a>
+              {supportUrl && (
+                <a
+                  href={supportUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1 inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-amber-400 px-4 text-xs font-bold text-slate-950"
+                >
+                  <Headphones className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{isRTL ? "تواصل مع الدعم للاستلام" : "Contact support to claim"}</span>
+                </a>
+              )}
             </div>
           )}
 
           {/* Active Promotional Campaign & Raffle Card */}
           {activeCampaign && (
-            <div className="p-4 rounded-3xl bg-gradient-to-br from-indigo-950/70 via-slate-900 to-slate-950 border border-indigo-500/30 shadow-xl space-y-3 relative overflow-hidden">
+            <div className="p-4 rounded-3xl border border-slate-800 bg-surface-raised space-y-3 relative overflow-hidden">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-indigo-400 text-xs font-bold uppercase tracking-wider">
                   <Trophy className="w-4 h-4 text-amber-400" />
                   <span>{isRTL ? "سحب الحملة الترويجية" : "Promotional Raffle Draw"}</span>
                 </div>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
+                <span className="px-2 py-0.5 rounded-full text-2xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
                   <Sparkles className="w-3 h-3" />
                   {isRTL ? "سحب نشط" : "Live Draw"}
                 </span>
@@ -546,18 +516,18 @@ export default function MarketAccountPage() {
               <div>
                 <h4 className="font-extrabold text-sm text-white">{activeCampaign.title}</h4>
                 {activeCampaign.description && (
-                  <p className="text-[11px] text-slate-400 mt-0.5">{activeCampaign.description}</p>
+                  <p className="text-2xs text-slate-400 mt-0.5">{activeCampaign.description}</p>
                 )}
               </div>
 
               {/* Customer Ticket Share and Stats */}
               <div className="grid grid-cols-2 gap-2 bg-slate-950/70 p-2.5 rounded-2xl border border-white/5">
-                <div className="text-center border-r border-white/5">
-                  <span className="text-[10px] text-slate-400 block">{isRTL ? "تذاكري" : "My Tickets"}</span>
-                  <span className="text-base font-extrabold text-indigo-400">🎟️ {activeCampaign.user_tickets}</span>
+                <div className="text-center border-e border-white/5">
+                  <span className="text-2xs text-slate-400 block">{isRTL ? "تذاكري" : "My Tickets"}</span>
+                  <span className="text-base font-extrabold text-primary">{activeCampaign.user_tickets}</span>
                 </div>
                 <div className="text-center">
-                  <span className="text-[10px] text-slate-400 block">{isRTL ? "نسبة الفوز" : "Winning Chance"}</span>
+                  <span className="text-2xs text-slate-400 block">{isRTL ? "نسبة الفوز" : "Winning Chance"}</span>
                   <span className="text-base font-extrabold text-emerald-400">🔥 {activeCampaign.ticket_share_percent}%</span>
                 </div>
               </div>
@@ -565,7 +535,7 @@ export default function MarketAccountPage() {
               {/* Prizes Snapshot Preview */}
               {activeCampaign.prizes && activeCampaign.prizes.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="text-[10px] uppercase font-bold text-slate-400">{isRTL ? "الجوائز المعروضة" : "Featured Prizes"}</div>
+                  <div className="text-2xs uppercase font-bold text-slate-400">{isRTL ? "الجوائز المعروضة" : "Featured Prizes"}</div>
                   <div className="grid grid-cols-1 gap-2">
                     {activeCampaign.prizes.map((pz: any, idx: number) => (
                       <div key={idx} className="flex items-center gap-2.5 bg-slate-900/80 p-2 rounded-xl border border-white/5 text-xs">
@@ -577,8 +547,8 @@ export default function MarketAccountPage() {
                           </div>
                         )}
                         <div className="min-w-0 flex-1">
-                          <div className="font-semibold text-white truncate text-[11px]">{pz.prize_title}</div>
-                          <div className="text-[10px] text-amber-300">Rank #{pz.rank} • {pz.winner_count} {isRTL ? "فائز" : "winners"}</div>
+                          <div className="font-semibold text-white truncate text-2xs">{pz.prize_title}</div>
+                          <div className="text-2xs text-amber-300">Rank #{pz.rank} • {pz.winner_count} {isRTL ? "فائز" : "winners"}</div>
                         </div>
                       </div>
                     ))}
@@ -588,7 +558,7 @@ export default function MarketAccountPage() {
 
               {/* Ways to earn */}
               {activeCampaign.rules && activeCampaign.rules.length > 0 && (
-                <div className="pt-1 text-[11px] text-slate-400 space-y-1">
+                <div className="pt-1 text-2xs text-slate-400 space-y-1">
                   <div className="font-bold text-slate-300">{isRTL ? "طرق تجميع التذاكر:" : "Ways to Earn Tickets:"}</div>
                   {activeCampaign.rules.map((rl: any, idx: number) => (
                     <div key={idx} className="flex items-center gap-1.5 text-slate-300">
@@ -612,7 +582,7 @@ export default function MarketAccountPage() {
               haptic.impact("light");
               setIsPromoModalOpen(true);
             }}
-            className="w-full p-3.5 rounded-2xl bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-amber-500/5 hover:from-amber-500/20 hover:to-orange-500/15 border border-amber-500/30 text-start flex items-center justify-between gap-3 transition-all active:scale-[0.99] shadow-lg shadow-amber-500/5 group"
+            className="w-full p-3.5 rounded-2xl border border-amber-500/25 bg-amber-500/[0.05] hover:bg-amber-500/10 text-start flex items-center justify-between gap-3 transition-colors group"
           >
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0 group-hover:scale-105 transition-transform">
@@ -623,9 +593,9 @@ export default function MarketAccountPage() {
                   <span className="font-extrabold text-xs text-white block">
                     {t("redeem_promo_title")}
                   </span>
-                  <Sparkles className="w-3.5 h-3.5 text-amber-400 animate-spin" style={{ animationDuration: "6s" }} />
+                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
                 </div>
-                <span className="text-[11px] text-slate-300 block truncate">
+                <span className="text-2xs text-slate-300 block truncate">
                   {isRTL
                     ? "أدخل كود الهدية واحصل على رصيد أو اشتراكات مجانية"
                     : "Redeem gift vouchers for balance or free gifts"}
@@ -640,7 +610,7 @@ export default function MarketAccountPage() {
           </button>
 
           {/* Lucky Mystery Boxes Section */}
-          <div className="p-4 rounded-3xl bg-slate-900/80 border border-white/10 shadow-xl space-y-3">
+          <div className="p-4 rounded-3xl bg-slate-900/80 border border-white/10 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-white font-bold text-sm">
                 <Gift className="w-4 h-4 text-amber-400" />
@@ -654,14 +624,14 @@ export default function MarketAccountPage() {
                     setGuideDefaultTopic("boxes");
                     setIsRewardsGuideOpen(true);
                   }}
-                  className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border border-white/10 flex items-center gap-1 transition"
+                  className="px-2 py-0.5 rounded-full text-2xs font-bold bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border border-white/10 flex items-center gap-1 transition"
                 >
                   <HelpCircle className="w-3 h-3 text-amber-400" />
                   <span>{isRTL ? "كيف تعمل؟" : "How it works"}</span>
                 </button>
                 <span
                   className={clsx(
-                    "text-[11px] font-semibold px-2 py-0.5 rounded-full border",
+                    "text-2xs font-semibold px-2 py-0.5 rounded-full border",
                     totalBoxes > 0
                       ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
                       : "bg-slate-800/80 text-slate-400 border-white/5"
@@ -691,7 +661,7 @@ export default function MarketAccountPage() {
                 }}
                 className={`p-3.5 rounded-2xl border text-center transition relative overflow-hidden ${
                   silverCount > 0
-                    ? "bg-gradient-to-b from-slate-800/90 to-slate-900/90 border-slate-500 hover:border-slate-300 cursor-pointer active:scale-95 shadow-md shadow-slate-500/20"
+                    ? "bg-slate-800/90 border-slate-500 hover:border-slate-300 cursor-pointer active:scale-95"
                     : "bg-slate-950/40 border-white/5 opacity-70"
                 }`}
               >
@@ -704,11 +674,11 @@ export default function MarketAccountPage() {
                 </span>
 
                 {silverCount > 0 ? (
-                  <span className="inline-block mt-2 px-3 py-1 rounded-xl text-[11px] font-bold bg-slate-200 hover:bg-white text-slate-950 shadow-sm transition">
+                  <span className="inline-block mt-2 px-3 py-1 rounded-xl text-2xs font-bold bg-slate-200 hover:bg-white text-slate-950 shadow-sm transition">
                     {t("open_box")}
                   </span>
                 ) : (
-                  <span className="inline-block mt-2 text-[10px] text-slate-400">
+                  <span className="inline-block mt-2 text-2xs text-slate-400">
                     {isRTL ? "بدعوة صديق" : "On friend invite"}
                   </span>
                 )}
@@ -725,7 +695,7 @@ export default function MarketAccountPage() {
                 }}
                 className={`p-3.5 rounded-2xl border text-center transition relative overflow-hidden ${
                   goldCount > 0
-                    ? "bg-gradient-to-b from-amber-500/20 via-orange-500/15 to-slate-900/90 border-amber-500/60 hover:border-amber-400 cursor-pointer active:scale-95 shadow-lg shadow-amber-500/20 ring-1 ring-amber-500/30"
+                    ? "bg-amber-500/10 border-amber-500/60 hover:border-amber-400 cursor-pointer active:scale-95 ring-1 ring-amber-500/30"
                     : "bg-slate-950/40 border-white/5 opacity-70"
                 }`}
               >
@@ -738,11 +708,11 @@ export default function MarketAccountPage() {
                 </span>
 
                 {goldCount > 0 ? (
-                  <span className="inline-block mt-2 px-3 py-1 rounded-xl text-[11px] font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-sm transition animate-pulse">
+                  <span className="inline-block mt-2 px-3 py-1 rounded-xl text-2xs font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 transition-colors">
                     {t("open_box")}
                   </span>
                 ) : (
-                  <span className="inline-block mt-2 text-[10px] text-slate-400">
+                  <span className="inline-block mt-2 text-2xs text-slate-400">
                     {isRTL ? "بطلب صديقك" : "On friend purchase"}
                   </span>
                 )}
@@ -751,7 +721,7 @@ export default function MarketAccountPage() {
 
             {/* Empty State Motivational Hint */}
             {totalBoxes === 0 && (
-              <div className="p-2.5 rounded-xl bg-slate-950/50 border border-white/5 flex items-center gap-2 text-[11px] text-slate-400">
+              <div className="p-2.5 rounded-xl bg-slate-950/50 border border-white/5 flex items-center gap-2 text-2xs text-slate-400">
                 <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
                 <span>{t("earn_boxes_tip")}</span>
               </div>
@@ -768,7 +738,7 @@ export default function MarketAccountPage() {
                   </span>
                   <button
                     onClick={() => setSelectedBoxTier(null)}
-                    className="text-[11px] text-slate-400 hover:text-white px-2 py-0.5 rounded-lg bg-slate-800"
+                    className="text-2xs text-slate-400 hover:text-white px-2 py-0.5 rounded-lg bg-slate-800"
                   >
                     {isRTL ? "إلغاء" : "Cancel"}
                   </button>
@@ -783,7 +753,7 @@ export default function MarketAccountPage() {
                         key={boxNum}
                         onClick={() => handleOpenBox(selectedBoxTier, boxNum)}
                         disabled={openingBoxNumber !== null}
-                        className="p-3.5 rounded-xl bg-gradient-to-b from-slate-800 to-slate-900 hover:from-amber-500/20 hover:to-orange-500/20 border border-white/10 hover:border-amber-400/60 active:scale-95 transition flex flex-col items-center gap-2 group disabled:opacity-50"
+                        className="p-3.5 rounded-xl bg-slate-800/80 hover:bg-amber-500/10 border border-white/10 hover:border-amber-400/60 active:scale-95 transition-colors flex flex-col items-center gap-2 group disabled:opacity-50"
                       >
                         {isOpening ? (
                           <Loader2 className="w-7 h-7 text-amber-400 animate-spin" />
@@ -810,7 +780,7 @@ export default function MarketAccountPage() {
                     <div className="font-bold">
                       {boxResult.result === "WIN" ? t("congrats_win") : t("try_again_luck")}
                     </div>
-                    <div className="text-slate-300 text-[11px]">
+                    <div className="text-slate-300 text-2xs">
                       {boxResult.reward_details}
                     </div>
                   </div>
@@ -821,13 +791,13 @@ export default function MarketAccountPage() {
 
           {/* Giveaway Tickets Card */}
           {giveawayTickets > 0 ? (
-            <div className="p-4 rounded-3xl bg-gradient-to-br from-amber-500/15 via-slate-900/90 to-slate-900/80 border border-amber-500/30 shadow-xl space-y-3">
+            <div className="p-4 rounded-3xl border border-amber-500/30 bg-amber-500/[0.05] space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-white font-bold text-sm">
                   <Ticket className="w-4 h-4 text-amber-400" />
                   <span>{isRTL ? "تذاكر السحوبات المجانية" : "Free Giveaway Tickets"}</span>
                 </div>
-                <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm">
+                <span className="text-2xs font-black px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm">
                   {giveawayTickets} {isRTL ? "تذكرة متاحة" : "available"}
                 </span>
               </div>
@@ -841,7 +811,7 @@ export default function MarketAccountPage() {
               <Link
                 href="/market/giveaways"
                 onClick={() => haptic.impact("medium")}
-                className="w-full py-2.5 px-4 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition-all active:scale-[0.98]"
+                className="w-full py-2.5 px-4 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs flex items-center justify-center gap-2 transition-colors active:scale-[0.98]"
               >
                 <span>{isRTL ? "المشاركة في السحوبات الآن" : "Enter Giveaways Now"}</span>
                 <ChevronIcon className="w-3.5 h-3.5" />
@@ -861,7 +831,7 @@ export default function MarketAccountPage() {
                   <span className="font-bold text-xs text-white block">
                     {isRTL ? "السحوبات المجانية" : "Free Giveaways"}
                   </span>
-                  <span className="text-[11px] text-slate-400 block truncate">
+                  <span className="text-2xs text-slate-400 block truncate">
                     {isRTL
                       ? "سحوبات المتجر على اشتراكات وجوائز قيمة"
                       : "Store giveaways on premium subscriptions & prizes"}
@@ -882,7 +852,7 @@ export default function MarketAccountPage() {
               haptic.selection();
               setIsTicketDrawerOpen(true);
             }}
-            className="w-full p-3.5 rounded-2xl bg-gradient-to-r from-purple-950/40 via-slate-900 to-slate-900 border border-purple-500/20 hover:border-purple-500/40 text-start flex items-center justify-between gap-3 transition-all active:scale-[0.99] group shadow-sm"
+            className="w-full p-3.5 rounded-2xl border border-primary/20 bg-surface-raised hover:border-primary/40 text-start flex items-center justify-between gap-3 transition-colors group"
           >
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400 shrink-0 group-hover:scale-105 transition-transform">
@@ -892,7 +862,7 @@ export default function MarketAccountPage() {
                 <span className="font-bold text-xs text-white block">
                   {isRTL ? "سجل تذاكر الحظ والجوائز" : "Lucky Tickets Ledger"}
                 </span>
-                <span className="text-[11px] text-slate-400 block truncate">
+                <span className="text-2xs text-slate-400 block truncate">
                   {isRTL
                     ? "عرض رصيد وسجل حركات التذاكر المكتسبة والمستهلكة"
                     : "View earned & spent ticket transaction history"}
@@ -909,14 +879,14 @@ export default function MarketAccountPage() {
           {/* Referral Hub Card (Invite Friends & Earn) */}
           <div
             id="referral-hub-card"
-            className="p-4 rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900/90 to-slate-950 border border-indigo-500/30 shadow-xl space-y-3.5 transition-all"
+            className="p-4 rounded-3xl border border-slate-800 bg-surface-raised space-y-3.5"
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-indigo-400 font-bold text-sm">
                 <Award className="w-4 h-4" />
                 <span>{t("referral_title")}</span>
               </div>
-              <span className="text-[10px] bg-indigo-500/20 text-indigo-300 px-2 py-0.5 rounded-full border border-indigo-500/30 font-semibold">
+              <span className="text-2xs bg-indigo-500/20 text-indigo-300 px-2 py-0.5 rounded-full border border-indigo-500/30 font-semibold">
                 {isRTL ? "مكافآت فورية" : "Instant Rewards"}
               </span>
             </div>
@@ -931,9 +901,9 @@ export default function MarketAccountPage() {
                 <div className="w-7 h-7 rounded-lg bg-slate-800 flex items-center justify-center text-slate-300 shrink-0 text-xs">
                   🥈
                 </div>
-                <div className="min-w-0 text-[11px]">
+                <div className="min-w-0 text-2xs">
                   <span className="font-bold text-white block truncate">{t("silver_box")}</span>
-                  <span className="text-[10px] text-slate-400 block truncate">
+                  <span className="text-2xs text-slate-400 block truncate">
                     {isRTL ? "لكل انضمام صديق" : "Per friend join"}
                   </span>
                 </div>
@@ -943,9 +913,9 @@ export default function MarketAccountPage() {
                 <div className="w-7 h-7 rounded-lg bg-amber-500/20 flex items-center justify-center text-amber-400 shrink-0 text-xs">
                   🥇
                 </div>
-                <div className="min-w-0 text-[11px]">
+                <div className="min-w-0 text-2xs">
                   <span className="font-bold text-amber-300 block truncate">{t("gold_box")}</span>
-                  <span className="text-[10px] text-slate-400 block truncate">
+                  <span className="text-2xs text-slate-400 block truncate">
                     {isRTL ? "لكل عملية شراء" : "Per friend purchase"}
                   </span>
                 </div>
@@ -955,13 +925,13 @@ export default function MarketAccountPage() {
             {/* Referral Stats Counters */}
             <div className="grid grid-cols-2 gap-2">
               <div className="p-2.5 rounded-2xl bg-slate-950/80 border border-white/5 text-center">
-                <span className="text-[10px] text-slate-400 block mb-0.5">{t("friends_joined")}</span>
+                <span className="text-2xs text-slate-400 block mb-0.5">{t("friends_joined")}</span>
                 <span className="font-extrabold text-indigo-300 text-sm">
                   {friendsCount}
                 </span>
               </div>
               <div className="p-2.5 rounded-2xl bg-slate-950/80 border border-white/5 text-center">
-                <span className="text-[10px] text-slate-400 block mb-0.5">{t("friends_purchased")}</span>
+                <span className="text-2xs text-slate-400 block mb-0.5">{t("friends_purchased")}</span>
                 <span className="font-extrabold text-emerald-400 text-sm">
                   {luckyBoxes?.friends_purchased ?? account?.referral_reward_balance ?? 0}
                 </span>
@@ -971,7 +941,7 @@ export default function MarketAccountPage() {
             {/* Link Box & Telegram Share Button */}
             {referralLink && (
               <div className="space-y-2 pt-1">
-                <span className="text-[11px] font-medium text-slate-400 block">
+                <span className="text-2xs font-medium text-slate-400 block">
                   {t("your_link")}:
                 </span>
                 <div className="flex items-center gap-2 p-2 bg-slate-950/90 rounded-2xl border border-white/10 font-mono text-xs text-slate-300 select-all overflow-hidden">
@@ -996,199 +966,11 @@ export default function MarketAccountPage() {
 
                 <button
                   onClick={handleShareTelegram}
-                  className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs shadow-md shadow-blue-600/25 active:scale-[0.99] transition-all flex items-center justify-center gap-2"
+                  className="w-full py-2.5 px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground font-bold text-xs active:opacity-90 transition-colors flex items-center justify-center gap-2"
                 >
                   <Share2 className="w-3.5 h-3.5" />
                   <span>{t("share_telegram")}</span>
                 </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* TAB: SUBZONE WALLET & TRANSACTIONS                                        */}
-      {/* ========================================================================= */}
-      {activeTab === "wallet" && (
-        <div className="space-y-3.5 animate-fadeIn">
-          {/* Main Wallet Balance Card */}
-          <div className="p-4 rounded-3xl bg-gradient-to-br from-indigo-950/80 via-slate-900 to-slate-950 border border-indigo-500/30 shadow-xl space-y-3 relative overflow-hidden">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-indigo-400 text-xs font-bold uppercase tracking-wider">
-                <Wallet className="w-4 h-4 text-emerald-400" />
-                <span>{isRTL ? "محفظة ساب زون" : "Subzone Wallet"}</span>
-              </div>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                {isRTL ? "نشطة" : "Active"}
-              </span>
-            </div>
-
-            <div>
-              <span className="text-xs text-slate-400 block mb-1">
-                {isRTL ? "الرصيد المتاح للاستخدام" : "Available Balance"}
-              </span>
-              <div className="text-2xl font-black text-white font-mono tracking-tight flex items-baseline gap-1.5">
-                <span className="text-emerald-400">{formatPrice(wallet?.balance ?? 0)}</span>
-                {currency === "USD" && (
-                  <span className="text-xs text-slate-400 font-sans font-semibold">
-                    (≈ {Number(wallet?.balance ?? 0).toFixed(2)} {t("currency_egp")})
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* Financial Overview Trio */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-white/5 text-xs">
-              <div className="p-2 rounded-xl bg-slate-950/50 border border-white/5">
-                <span className="text-[10px] text-slate-400 block">{isRTL ? "إجمالي الأرباح" : "Total Earned"}</span>
-                <span className="font-mono font-bold text-emerald-300">
-                  +{Number(wallet?.total_earned ?? 0).toFixed(2)} {t("currency_egp")}
-                </span>
-              </div>
-              <div className="p-2 rounded-xl bg-slate-950/50 border border-white/5">
-                <span className="text-[10px] text-slate-400 block">{isRTL ? "إجمالي المشتريات" : "Total Spent"}</span>
-                <span className="font-mono font-bold text-rose-300">
-                  -{Number(wallet?.total_spent ?? 0).toFixed(2)} {t("currency_egp")}
-                </span>
-              </div>
-              {Number(wallet?.locked_balance ?? 0) > 0 && (
-                <div className="p-2 rounded-xl bg-slate-950/50 border border-white/5 col-span-2 sm:col-span-1">
-                  <span className="text-[10px] text-amber-400 block">{isRTL ? "رصيد معلق" : "Locked Balance"}</span>
-                  <span className="font-mono font-bold text-amber-300">
-                    {Number(wallet?.locked_balance ?? 0).toFixed(2)} {t("currency_egp")}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <p className="text-[11px] text-slate-400 leading-relaxed pt-1">
-              {isRTL
-                ? "💡 يمكنك استخدام رصيد محفظتك مباشرة عند الدفع في متجر ساب زون بضغطة زر واحدة ودون أي رسوم إضافية."
-                : "💡 You can use your Subzone Wallet balance for instant 1-click checkouts on any store product with zero extra fees."}
-            </p>
-
-            {/* Quick Action: Withdrawal Button */}
-            <div className="pt-2 flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsWithdrawalModalOpen(true);
-                  haptic.impact("medium");
-                }}
-                disabled={Number(wallet?.balance ?? 0) < 50}
-                className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-blue-600 to-primary hover:from-blue-500 hover:to-primary-hover font-bold text-white text-xs transition shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50"
-              >
-                <ArrowDownToLine className="w-4 h-4" />
-                <span>
-                  {Number(wallet?.balance ?? 0) < 50
-                    ? isRTL
-                      ? "الحد الأدنى للسحب 50 ج.م"
-                      : "Min. Withdrawal 50 EGP"
-                    : isRTL
-                    ? "طلب سحب الأرباح"
-                    : "Withdraw Funds"}
-                </span>
-              </button>
-
-              <Link
-                href="/market/wallet"
-                className="w-full py-2.5 px-4 rounded-xl bg-slate-800/80 hover:bg-slate-800 border border-white/5 text-slate-300 hover:text-white font-semibold text-xs transition flex items-center justify-center gap-1.5 min-h-[40px]"
-              >
-                <span>{isRTL ? "عرض تفاصيل المحفظة وإدارة السحوبات ↗" : "View Full Wallet & Manage Withdrawals ↗"}</span>
-              </Link>
-            </div>
-          </div>
-
-          {/* Wallet Transaction History */}
-          <div className="p-4 rounded-3xl bg-slate-900/80 border border-white/10 shadow-xl space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-xs text-white flex items-center gap-2">
-                <History className="w-4 h-4 text-indigo-400" />
-                <span>{isRTL ? "سجل الحركات المالية" : "Transaction History"}</span>
-              </h3>
-              {walletHistory?.total !== undefined && (
-                <span className="text-[10px] text-slate-400 font-mono">
-                  {walletHistory.total} {isRTL ? "معاملة" : "total"}
-                </span>
-              )}
-            </div>
-
-            {walletHistoryLoading ? (
-              <div className="py-8 flex flex-col items-center justify-center space-y-2">
-                <Loader2 className="w-5 h-5 text-primary animate-spin" />
-                <p className="text-xs text-slate-400">{isRTL ? "جاري تحميل سجل الحركات..." : "Loading transaction history..."}</p>
-              </div>
-            ) : !walletHistory || (walletHistory.items?.length ?? 0) === 0 ? (
-              <div className="py-8 text-center space-y-1.5">
-                <div className="w-10 h-10 rounded-2xl bg-slate-800 border border-white/5 flex items-center justify-center text-slate-400 mx-auto">
-                  <Coins className="w-5 h-5" />
-                </div>
-                <p className="text-xs text-slate-300 font-medium">
-                  {isRTL ? "لا توجد حركات مسجلة حتى الآن" : "No wallet transactions yet"}
-                </p>
-                <p className="text-[11px] text-slate-500">
-                  {isRTL ? "ستظهر هنا جميع عمليات الشراء والاسترداد ومكافآت الحظ." : "Purchases, refunds, and luck wins will appear here."}
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-2 divide-y divide-white/5">
-                {(walletHistory.items ?? []).map((item) => {
-                  const amt = Number(item.amount ?? 0);
-                  const balAfter = Number(item.balance_after ?? 0);
-                  const isCredit = amt > 0;
-                  const displayLabel = isRTL
-                    ? (item.label_ar || item.type?.replace(/_/g, " ") || "معاملة")
-                    : (item.type?.replace(/_/g, " ") || item.label_ar || "Transaction");
-
-                  return (
-                    <div key={item.id} className="pt-2 flex items-center justify-between gap-3 text-xs">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div
-                          className={clsx(
-                            "w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border",
-                            isCredit
-                              ? "bg-emerald-950/50 border-emerald-500/30 text-emerald-400"
-                              : "bg-rose-950/50 border-rose-500/30 text-rose-400"
-                          )}
-                        >
-                          {isCredit ? (
-                            <ArrowDownLeft className="w-4 h-4" />
-                          ) : (
-                            <ArrowUpRight className="w-4 h-4" />
-                          )}
-                        </div>
-                        <div className="min-w-0">
-                          <p className="font-semibold text-slate-200 truncate text-xs">
-                            {displayLabel}
-                          </p>
-                          <p className="text-[10px] text-slate-400 font-mono">
-                            {new Date(item.created_at).toLocaleString(isRTL ? "ar-EG" : "en-US", {
-                              month: "short",
-                              day: "numeric",
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="text-right shrink-0">
-                        <span
-                          className={clsx(
-                            "font-bold font-mono text-xs block",
-                            isCredit ? "text-emerald-400" : "text-rose-400"
-                          )}
-                        >
-                          {isCredit ? `+${amt.toFixed(2)}` : amt.toFixed(2)} {t("currency_egp")}
-                        </span>
-                        <span className="text-[10px] text-slate-500 font-mono block">
-                          {isRTL ? "الرصيد: " : "Bal: "}{balAfter.toFixed(2)}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
               </div>
             )}
           </div>
@@ -1201,7 +983,7 @@ export default function MarketAccountPage() {
       {activeTab === "account" && (
         <div className="space-y-3.5 animate-fadeIn">
           {/* Orders Management Snapshot Card */}
-          <div className="p-4 rounded-3xl bg-slate-900/80 border border-white/10 shadow-xl space-y-3">
+          <div className="p-4 rounded-3xl bg-slate-900/80 border border-white/10 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-white font-bold text-sm">
                 <Package className="w-4 h-4 text-emerald-400" />
@@ -1219,13 +1001,13 @@ export default function MarketAccountPage() {
 
             <div className="grid grid-cols-2 gap-2.5 pt-1">
               <div className="p-3 bg-slate-950/60 rounded-2xl border border-white/5 text-center">
-                <span className="text-[11px] text-slate-400 block mb-0.5">{t("total_orders")}</span>
+                <span className="text-2xs text-slate-400 block mb-0.5">{t("total_orders")}</span>
                 <span className="font-extrabold text-base text-white">
                   {totalOrders}
                 </span>
               </div>
               <div className="p-3 bg-slate-950/60 rounded-2xl border border-white/5 text-center">
-                <span className="text-[11px] text-emerald-400 block mb-0.5">{t("completed_orders")}</span>
+                <span className="text-2xs text-emerald-400 block mb-0.5">{t("completed_orders")}</span>
                 <span className="font-extrabold text-base text-emerald-400">
                   {completedOrders}
                 </span>
@@ -1239,7 +1021,7 @@ export default function MarketAccountPage() {
               haptic.impact("light");
               setIsPaymentGuideOpen(true);
             }}
-            className="w-full p-4 rounded-3xl bg-slate-900/80 hover:bg-slate-900 border border-white/10 text-start flex items-center justify-between gap-3 transition-all active:scale-[0.99] shadow-xl group"
+            className="w-full p-4 rounded-3xl bg-slate-900/80 hover:bg-slate-900 border border-white/10 text-start flex items-center justify-between gap-3 transition-all active:scale-[0.99] group"
           >
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-11 h-11 rounded-2xl bg-primary/20 border border-primary/30 flex items-center justify-center text-primary shrink-0 group-hover:scale-105 transition-transform">
@@ -1249,7 +1031,7 @@ export default function MarketAccountPage() {
                 <span className="font-extrabold text-xs text-white block">
                   {t("payment_guide_title")}
                 </span>
-                <span className="text-[11px] text-slate-400 block truncate mt-0.5">
+                <span className="text-2xs text-slate-400 block truncate mt-0.5">
                   {t("payment_guide_desc")}
                 </span>
               </div>
@@ -1267,17 +1049,17 @@ export default function MarketAccountPage() {
               setGuideDefaultTopic("boxes");
               setIsRewardsGuideOpen(true);
             }}
-            className="w-full p-4 rounded-3xl bg-gradient-to-r from-amber-500/10 via-purple-500/10 to-indigo-500/10 hover:from-amber-500/15 hover:via-purple-500/15 hover:to-indigo-500/15 border border-amber-500/30 text-start flex items-center justify-between gap-3 transition-all active:scale-[0.99] shadow-xl group"
+            className="w-full p-4 rounded-3xl border border-primary/20 bg-surface-raised hover:border-primary/40 text-start flex items-center justify-between gap-3 transition-colors group"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-500 to-purple-600 flex items-center justify-center text-white shrink-0 group-hover:scale-105 transition-transform shadow-md shadow-amber-500/20">
+              <div className="w-11 h-11 rounded-2xl bg-primary/15 border border-primary/30 flex items-center justify-center text-primary shrink-0">
                 <Sparkles className="w-6 h-6" />
               </div>
               <div className="min-w-0">
                 <span className="font-extrabold text-xs text-white block">
-                  {isRTL ? "🎮 دليل المكافآت والفعاليات" : "🎮 Rewards & Games Guide"}
+                  {isRTL ? "دليل المكافآت والفعاليات" : "Rewards & Games Guide"}
                 </span>
-                <span className="text-[11px] text-slate-300 block truncate mt-0.5">
+                <span className="text-2xs text-slate-300 block truncate mt-0.5">
                   {isRTL
                     ? "شرح شامل لصناديق الحظ، السحوبات، حلبة الحظ ونظام الإحالة"
                     : "Learn how Mystery Boxes, Giveaways, Luck Events & Referrals work"}
@@ -1291,7 +1073,7 @@ export default function MarketAccountPage() {
           </button>
 
           {/* Customer Support Card */}
-          <div className="p-4 rounded-3xl bg-slate-900/80 border border-white/10 shadow-xl space-y-3">
+          <div className="p-4 rounded-3xl bg-slate-900/80 border border-white/10 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="w-10 h-10 rounded-2xl bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
@@ -1301,18 +1083,20 @@ export default function MarketAccountPage() {
                   <span className="font-extrabold text-xs text-white block">
                     {t("need_help")}
                   </span>
-                  <span className="text-[11px] text-slate-400 block mt-0.5">
+                  <span className="text-2xs text-slate-400 block mt-0.5">
                     {t("support_channel_desc")}
                   </span>
                 </div>
               </div>
 
               <button
+                type="button"
+                disabled={!supportUrl}
                 onClick={() => {
                   haptic.impact("light");
-                  openTelegramLink(supportUrl);
+                  if (supportUrl) openTelegramLink(supportUrl);
                 }}
-                className="px-3.5 py-1.5 rounded-xl bg-primary hover:bg-primary/90 text-white text-xs font-bold shadow-md shadow-primary/25 transition shrink-0"
+                className="min-h-11 shrink-0 rounded-xl bg-primary px-3.5 text-xs font-bold text-primary-foreground transition-colors hover:bg-primary-hover disabled:opacity-40"
               >
                 {t("support_btn")}
               </button>
@@ -1357,15 +1141,6 @@ export default function MarketAccountPage() {
         isOpen={isPaymentGuideOpen}
         onClose={() => setIsPaymentGuideOpen(false)}
         supportUrl={supportUrl}
-      />
-
-      <WithdrawalModal
-        isOpen={isWithdrawalModalOpen}
-        onClose={() => setIsWithdrawalModalOpen(false)}
-        availableBalance={Number(wallet?.balance ?? 0)}
-        onSuccess={() => {
-          loadData();
-        }}
       />
 
       <TicketLedgerDrawer

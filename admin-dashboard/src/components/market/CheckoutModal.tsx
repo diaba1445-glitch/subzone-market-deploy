@@ -3,17 +3,21 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { MarketProduct, MarketCheckoutResult, CustomerWalletInfo } from "@/types/market";
-import { checkoutMarket, getCustomerWallet } from "@/lib/api/market";
+import { checkoutMarket, getCustomerWallet, MarketApiError } from "@/lib/api/market";
 import { useTelegram } from "@/context/TelegramContext";
+import { ProductCoverImage } from "./ProductCoverImage";
+import { getProductCoverUrl } from "@/lib/marketImages";
+import { useModalAccessibility } from "@/lib/useModalAccessibility";
 import {
-  X,
-  Smartphone,
-  ShieldCheck,
   AlertCircle,
-  Loader2,
+  Bitcoin,
+  Check,
   CheckCircle2,
+  Loader2,
   Lock,
+  Smartphone,
   Wallet,
+  X,
 } from "lucide-react";
 import clsx from "clsx";
 
@@ -32,9 +36,19 @@ interface CheckoutModalProps {
 
 export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
   const router = useRouter();
-  const { t, haptic, isRTL, currency, openTelegramLink, formatPrice, marketConfig } = useTelegram();
+  const {
+    t,
+    haptic,
+    isRTL,
+    currency,
+    openTelegramLink,
+    formatPrice,
+    marketConfig,
+  } = useTelegram();
 
-  const [walletMethod, setWalletMethod] = useState<"vf_cash" | "or_cash" | "et_cash" | "subzone_wallet" | "cryptobot">(() => {
+  const [walletMethod, setWalletMethod] = useState<
+    "vf_cash" | "or_cash" | "et_cash" | "subzone_wallet" | "cryptobot"
+  >(() => {
     if (currency === "USD" && marketConfig?.cryptobot_enabled !== false) {
       return "cryptobot";
     }
@@ -45,22 +59,46 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
   const [isWalletLoading, setIsWalletLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // GAP-12: session-expired recovery state
   const [sessionExpired, setSessionExpired] = useState(false);
-  // GAP-12: double-submit race guard
   const submittingRef = useRef(false);
 
+  const requestClose = () => {
+    if (loading) return;
+    haptic.impact("light");
+    onClose();
+  };
+
+  const dialogRef = useModalAccessibility<HTMLDivElement>({
+    isOpen: isOpen && Boolean(plan),
+    onRequestClose: requestClose,
+    closeOnEscape: !loading,
+  });
+
   useEffect(() => {
-    if (isOpen) {
-      if (currency === "USD" && marketConfig?.cryptobot_enabled !== false) {
-        setWalletMethod("cryptobot");
-      }
-      setIsWalletLoading(true);
-      getCustomerWallet()
-        .then((w) => setCustomerWallet(w))
-        .catch(() => setCustomerWallet(null))
-        .finally(() => setIsWalletLoading(false));
+    if (!isOpen) return;
+
+    setError(null);
+    setSessionExpired(false);
+    if (currency === "USD" && marketConfig?.cryptobot_enabled !== false) {
+      setWalletMethod("cryptobot");
     }
+
+    let cancelled = false;
+    setIsWalletLoading(true);
+    getCustomerWallet()
+      .then((wallet) => {
+        if (!cancelled) setCustomerWallet(wallet);
+      })
+      .catch(() => {
+        if (!cancelled) setCustomerWallet(null);
+      })
+      .finally(() => {
+        if (!cancelled) setIsWalletLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, currency, marketConfig?.cryptobot_enabled]);
 
   if (!isOpen || !plan) return null;
@@ -69,78 +107,71 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
   const isCryptoBot = walletMethod === "cryptobot";
   const walletBalance = Number(customerWallet?.balance ?? 0);
   const hasSufficientBalance = isSubzoneWallet ? walletBalance >= plan.finalAmount : true;
+  const product = plan.product;
+  const supportUrl = marketConfig?.support_url || marketConfig?.support_username;
+
+  const subtotal = parseFloat(product.price) * plan.quantity;
+  const usdtSubtotal = product.price_usdt ? Number(product.price_usdt) * plan.quantity : null;
+  const finalUsdt =
+    usdtSubtotal !== null && subtotal > 0
+      ? usdtSubtotal * (plan.finalAmount / subtotal)
+      : null;
 
   const wallets = [
     {
       id: "subzone_wallet" as const,
       name: "Subzone Wallet",
       name_ar: "محفظة ساب زون",
-      color: "from-indigo-600 to-purple-700",
-      border: "border-indigo-500/40",
-      bgActive: "bg-indigo-950/40",
-      prefix: "SZ",
+      icon: Wallet,
+      iconClass: "bg-primary/15 text-primary",
     },
     {
       id: "cryptobot" as const,
       name: "CryptoBot (USDT)",
       name_ar: "كريبتو بوت (USDT)",
-      color: "from-cyan-600 to-blue-700",
-      border: "border-cyan-500/40",
-      bgActive: "bg-cyan-950/40",
-      prefix: "USDT",
+      icon: Bitcoin,
+      iconClass: "bg-primary/15 text-primary",
     },
     {
       id: "vf_cash" as const,
       name: "Vodafone Cash",
       name_ar: "فودافون كاش",
-      color: "from-red-600 to-rose-700",
-      border: "border-red-500/40",
-      bgActive: "bg-red-950/40",
-      prefix: "010",
+      icon: Smartphone,
+      iconClass: "bg-red-500/15 text-red-300",
     },
     {
       id: "or_cash" as const,
       name: "Orange Cash",
       name_ar: "أورانج كاش",
-      color: "from-orange-500 to-amber-600",
-      border: "border-orange-500/40",
-      bgActive: "bg-orange-950/40",
-      prefix: "012",
+      icon: Smartphone,
+      iconClass: "bg-orange-500/15 text-orange-300",
     },
     {
       id: "et_cash" as const,
       name: "Etisalat Cash",
       name_ar: "اتصالات كاش",
-      color: "from-emerald-600 to-teal-700",
-      border: "border-emerald-500/40",
-      bgActive: "bg-emerald-950/40",
-      prefix: "011",
+      icon: Smartphone,
+      iconClass: "bg-emerald-500/15 text-emerald-300",
     },
   ];
 
-  const handleConfirmCheckout = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleConfirmCheckout = async (event: React.FormEvent) => {
+    event.preventDefault();
 
-    // GAP-12: prevent race-condition double submissions
+    // Prevent race-condition double submissions.
     if (submittingRef.current) return;
 
     if (!isSubzoneWallet && !isCryptoBot) {
       const cleanNumber = walletNumber.replace(/\D/g, "");
       if (cleanNumber.length !== 11) {
-        setError("Please enter a valid 11-digit Egyptian wallet number (01XXXXXXXXX)");
+        setError(t("wallet_phone_invalid"));
         haptic.notification("error");
         return;
       }
-    } else if (isSubzoneWallet) {
-      if (!hasSufficientBalance) {
-        setError(
-          isRTL
-            ? `رصيد محفظتك غير كافٍ (${walletBalance.toFixed(2)} ج.م). المطلوب: ${plan.finalAmount.toFixed(2)} ج.م`
-            : `Insufficient wallet balance (${walletBalance.toFixed(2)} EGP). Required: ${plan.finalAmount.toFixed(2)} EGP`
-        );
-        haptic.notification("error");
-        return;
-      }
+    } else if (isSubzoneWallet && !hasSufficientBalance) {
+      setError(t("insufficient_balance"));
+      haptic.notification("error");
+      return;
     }
 
     submittingRef.current = true;
@@ -153,7 +184,11 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
         product_id: plan.product.id,
         quantity: plan.quantity,
         wallet_method: walletMethod,
-        wallet_number: isSubzoneWallet ? "WLLT" : isCryptoBot ? "CRYPTOBOT" : walletNumber.replace(/\D/g, ""),
+        wallet_number: isSubzoneWallet
+          ? "WLLT"
+          : isCryptoBot
+            ? "CRYPTOBOT"
+            : walletNumber.replace(/\D/g, ""),
         promocode: plan.promocode,
         collected_inputs: plan.collectedInputs,
       });
@@ -161,32 +196,30 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
       haptic.notification("success");
       onClose();
 
-      // If CryptoBot invoice URL is returned, open payment link directly
       if (result.pay_url) {
         openTelegramLink(result.pay_url);
       }
 
-      // Redirect to the live order tracking view
       router.push(`/market/orders/${result.order_id}`);
     } catch (err: unknown) {
       haptic.notification("error");
-      const errMsg =
-        err instanceof Error ? err.message : "Failed to process payment request. Please try again.";
+      const rawMessage = err instanceof Error ? err.message : "";
 
-      // GAP-12: detect session-expired / resource-gone responses
       const isSessionExpired =
-        (err instanceof Error &&
-          (errMsg.toLowerCase().includes("session") ||
-            errMsg.toLowerCase().includes("expired") ||
-            errMsg.toLowerCase().includes("not found") ||
-            errMsg.toLowerCase().includes("no longer"))) ||
-        // MarketApiError status check
-        (err instanceof Error && "status" in err && ([404, 410] as number[]).includes((err as unknown as { status: number }).status));
+        (err instanceof MarketApiError && [404, 410].includes(err.status)) ||
+        /session|expired|not found|no longer/i.test(rawMessage);
 
       if (isSessionExpired) {
         setSessionExpired(true);
+      } else if (err instanceof MarketApiError && err.status === 0) {
+        setError(t("checkout_network_error"));
       } else {
-        setError(errMsg);
+        const looksInternal = /traceback|provider|internal server|sqlstate|stack/i.test(rawMessage);
+        setError(
+          err instanceof MarketApiError && err.status >= 400 && err.status < 500 && !looksInternal
+            ? rawMessage
+            : t("checkout_failed")
+        );
       }
     } finally {
       setLoading(false);
@@ -195,241 +228,323 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="w-full max-w-md bg-[#0d121f] border border-slate-800 rounded-2xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
-        {/* Modal Header */}
-        <div className="flex items-center justify-between p-4 border-b border-slate-800/80 bg-[#101727]/80">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-indigo-500/10 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
-              <Smartphone className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="font-bold text-sm text-white">
-                {t("choose_wallet")}
-              </h3>
-              <p className="text-[11px] text-slate-400">
-                {plan.product.display_name} (x{plan.quantity})
-              </p>
-            </div>
+    <div
+      onClick={requestClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4"
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="checkout-title"
+        tabIndex={-1}
+        onClick={(event) => event.stopPropagation()}
+        style={{ maxHeight: "90dvh" }}
+        className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-[20px] border border-slate-800 bg-[#0d111b] shadow-2xl outline-none"
+      >
+        <header className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-800/80 p-4">
+          <div className="min-w-0">
+            <h3 id="checkout-title" className="text-sm font-bold text-white">
+              {t("checkout_title")}
+            </h3>
+            <p className="mt-0.5 truncate text-2xs text-slate-400">
+              {plan.product.display_name} · {t("quantity_label")} {plan.quantity}
+            </p>
           </div>
           <button
-            onClick={() => {
-              haptic.impact("light");
-              onClose();
-            }}
+            type="button"
+            onClick={requestClose}
             disabled={loading}
-            className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
+            aria-label={t("close")}
+            className="-me-1 -mt-1 flex min-h-11 min-w-11 items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-slate-800 hover:text-white disabled:opacity-40"
           >
-            <X className="w-4 h-4" />
+            <X className="h-5 w-5" />
           </button>
-        </div>
+        </header>
 
-        {/* Modal Form */}
-        {/* GAP-12: Session-expired recovery view */}
         {sessionExpired ? (
-          <div className="p-6 text-center space-y-4">
-            <div className="w-14 h-14 mx-auto rounded-full bg-amber-500/20 flex items-center justify-center text-amber-400">
-              <AlertCircle className="w-7 h-7" />
+          <div className="min-h-0 flex-1 overflow-y-auto p-6 text-center">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-amber-500/15 text-amber-400">
+              <AlertCircle className="h-7 w-7" aria-hidden="true" />
             </div>
-            <div className="space-y-1">
-              <h4 className="font-bold text-sm text-white">
-                {isRTL ? "انتهت صلاحية جلسة الدفع" : "Checkout Session Expired"}
-              </h4>
-              <p className="text-xs text-slate-400">
-                {isRTL
-                  ? "انتهت صلاحية هذه الجلسة. يرجى إغلاق هذه النافذة والبدء من جديد."
-                  : "This checkout session is no longer valid. Please close and start your order again."}
-              </p>
-            </div>
+            <h4 className="mt-4 text-sm font-bold text-white">{t("checkout_session_expired")}</h4>
+            <p className="mt-1 text-xs leading-relaxed text-slate-400">
+              {t("checkout_session_expired_hint")}
+            </p>
             <button
               type="button"
               onClick={onClose}
-              className="w-full py-3 rounded-2xl bg-slate-700 hover:bg-slate-600 font-bold text-sm text-white transition"
+              className="mt-5 min-h-11 w-full rounded-xl bg-slate-700 text-sm font-bold text-white transition-colors hover:bg-slate-600"
             >
-              {isRTL ? "إغلاق والبدء من جديد" : "Close & Start Over"}
+              {t("start_over")}
             </button>
           </div>
         ) : (
-        <form onSubmit={handleConfirmCheckout} className="p-4 space-y-4">
-          {/* Wallet Method Options */}
-          <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-5 gap-2">
-            {wallets.filter((w) => w.id !== "cryptobot" || marketConfig?.cryptobot_enabled !== false).map((w) => {
-              const selected = walletMethod === w.id;
-              return (
-                <button
-                  key={w.id}
-                  type="button"
-                  onClick={() => {
-                    haptic.selection();
-                    setWalletMethod(w.id);
-                  }}
-                  className={clsx(
-                    "flex flex-col items-center justify-center p-2.5 rounded-xl border text-center transition-all",
-                    selected
-                      ? `${w.border} ${w.bgActive} shadow-md`
-                      : "border-slate-800 bg-slate-900/50 hover:bg-slate-900 text-slate-400"
-                  )}
+          <form onSubmit={handleConfirmCheckout} className="flex min-h-0 flex-1 flex-col">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4">
+              {/* Order summary */}
+              <section aria-labelledby="checkout-summary-title" className="rounded-xl border border-slate-800 bg-slate-900/50 p-3">
+                <h4
+                  id="checkout-summary-title"
+                  className="mb-2 text-2xs font-semibold uppercase tracking-wider text-slate-500"
                 >
-                  <div
-                    className={clsx(
-                      "w-7 h-7 rounded-lg bg-gradient-to-br flex items-center justify-center text-[10px] font-bold text-white mb-1.5 shadow-sm",
-                      w.color
-                    )}
-                  >
-                    {w.id === "subzone_wallet"
-                      ? "SZ"
-                      : w.id === "cryptobot"
-                      ? "USDT"
-                      : w.id === "vf_cash"
-                      ? "VF"
-                      : w.id === "or_cash"
-                      ? "OR"
-                      : "ET"}
+                  {t("checkout_summary")}
+                </h4>
+                <div className="flex gap-3">
+                  <ProductCoverImage
+                    src={getProductCoverUrl(product)}
+                    alt={product.display_name}
+                    label={product.display_name}
+                    className="h-14 w-14 shrink-0 rounded-lg border border-slate-800"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="line-clamp-2 text-xs font-semibold leading-snug text-white">
+                      {product.display_name}
+                    </p>
+                    <div className="mt-1 flex items-center justify-between gap-2 text-2xs text-slate-400">
+                      <span>
+                        {t("quantity_label")} × {plan.quantity}
+                      </span>
+                      <span className="tabular-nums">
+                        {formatPrice(product.price, product.price_usdt)}
+                      </span>
+                    </div>
                   </div>
-                  <span className="text-[10px] font-semibold text-slate-200 truncate w-full">
-                    {isRTL ? w.name_ar : w.name}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                </div>
 
-          {/* Subzone Wallet Balance Card OR CryptoBot Card OR Phone Number Field */}
-          {isSubzoneWallet ? (
-            <div className="p-3.5 rounded-xl bg-indigo-950/40 border border-indigo-500/30 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-300 font-medium flex items-center gap-1.5">
-                  <Wallet className="w-4 h-4 text-indigo-400" />
-                  {isRTL ? "الرصيد المتاح بالمحفظة" : "Available Wallet Balance"}
-                </span>
-                <span className={clsx("font-bold font-mono text-sm", hasSufficientBalance ? "text-emerald-400" : "text-rose-400")}>
-                  {isWalletLoading ? "..." : `${walletBalance.toFixed(2)} ${t("currency_egp")}`}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-[11px] pt-1 border-t border-indigo-500/20 text-slate-400">
-                <span>{isRTL ? "المبلغ بعد الخصم" : "Balance after purchase"}</span>
-                <span className="font-mono">
-                  {Math.max(0, walletBalance - plan.finalAmount).toFixed(2)} {t("currency_egp")}
-                </span>
-              </div>
-              {!hasSufficientBalance && (
-                <p className="text-[11px] text-rose-400 font-medium">
-                  {isRTL
-                    ? "رصيدك الحالي غير كافٍ لإتمام هذا الطلب. يرجى اختيار محفظة إلكترونية أخرى."
-                    : "Insufficient balance to complete this purchase. Please select another payment method."}
-                </p>
+                <div className="mt-2.5 space-y-1 border-t border-slate-800 pt-2.5 text-2xs">
+                  {plan.discountAmount > 0 && (
+                    <div className="flex items-center justify-between gap-2 text-emerald-400">
+                      <span>
+                        {t("promo_applied")}
+                        {plan.promocode ? ` · ${plan.promocode}` : ""}
+                      </span>
+                      <span className="tabular-nums">-{formatPrice(plan.discountAmount)}</span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-300">{t("order_total")}</span>
+                    <span className="text-sm font-bold tabular-nums text-primary">
+                      {formatPrice(plan.finalAmount, finalUsdt)}
+                    </span>
+                  </div>
+                  {currency === "USD" && (
+                    <p className="text-end text-2xs text-slate-500">
+                      {plan.finalAmount.toFixed(2)} {t("currency_egp")}
+                    </p>
+                  )}
+                </div>
+              </section>
+
+              <section aria-labelledby="payment-methods-title" className="space-y-2">
+                <h4
+                  id="payment-methods-title"
+                  className="text-2xs font-semibold uppercase tracking-wider text-slate-500"
+                >
+                  {t("select_payment_method")}
+                </h4>
+                <div className="grid grid-cols-2 gap-2">
+                  {wallets
+                    .filter((wallet) => wallet.id !== "cryptobot" || marketConfig?.cryptobot_enabled !== false)
+                    .map((wallet) => {
+                      const selected = walletMethod === wallet.id;
+                      const Icon = wallet.icon;
+
+                      return (
+                        <button
+                          key={wallet.id}
+                          type="button"
+                          onClick={() => {
+                            haptic.selection();
+                            setWalletMethod(wallet.id);
+                            setError(null);
+                          }}
+                          aria-pressed={selected}
+                          className={clsx(
+                            "relative flex min-h-[64px] flex-col items-center justify-center gap-1.5 rounded-xl border p-2 text-center transition-colors",
+                            selected
+                              ? "border-primary bg-primary/10"
+                              : "border-slate-800 bg-slate-900/50 text-slate-400 hover:border-slate-700 hover:bg-slate-900"
+                          )}
+                        >
+                          {selected && (
+                            <Check
+                              className="absolute end-1.5 top-1.5 h-3 w-3 text-primary"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span
+                            className={clsx(
+                              "flex h-7 w-7 items-center justify-center rounded-lg",
+                              wallet.iconClass
+                            )}
+                          >
+                            <Icon className="h-4 w-4" aria-hidden="true" />
+                          </span>
+                          <span className="text-2xs font-semibold leading-tight text-slate-200">
+                            {isRTL ? wallet.name_ar : wallet.name}
+                          </span>
+                        </button>
+                      );
+                    })}
+                </div>
+              </section>
+
+              {isSubzoneWallet ? (
+                <div className="space-y-1.5 rounded-xl border border-primary/30 bg-primary/10 p-3.5 text-xs">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="flex items-center gap-1.5 font-medium text-slate-200">
+                      <Wallet className="h-4 w-4 text-primary" aria-hidden="true" />
+                      {t("wallet_balance")}
+                    </span>
+                    <span
+                      aria-live="polite"
+                      className={clsx(
+                        "font-mono text-sm font-bold tabular-nums",
+                        hasSufficientBalance ? "text-emerald-400" : "text-rose-400"
+                      )}
+                    >
+                      {isWalletLoading ? "…" : formatPrice(walletBalance)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 border-t border-primary/20 pt-1.5 text-2xs text-slate-400">
+                    <span>{t("balance_after")}</span>
+                    <span className="font-mono tabular-nums">
+                      {formatPrice(Math.max(0, walletBalance - plan.finalAmount))}
+                    </span>
+                  </div>
+                  {!hasSufficientBalance && (
+                    <p role="alert" className="text-2xs font-medium leading-relaxed text-rose-400">
+                      {t("insufficient_balance")}
+                    </p>
+                  )}
+                </div>
+              ) : isCryptoBot ? (
+                <div className="space-y-2 rounded-xl border border-slate-700 bg-slate-900/50 p-3.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="flex items-center gap-1.5 font-medium text-slate-200">
+                      <Bitcoin className="h-4 w-4 text-primary" aria-hidden="true" />
+                      {isRTL ? "الدفع عبر CryptoBot" : "CryptoBot USDT payment"}
+                    </span>
+                    <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 font-mono text-2xs font-bold text-slate-300">
+                      USDT
+                    </span>
+                  </div>
+                  <p className="text-2xs leading-relaxed text-slate-400">
+                    {isRTL
+                      ? "سيتم إنشاء فاتورة دفع وتحويلك إلى بوت CryptoBot الرسمي لإتمام التحويل عبر USDT."
+                      : "An invoice will be created and you'll be redirected to the official CryptoBot to complete the USDT transfer."}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <label htmlFor="checkout-wallet-number" className="block text-xs font-medium text-slate-300">
+                    {t("wallet_phone_label")} <span className="text-rose-400">*</span>
+                  </label>
+                  <div className="relative">
+                    <Smartphone
+                      className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="checkout-wallet-number"
+                      type="tel"
+                      inputMode="numeric"
+                      autoComplete="tel-national"
+                      pattern="[0-9]*"
+                      maxLength={11}
+                      dir="ltr"
+                      placeholder={t("wallet_phone_placeholder")}
+                      value={walletNumber}
+                      onChange={(event) => {
+                        setWalletNumber(event.target.value.replace(/\D/g, ""));
+                        setError(null);
+                      }}
+                      required
+                      className="min-h-11 w-full rounded-xl border border-slate-700 bg-slate-950/80 py-2.5 pe-3.5 ps-9 font-mono text-base tracking-wider text-white placeholder:text-slate-600 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30 sm:text-sm"
+                    />
+                  </div>
+                  <p className="text-2xs leading-relaxed text-slate-500">
+                    {isRTL
+                      ? "سيتم إرسال طلب الدفع المباشر إلى هذا الرقم لتأكيده عبر المحفظة."
+                      : "The payment authorization prompt will be sent directly to this number."}
+                  </p>
+                </div>
+              )}
+
+              {error && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-300"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{error}</span>
+                </div>
               )}
             </div>
-          ) : isCryptoBot ? (
-            <div className="p-3.5 rounded-xl bg-cyan-950/40 border border-cyan-500/30 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-200 font-medium flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-cyan-400" />
-                  <span>{isRTL ? "الدفع المشفر عبر CryptoBot" : "CryptoBot USDT Payment"}</span>
-                </span>
-                <span className="font-bold font-mono text-cyan-300 text-xs px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/30">
-                  USDT
+
+            <footer className="shrink-0 border-t border-slate-800 bg-[#0d111b] p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <span className="text-xs font-medium text-slate-400">{t("order_total")}</span>
+                <span className="text-lg font-extrabold tabular-nums text-white">
+                  {formatPrice(plan.finalAmount, finalUsdt)}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-300 leading-relaxed">
-                {isRTL
-                  ? "سيتم إنشاء فاتورة دفع مشفرة وتحويلك مباشرة إلى بوت CryptoBot الرسمي لإتمام التحويل بأمان عبر USDT (TRC20 / TON / BEP20)."
-                  : "An invoice will be generated redirecting you to official CryptoBot on Telegram to complete your payment in USDT (TRC20 / TON / BEP20)."}
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-slate-300">
-                {t("wallet_phone_label")} *
-              </label>
-              <div className="relative">
-                <Smartphone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
-                <input
-                  type="tel"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  maxLength={11}
-                  placeholder={t("wallet_phone_placeholder")}
-                  value={walletNumber}
-                  onChange={(e) => {
-                    setWalletNumber(e.target.value.replace(/\D/g, ""));
-                    setError(null);
-                  }}
-                  required
-                  className="w-full pl-9 pr-3.5 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-sm tracking-wider placeholder-slate-600 focus:outline-none focus:border-indigo-500 transition-colors"
-                />
-              </div>
-              <p className="text-[11px] text-slate-500">
-                {isRTL
-                  ? "سيتم إرسال طلب الدفع المباشر إلى هذا الرقم لتأكيده عبر المحفظة."
-                  : "Payment authorization prompt will be delivered directly to this number."}
-              </p>
-            </div>
-          )}
-
-          {/* Error Notice */}
-          {error && (
-            <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          {/* Summary Box */}
-          <div className="p-3 bg-slate-900/90 rounded-xl border border-slate-800 text-xs space-y-1.5">
-            <div className="flex justify-between items-center text-slate-400">
-              <span>{t("total_amount")}</span>
-              <div className="text-right">
-                <span className="font-bold text-indigo-400 text-sm block">
-                  {formatPrice(plan.finalAmount, plan.product.price_usdt ? Number(plan.product.price_usdt) * plan.quantity : null)}
-                </span>
-                {currency === "USD" && (
-                  <span className="text-[10px] text-slate-500 font-mono">
-                    ≈ {plan.finalAmount.toFixed(2)} EGP
-                  </span>
+              <button
+                type="submit"
+                disabled={loading || (isSubzoneWallet && !hasSufficientBalance)}
+                aria-busy={loading}
+                className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-bold text-primary-foreground transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {loading ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    <span>
+                      {isCryptoBot
+                        ? isRTL
+                          ? "جاري إنشاء الفاتورة..."
+                          : "Creating invoice..."
+                        : t("paying_securely")}
+                    </span>
+                  </>
+                ) : isCryptoBot ? (
+                  <>
+                    <Lock className="h-4 w-4" aria-hidden="true" />
+                    <span>{isRTL ? "الدفع عبر CryptoBot (USDT)" : "Pay with CryptoBot (USDT)"}</span>
+                  </>
+                ) : isSubzoneWallet ? (
+                  <>
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                    <span>
+                      {isRTL ? "الدفع من محفظة ساب زون" : "Pay from Subzone Wallet"}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="h-4 w-4" aria-hidden="true" />
+                    <span>{t("confirm_payment_btn")}</span>
+                  </>
                 )}
-              </div>
-            </div>
-            {plan.discountAmount > 0 && (
-              <div className="flex justify-between text-emerald-400 text-[11px]">
-                <span>{t("discount")}</span>
-                <span>-{formatPrice(plan.discountAmount)}</span>
-              </div>
-            )}
-          </div>
+              </button>
 
-          {/* Submit Button */}
-          <button
-            type="submit"
-            disabled={loading || (isSubzoneWallet && !hasSufficientBalance)}
-            className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-[0.99] text-white font-bold text-sm shadow-lg shadow-emerald-600/20 disabled:opacity-50 transition-all flex items-center justify-center gap-2"
-          >
-            {loading ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>{isCryptoBot ? (isRTL ? "جاري إنشاء الفاتورة..." : "Creating invoice...") : t("paying_securely")}</span>
-              </>
-            ) : isCryptoBot ? (
-              <>
-                <Lock className="w-4 h-4" />
-                <span>{isRTL ? "متابعة الدفع عبر CryptoBot" : "Pay with CryptoBot (USDT)"}</span>
-              </>
-            ) : isSubzoneWallet ? (
-              <>
-                <CheckCircle2 className="w-4 h-4" />
-                <span>{isRTL ? "تأكيد الدفع من محفظة ساب زون" : "Confirm Subzone Wallet Payment"}</span>
-              </>
-            ) : (
-              <>
-                <Lock className="w-4 h-4" />
-                <span>{t("confirm_payment_btn")}</span>
-              </>
-            )}
-          </button>
-        </form>
+              <p className="mt-2 flex items-start gap-1.5 text-2xs leading-relaxed text-slate-500">
+                <Lock className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+                {t("secure_checkout_note")}
+              </p>
+
+              {supportUrl && (
+                <button
+                  type="button"
+                  onClick={() => openTelegramLink(supportUrl)}
+                  className="mt-1 flex min-h-10 w-full items-center justify-center text-2xs font-medium text-slate-400 transition-colors hover:text-white"
+                >
+                  {t("need_help")}
+                </button>
+              )}
+            </footer>
+          </form>
         )}
       </div>
     </div>
   );
 }
-

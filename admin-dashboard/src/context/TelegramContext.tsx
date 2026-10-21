@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from "react";
 import { authenticateTelegramCustomer, getMarketConfig } from "@/lib/api/market";
 import { MarketConfig, MarketCustomerProfile } from "@/types/market";
+import { getIntlLocale } from "@/lib/intl";
 
 export type Language = "ar" | "en";
 export type Currency = "EGP" | "USD";
@@ -86,6 +87,59 @@ const translations: Record<Language, Record<string, string>> = {
     wallet_phone_placeholder: "010XXXXXXXX",
     confirm_payment_btn: "تأكيد وإنشاء طلب الدفع",
     paying_securely: "جاري إنشاء المعاملة الآمنة...",
+    checkout_summary: "ملخص الطلب",
+    checkout_title: "إتمام الدفع",
+    order_total: "إجمالي الطلب",
+    unit_price: "سعر الوحدة",
+    promo_applied: "كود الخصم المطبق",
+    select_payment_method: "اختر طريقة الدفع",
+    wallet_phone_invalid: "أدخل رقم محفظة صحيحاً مكوناً من 11 رقماً.",
+    secure_checkout_note: "يتم تأكيد الدفع من الخادم قبل تسليم الطلب.",
+    checkout_failed: "تعذر إنشاء طلب الدفع. حاول مرة أخرى.",
+    checkout_network_error: "تعذر الاتصال بالخادم. تحقق من اتصالك وحاول مرة أخرى.",
+    insufficient_balance: "رصيد محفظتك غير كافٍ لإتمام هذا الطلب. اختر طريقة دفع أخرى.",
+    wallet_balance: "الرصيد المتاح",
+    balance_after: "الرصيد بعد الشراء",
+    checkout_session_expired: "انتهت صلاحية جلسة الدفع",
+    checkout_session_expired_hint: "هذه الجلسة لم تعد صالحة. أغلق النافذة وابدأ الطلب من جديد.",
+    start_over: "إغلاق والبدء من جديد",
+    show_full_details: "عرض كل التفاصيل",
+    hide_full_details: "إخفاء التفاصيل",
+    copy_description: "نسخ التفاصيل",
+    description_copied: "تم نسخ التفاصيل",
+    warranty_policy: "الضمان والسياسة",
+    redeem_link: "استرداد الكود",
+    setup_guide: "دليل الإعداد",
+    useful_link: "رابط مفيد",
+    view_deal: "عرض التفاصيل",
+    todays_pick: "اختيار اليوم",
+    hot: "مميز",
+    featured_products: "منتجات مميزة",
+    pause_autoplay: "إيقاف العرض التلقائي",
+    resume_autoplay: "تشغيل العرض التلقائي",
+    loading_products: "جاري تحميل المنتجات...",
+    products_load_failed: "تعذر تحميل المنتجات",
+    products_load_failed_hint: "تحقق من اتصالك ثم أعد المحاولة.",
+    no_products: "لا توجد منتجات متاحة",
+    no_products_hint: "جرّب تعديل البحث أو اختيار قسم آخر.",
+    clear_search: "مسح البحث",
+    retry: "إعادة المحاولة",
+    loading_orders: "جاري تحميل الطلبات...",
+    orders_load_failed: "تعذر تحميل الطلبات",
+    loading_account: "جاري تحميل الحساب...",
+    account_load_failed: "تعذر تحميل بيانات الحساب",
+    loading_wallet: "جاري تحميل المحفظة...",
+    wallet_load_failed: "تعذر تحميل بيانات المحفظة",
+    close: "إغلاق",
+    search: "بحث",
+    loading_details: "جاري تحميل التفاصيل...",
+    invalid_email: "أدخل بريداً إلكترونياً صحيحاً.",
+    field_required: "هذا الحقل مطلوب.",
+    decrease_quantity: "تقليل الكمية",
+    increase_quantity: "زيادة الكمية",
+    original_price: "السعر قبل الخصم",
+    promo_invalid_code: "كود الخصم غير صالح.",
+    promo_validation_failed: "تعذر التحقق من كود الخصم. حاول مرة أخرى.",
 
     // Order Status Tracker
     order_tracker: "متابعة الطلب",
@@ -105,7 +159,32 @@ const translations: Record<Language, Record<string, string>> = {
     activation_codes: "بيانات التفعيل / الحساب",
     delivery_instructions: "تعليمات الاستخدام",
     copy_code: "نسخ الكود",
+    copy_instructions: "نسخ التعليمات",
     need_help: "تواصل مع الدعم الفني",
+    order_placed: "تم إنشاء الطلب",
+    status_unknown: "جاري تحديث حالة الطلب",
+    cancel_failed: "تعذر إلغاء الطلب. حاول مرة أخرى أو تواصل مع الدعم.",
+    refresh_failed: "تعذر تحديث الحالة",
+    refresh_status: "تحديث حالة الطلب",
+    reference_label: "المرجع",
+    payable_crypto: "المبلغ المطلوب (USDT)",
+    open_cryptobot_invoice: "فتح فاتورة CryptoBot والدفع",
+    cancel_confirm_title: "هل أنت متأكد من إلغاء الطلب؟",
+    keep_order: "لا، تراجع",
+    confirm_cancel: "نعم، إلغاء",
+    activated_success: "تم تفعيل طلبك بنجاح.",
+    payment_prompt_fallback: "يرجى تأكيد طلب الدفع الذي وصل إلى محفظتك لإتمام العملية.",
+    order_not_found: "الطلب غير موجود",
+    order_not_found_hint: "قد يكون الرابط غير صحيح أو تم حذف الطلب.",
+    order_details_load_failed: "تعذر تحميل تفاصيل الطلب",
+    order_details_load_failed_hint: "تحقق من اتصالك بالإنترنت ثم حاول مرة أخرى.",
+    back_to_orders: "العودة إلى الطلبات",
+    updated_at: "آخر تحديث",
+    payment_pending_hint: "بانتظار تأكيد الدفع من الخادم. ستتحدث هذه الصفحة تلقائياً.",
+    preparing_order: "تم تأكيد الدفع. جاري تجهيز طلبك.",
+    failed_order_hint: "تعذر إتمام الطلب. تواصل مع الدعم لمراجعة الحالة قبل المحاولة مجدداً.",
+    cancelled_order_hint: "تم إلغاء هذا الطلب. تواصل مع الدعم إذا كنت بحاجة إلى مساعدة.",
+    delivery_ready: "طلبك جاهز",
 
     // Orders List
     orders_title: "طلباتي السابقة",
@@ -231,6 +310,59 @@ const translations: Record<Language, Record<string, string>> = {
     wallet_phone_placeholder: "010XXXXXXXX",
     confirm_payment_btn: "Confirm & Request Payment",
     paying_securely: "Securing transaction...",
+    checkout_summary: "Order summary",
+    checkout_title: "Checkout",
+    order_total: "Order total",
+    unit_price: "Unit price",
+    promo_applied: "Applied promo",
+    select_payment_method: "Select payment method",
+    wallet_phone_invalid: "Enter a valid 11-digit wallet number.",
+    secure_checkout_note: "Payment is confirmed by the server before delivery.",
+    checkout_failed: "Couldn't create the payment request. Please try again.",
+    checkout_network_error: "Couldn't reach the server. Check your connection and try again.",
+    insufficient_balance: "Your wallet balance isn't enough for this order. Choose another payment method.",
+    wallet_balance: "Available balance",
+    balance_after: "Balance after purchase",
+    checkout_session_expired: "Checkout session expired",
+    checkout_session_expired_hint: "This checkout session is no longer valid. Close the window and start your order again.",
+    start_over: "Close & start over",
+    show_full_details: "Show full details",
+    hide_full_details: "Hide details",
+    copy_description: "Copy details",
+    description_copied: "Details copied",
+    warranty_policy: "Warranty & policy",
+    redeem_link: "Redeem code",
+    setup_guide: "Setup guide",
+    useful_link: "Useful link",
+    view_deal: "View details",
+    todays_pick: "Today's pick",
+    hot: "Hot",
+    featured_products: "Featured products",
+    pause_autoplay: "Pause autoplay",
+    resume_autoplay: "Resume autoplay",
+    loading_products: "Loading products...",
+    products_load_failed: "Couldn't load products",
+    products_load_failed_hint: "Check your connection and try again.",
+    no_products: "No products available",
+    no_products_hint: "Try a different search or category.",
+    clear_search: "Clear search",
+    retry: "Retry",
+    loading_orders: "Loading orders...",
+    orders_load_failed: "Couldn't load orders",
+    loading_account: "Loading account...",
+    account_load_failed: "Couldn't load your account",
+    loading_wallet: "Loading wallet...",
+    wallet_load_failed: "Couldn't load your wallet",
+    close: "Close",
+    search: "Search",
+    loading_details: "Loading details...",
+    invalid_email: "Enter a valid email address.",
+    field_required: "This field is required.",
+    decrease_quantity: "Decrease quantity",
+    increase_quantity: "Increase quantity",
+    original_price: "Original price",
+    promo_invalid_code: "This promo code isn't valid.",
+    promo_validation_failed: "Couldn't validate the promo code. Try again.",
 
     // Order Status Tracker
     order_tracker: "Order Tracker",
@@ -250,7 +382,32 @@ const translations: Record<Language, Record<string, string>> = {
     activation_codes: "Activation / Credentials",
     delivery_instructions: "Delivery Instructions",
     copy_code: "Copy",
+    copy_instructions: "Copy instructions",
     need_help: "Contact Support",
+    order_placed: "Order placed",
+    status_unknown: "Updating order status",
+    cancel_failed: "Couldn't cancel the order. Try again or contact support.",
+    refresh_failed: "Couldn't refresh",
+    refresh_status: "Refresh order status",
+    reference_label: "Reference",
+    payable_crypto: "Payable (USDT)",
+    open_cryptobot_invoice: "Open CryptoBot invoice & pay",
+    cancel_confirm_title: "Cancel this order?",
+    keep_order: "Keep order",
+    confirm_cancel: "Confirm cancel",
+    activated_success: "Your order has been activated successfully.",
+    payment_prompt_fallback: "Approve the payment request sent to your wallet to complete the order.",
+    order_not_found: "Order not found",
+    order_not_found_hint: "The link may be incorrect, or the order may have been removed.",
+    order_details_load_failed: "Couldn't load order details",
+    order_details_load_failed_hint: "Check your connection and try again.",
+    back_to_orders: "Back to orders",
+    updated_at: "Updated",
+    payment_pending_hint: "Waiting for the server to confirm payment. This page refreshes automatically.",
+    preparing_order: "Payment confirmed. We're preparing your order.",
+    failed_order_hint: "This order couldn't be completed. Contact support to review it before trying again.",
+    cancelled_order_hint: "This order was cancelled. Contact support if you need help.",
+    delivery_ready: "Your order is ready",
 
     // Orders List
     orders_title: "My Orders",
@@ -335,12 +492,80 @@ const translations: Record<Language, Record<string, string>> = {
 };
 
 export function TelegramProvider({ children }: { children: React.ReactNode }) {
-  const [isReady, setIsReady] = useState(false);
-  const [isInTelegram, setIsInTelegram] = useState(false);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [user, setUser] = useState<TelegramUser | null>(null);
+  const [isReady, setIsReady] = useState(() => {
+    if (typeof window !== "undefined") {
+      const tg = (window as unknown as { Telegram?: { WebApp?: { initData?: unknown } } }).Telegram?.WebApp;
+      return !Boolean(tg && tg.initData);
+    }
+    return false;
+  });
+  const [isInTelegram] = useState(() => {
+    if (typeof window !== "undefined") {
+      const tg = (window as unknown as { Telegram?: { WebApp?: { initData?: unknown } } }).Telegram?.WebApp;
+      return Boolean(tg && tg.initData);
+    }
+    return false;
+  });
+  const [isAuthenticated, setIsAuthenticated] = useState(() => {
+    if (typeof window !== "undefined") {
+      const tg = (window as unknown as { Telegram?: { WebApp?: { initData?: unknown } } }).Telegram?.WebApp;
+      return !Boolean(tg && tg.initData);
+    }
+    return false;
+  });
+  const [user, setUser] = useState<TelegramUser | null>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const tg = (
+          window as unknown as {
+            Telegram?: {
+              WebApp?: {
+                initData?: string;
+                initDataUnsafe?: { user?: TelegramUser };
+              };
+            };
+          }
+        ).Telegram?.WebApp;
+        if (tg && tg.initData) {
+          return tg.initDataUnsafe?.user || null;
+        }
+        return {
+          id: 100001,
+          first_name: "Customer",
+          username: "subzone_customer",
+          language_code: "ar",
+        };
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  });
   const [profile, setProfile] = useState<MarketCustomerProfile | null>(null);
-  const [lang, setLangState] = useState<Language>("ar");
+  const [lang, setLangState] = useState<Language>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const savedLang = localStorage.getItem("subzone_lang") as Language;
+        if (savedLang === "ar" || savedLang === "en") {
+          return savedLang;
+        }
+        const tg = (
+          window as unknown as {
+            Telegram?: {
+              WebApp?: {
+                initDataUnsafe?: { user?: TelegramUser };
+              };
+            };
+          }
+        ).Telegram?.WebApp;
+        const tgUser = tg?.initDataUnsafe?.user;
+        if (tgUser?.language_code) {
+          return tgUser.language_code.toLowerCase().startsWith("ar") ? "ar" : "en";
+        }
+      } catch {}
+    }
+    return "ar";
+  });
   const [currency, setCurrencyState] = useState<Currency>(() => {
     if (typeof window !== "undefined") {
       try {
@@ -357,42 +582,29 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (typeof window === "undefined") return;
 
-    // Load saved preferences first (both in Telegram and browser preview)
-    try {
-      const savedCurr = localStorage.getItem("subzone_currency") as Currency;
-      if (savedCurr === "USD" || savedCurr === "EGP") {
-        setCurrencyState(savedCurr);
-      }
-      const savedLang = localStorage.getItem("subzone_lang") as Language;
-      if (savedLang === "ar" || savedLang === "en") {
-        setLangState(savedLang);
-      }
-    } catch {}
-
     getMarketConfig()
       .then((cfg) => setMarketConfig(cfg))
       .catch((err) => console.warn("Market config load failed:", err));
 
-    const tg = (window as unknown as { Telegram?: { WebApp?: any } }).Telegram?.WebApp;
+    const tg = (
+      window as unknown as {
+        Telegram?: {
+          WebApp?: {
+            initData?: string;
+            ready?: () => void;
+            expand?: () => void;
+            initDataUnsafe?: { user?: TelegramUser };
+          };
+        };
+      }
+    ).Telegram?.WebApp;
 
     if (tg && tg.initData) {
-      setIsInTelegram(true);
       try {
-        tg.ready();
-        tg.expand();
+        tg.ready?.();
+        tg.expand?.();
       } catch {
         // ignore
-      }
-
-      const tgUser = tg.initDataUnsafe?.user;
-      if (tgUser) {
-        setUser(tgUser);
-        // Requirement 2: use user's telegram client language if no saved preference
-        const hasSavedLang = localStorage.getItem("subzone_lang");
-        if (!hasSavedLang) {
-          const detectedLang = tgUser.language_code?.toLowerCase().startsWith("ar") ? "ar" : "en";
-          setLangState(detectedLang);
-        }
       }
 
       // Authenticate with backend
@@ -400,9 +612,17 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
         .then((prof) => {
           setProfile(prof);
           setIsAuthenticated(true);
+          const tgUser = tg.initDataUnsafe?.user;
+          if (tgUser) {
+            setUser((prev) => prev || tgUser);
+          }
           const hasSavedLang = localStorage.getItem("subzone_lang");
-          if (!hasSavedLang && prof.language_code) {
-            setLangState(prof.language_code.toLowerCase().startsWith("ar") ? "ar" : "en");
+          if (!hasSavedLang) {
+            if (prof.language_code) {
+              setLangState(prof.language_code.toLowerCase().startsWith("ar") ? "ar" : "en");
+            } else if (tgUser?.language_code) {
+              setLangState(tgUser.language_code.toLowerCase().startsWith("ar") ? "ar" : "en");
+            }
           }
           if (prof.photo_url) {
             setUser((prev) => (prev ? { ...prev, photo_url: prev.photo_url || prof.photo_url || undefined } : prev));
@@ -411,23 +631,14 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
         .catch((err) => {
           console.warn("Telegram Mini App customer auth error:", err);
           setIsAuthenticated(false);
+          const tgUser = tg.initDataUnsafe?.user;
+          if (tgUser) {
+            setUser((prev) => prev || tgUser);
+          }
         })
         .finally(() => {
           setIsReady(true);
         });
-    } else {
-      // Running standalone outside Telegram (dev/browser preview)
-      setIsInTelegram(false);
-
-      // Dev mock user — treated as authenticated for local development
-      setUser({
-        id: 100001,
-        first_name: "Customer",
-        username: "subzone_customer",
-        language_code: "ar",
-      });
-      setIsAuthenticated(true);
-      setIsReady(true);
     }
   }, []);
 
@@ -445,34 +656,54 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const priceFormatters = useMemo(() => {
+    const locale = getIntlLocale(lang);
+    return {
+      egp: new Intl.NumberFormat(locale, {
+        style: "currency",
+        currency: "EGP",
+        currencyDisplay: "narrowSymbol",
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2,
+      }),
+      usd: new Intl.NumberFormat(locale, {
+        style: "currency",
+        currency: "USD",
+        currencyDisplay: "narrowSymbol",
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2,
+      }),
+    };
+  }, [lang]);
+
   const formatPrice = useCallback(
     (egpAmount: number | string | null | undefined, usdtAmount?: number | string | null): string => {
       if (currency === "USD") {
         if (usdtAmount !== undefined && usdtAmount !== null) {
           const num = typeof usdtAmount === "number" ? usdtAmount : parseFloat(String(usdtAmount));
           if (!isNaN(num) && num > 0) {
-            return `$${num % 1 === 0 ? num.toFixed(0) : num.toFixed(2)}`;
+            return priceFormatters.usd.format(num);
           }
         }
         if (egpAmount !== undefined && egpAmount !== null) {
           const egpNum = typeof egpAmount === "number" ? egpAmount : parseFloat(String(egpAmount));
-          const fx = marketConfig?.effective_usd_to_egp_rate ? Number(marketConfig.effective_usd_to_egp_rate) : 50;
+          const fx = marketConfig?.effective_usd_to_egp_rate
+            ? Number(marketConfig.effective_usd_to_egp_rate)
+            : 50;
           if (!isNaN(egpNum)) {
-            const converted = egpNum / (fx > 0 ? fx : 50);
-            return `$${converted.toFixed(2)}`;
+            return priceFormatters.usd.format(egpNum / (fx > 0 ? fx : 50));
           }
         }
-        return "$0.00";
+        return priceFormatters.usd.format(0);
       }
 
       if (egpAmount === null || egpAmount === undefined) {
-        return `0 ${lang === "ar" ? "ج.م" : "EGP"}`;
+        return priceFormatters.egp.format(0);
       }
       const num = typeof egpAmount === "number" ? egpAmount : parseFloat(String(egpAmount));
-      if (isNaN(num)) return `0 ${lang === "ar" ? "ج.م" : "EGP"}`;
-      return `${num % 1 === 0 ? num.toFixed(0) : num.toFixed(2)} ${lang === "ar" ? "ج.م" : "EGP"}`;
+      return priceFormatters.egp.format(isNaN(num) ? 0 : num);
     },
-    [currency, lang, marketConfig]
+    [currency, marketConfig, priceFormatters]
   );
 
   const isRTL = useMemo(() => lang === "ar", [lang]);
@@ -510,7 +741,14 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
   }, []); // stable across renders — tg is resolved at call time
 
   const openTelegramLink = useCallback((url: string) => {
-    const tg = typeof window !== "undefined" ? (window as any).Telegram?.WebApp : null;
+    const tg =
+      typeof window !== "undefined"
+        ? (
+            window as unknown as {
+              Telegram?: { WebApp?: { openTelegramLink?: (url: string) => void } };
+            }
+          ).Telegram?.WebApp
+        : null;
     if (tg?.openTelegramLink) {
       tg.openTelegramLink(url);
     } else if (typeof window !== "undefined") {
@@ -519,7 +757,10 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const closeMiniApp = useCallback(() => {
-    const tg = typeof window !== "undefined" ? (window as any).Telegram?.WebApp : null;
+    const tg =
+      typeof window !== "undefined"
+        ? (window as unknown as { Telegram?: { WebApp?: { close?: () => void } } }).Telegram?.WebApp
+        : null;
     if (tg?.close) {
       tg.close();
     }
