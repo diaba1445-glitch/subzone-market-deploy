@@ -361,10 +361,10 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
                           }}
                           aria-pressed={selected}
                           className={clsx(
-                            "relative flex min-h-[64px] flex-col items-center justify-center gap-1.5 rounded-xl border p-2 text-center transition-colors",
+                            "relative flex min-h-[64px] flex-col items-center justify-center gap-1.5 rounded-2xl border p-2 text-center transition-all duration-200 active:scale-95",
                             selected
-                              ? "border-primary bg-primary/10"
-                              : "border-slate-800 bg-slate-900/50 text-slate-400 hover:border-slate-700 hover:bg-slate-900"
+                              ? "border-indigo-500/60 bg-gradient-to-b from-indigo-500/15 to-purple-500/10 shadow-[0_0_16px_rgba(99,102,241,0.2),inset_0_1px_1px_rgba(255,255,255,0.12)] text-white"
+                              : "border-white/[0.08] bg-white/[0.03] text-slate-400 hover:border-white/15 hover:bg-white/[0.06]"
                           )}
                         >
                           {selected && (
@@ -391,23 +391,23 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
               </section>
 
               {isSubzoneWallet ? (
-                <div className="space-y-1.5 rounded-xl border border-primary/30 bg-primary/10 p-3.5 text-xs">
+                <div className="space-y-2 rounded-2xl border border-indigo-500/30 bg-gradient-to-r from-indigo-500/10 via-purple-500/10 to-transparent p-4 backdrop-blur-xl shadow-inner text-xs">
                   <div className="flex items-center justify-between gap-3">
-                    <span className="flex items-center gap-1.5 font-medium text-slate-200">
-                      <Wallet className="h-4 w-4 text-primary" aria-hidden="true" />
+                    <span className="flex items-center gap-1.5 font-bold text-slate-200">
+                      <Wallet className="h-4 w-4 text-indigo-400" aria-hidden="true" />
                       {t("wallet_balance")}
                     </span>
                     <span
                       aria-live="polite"
                       className={clsx(
-                        "font-mono text-sm font-bold tabular-nums",
+                        "font-mono text-sm font-extrabold tabular-nums",
                         hasSufficientBalance ? "text-emerald-400" : "text-rose-400"
                       )}
                     >
                       {isWalletLoading ? "…" : formatPrice(walletBalance)}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between gap-3 border-t border-primary/20 pt-1.5 text-2xs text-slate-400">
+                  <div className="flex items-center justify-between gap-3 border-t border-indigo-500/20 pt-2 text-2xs text-slate-400">
                     <span>{t("balance_after")}</span>
                     <span className="font-mono tabular-nums">
                       {formatPrice(Math.max(0, walletBalance - plan.finalAmount))}
@@ -483,10 +483,10 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
               )}
             </div>
 
-            <footer className="shrink-0 border-t border-slate-800 bg-[#0d111b] p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+            <footer className="shrink-0 border-t border-white/[0.08] bg-[#070a13]/90 backdrop-blur-2xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
               <div className="mb-3 flex items-center justify-between gap-3">
-                <span className="text-xs font-medium text-slate-400">{t("order_total")}</span>
-                <span className="text-lg font-extrabold tabular-nums text-white">
+                <span className="text-xs font-semibold text-slate-400">{t("order_total")}</span>
+                <span className="text-xl font-extrabold tabular-nums text-white">
                   {formatPrice(plan.finalAmount, finalUsdt)}
                 </span>
               </div>
@@ -494,7 +494,7 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
                 type="submit"
                 disabled={loading || (isSubzoneWallet && !hasSufficientBalance)}
                 aria-busy={loading}
-                className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-bold text-primary-foreground transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+                className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-indigo-500 via-indigo-600 to-purple-600 hover:from-indigo-400 hover:to-purple-500 px-4 text-sm font-extrabold text-white shadow-[0_8px_24px_rgba(99,102,241,0.35)] transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {loading ? (
                   <>

@@ -505,7 +505,7 @@ export function ProductDrawer({
             type="button"
             disabled={!inStock}
             onClick={handleProceed}
-            className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-primary to-primary-hover px-4 text-sm font-bold text-white shadow-lg shadow-primary/25 transition-all hover:shadow-primary/40 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-indigo-500 via-indigo-600 to-purple-600 hover:from-indigo-400 hover:to-purple-500 px-4 text-sm font-extrabold text-white shadow-[0_8px_24px_rgba(99,102,241,0.35)] transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
           >
             <span>{!inStock ? t("out_of_stock") : t("proceed_to_payment")}</span>
             {inStock && <NextArrow className="h-4 w-4" aria-hidden="true" />}

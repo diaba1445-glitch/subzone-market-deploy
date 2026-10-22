@@ -170,21 +170,24 @@ export default function MarketWalletPage() {
       )}
 
       {/* Wallet Balance Hero Card */}
-      <div className="relative overflow-hidden rounded-3xl border border-white/10 bg-surface-raised p-6">
-        <div className="mb-4 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/15 text-primary">
+      <div className="relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-[#121829] via-[#0a0e19] to-[#04060c] p-6 shadow-[0_12px_36px_rgba(0,0,0,0.6),inset_0_1px_1px_rgba(255,255,255,0.12)]">
+        <div className="absolute -top-12 -end-12 h-44 w-44 rounded-full bg-indigo-500/15 blur-3xl pointer-events-none" />
+        <div className="absolute -bottom-12 -start-12 h-44 w-44 rounded-full bg-purple-500/10 blur-3xl pointer-events-none" />
+
+        <div className="relative z-10 mb-4 flex items-center justify-between">
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-indigo-400/30 bg-gradient-to-br from-indigo-500/20 to-purple-500/20 text-indigo-400 shadow-[0_0_12px_rgba(99,102,241,0.25)]">
               <Wallet className="h-4 w-4" aria-hidden="true" />
             </div>
             <span>{isRTL ? "محفظة سب زون الرقمية" : "SubZone Digital Wallet"}</span>
           </div>
-          <span className="rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 font-mono text-2xs font-bold text-primary">
+          <span className="rounded-full border border-indigo-400/30 bg-indigo-500/15 px-2.5 py-0.5 font-mono text-2xs font-bold text-indigo-300">
             {wallet?.currency ?? "EGP"}
           </span>
         </div>
 
-        <div className="my-5 flex flex-col items-center justify-center space-y-1.5 text-center">
-          <span className="block text-xs font-medium text-slate-400">
+        <div className="relative z-10 my-5 flex flex-col items-center justify-center space-y-1.5 text-center">
+          <span className="block text-xs font-semibold text-slate-400">
             {isRTL ? "الرصيد المتاح" : "Available balance"}
           </span>
           <div className="flex items-baseline justify-center gap-2">
@@ -213,7 +216,7 @@ export default function MarketWalletPage() {
         </div>
 
         {/* Action Buttons: Deposit & Withdraw */}
-        <div className="grid grid-cols-2 gap-2 mt-4">
+        <div className="relative z-10 grid grid-cols-2 gap-2.5 mt-4">
           <button
             type="button"
             onClick={() => {
@@ -222,10 +225,10 @@ export default function MarketWalletPage() {
               haptic.impact("medium");
             }}
             disabled={depositCooldown > 0 || walletError}
-            className={`flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-bold transition-colors sm:text-sm ${
+            className={`flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-bold transition-all sm:text-sm active:scale-95 ${
               depositCooldown > 0 || walletError
                 ? "cursor-not-allowed border border-white/10 bg-slate-800 text-slate-400 opacity-70"
-                : "bg-emerald-600 text-white hover:bg-emerald-500"
+                : "bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white shadow-md shadow-emerald-500/20"
             }`}
           >
             {depositCooldown > 0 ? (
@@ -252,7 +255,7 @@ export default function MarketWalletPage() {
               haptic.impact("medium");
             }}
             disabled={availableBalance < 50 || !!activeWithdrawal || walletError}
-            className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-primary px-3 text-xs font-bold text-primary-foreground transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-40 sm:text-sm"
+            className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-500 via-indigo-600 to-purple-600 hover:from-indigo-400 hover:to-purple-500 px-3 text-xs font-bold text-white shadow-md shadow-indigo-500/25 transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 sm:text-sm"
           >
             <ArrowDownToLine className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>

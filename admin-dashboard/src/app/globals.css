@@ -38,10 +38,12 @@ html {
 body {
   background-color: var(--background);
   background-image:
-    radial-gradient(circle 700px at 50% -120px, rgba(99, 102, 241, 0.16), transparent 70%),
-    radial-gradient(circle 500px at 100% 15%, rgba(139, 92, 246, 0.09), transparent 60%),
-    radial-gradient(circle 600px at 0% 70%, rgba(59, 130, 246, 0.07), transparent 60%),
+    radial-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    radial-gradient(circle 700px at 50% -120px, rgba(99, 102, 241, 0.18), transparent 70%),
+    radial-gradient(circle 500px at 100% 15%, rgba(139, 92, 246, 0.1), transparent 60%),
+    radial-gradient(circle 600px at 0% 70%, rgba(59, 130, 246, 0.08), transparent 60%),
     radial-gradient(circle 500px at 70% 110%, rgba(99, 102, 241, 0.08), transparent 70%);
+  background-size: 24px 24px, 100% 100%, 100% 100%, 100% 100%, 100% 100%;
   background-attachment: fixed;
   color: var(--foreground);
   font-family: var(--font-sans);

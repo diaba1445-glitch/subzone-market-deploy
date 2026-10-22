@@ -246,16 +246,17 @@ export default function MarketAccountPage() {
   return (
     <div className="space-y-4 pb-20" dir={isRTL ? "rtl" : "ltr"}>
       {/* 1. Compact Premium Hero Header */}
-      <div className="p-4 rounded-3xl border border-white/10 bg-surface-raised relative overflow-hidden">
+      <div className="p-4 sm:p-5 rounded-3xl border border-white/10 bg-gradient-to-br from-[#121829] via-[#0a0e19] to-[#04060c] relative overflow-hidden shadow-[0_12px_36px_rgba(0,0,0,0.6),inset_0_1px_1px_rgba(255,255,255,0.12)]">
         {/* Subtle Ambient Glow */}
+        <div className="absolute -top-12 -end-12 h-40 w-40 rounded-full bg-indigo-500/15 blur-3xl pointer-events-none" />
 
         {/* Top Profile Bar with Language & Support Shortcuts */}
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center justify-between gap-3 relative z-10">
           <div className="flex items-center gap-3 min-w-0">
             {/* Avatar with glowing ring */}
             <div className="relative shrink-0">
               {user?.photo_url && !avatarFailed ? (
-                <div className="w-12 h-12 rounded-2xl overflow-hidden ring-2 ring-primary/30 bg-slate-800">
+                <div className="w-12 h-12 rounded-2xl overflow-hidden ring-2 ring-indigo-400/30 bg-slate-800 shadow-[0_0_12px_rgba(99,102,241,0.3)]">
                   <img
                     src={user.photo_url}
                     alt={displayName}
@@ -264,7 +265,7 @@ export default function MarketAccountPage() {
                   />
                 </div>
               ) : (
-                <div className="w-12 h-12 rounded-2xl bg-primary flex items-center justify-center text-white font-extrabold text-lg ring-2 ring-primary/30">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-500 via-purple-600 to-pink-500 flex items-center justify-center text-white font-extrabold text-lg border border-white/20 shadow-[0_0_16px_rgba(99,102,241,0.4)]">
                   {displayName.slice(0, 1).toUpperCase()}
                 </div>
               )}
@@ -332,14 +333,14 @@ export default function MarketAccountPage() {
         </div>
 
         {/* Trio Metrics Strip */}
-        <div className="grid grid-cols-3 gap-2 mt-3.5 pt-3.5 border-t border-white/5">
+        <div className="grid grid-cols-3 gap-2 mt-4 pt-4 border-t border-white/[0.08] relative z-10">
           {/* Boxes Metric */}
           <button
             onClick={() => {
               haptic.selection();
               setActiveTab("rewards");
             }}
-            className="p-2.5 rounded-2xl bg-slate-950/50 hover:bg-slate-950/80 border border-white/5 text-center transition active:scale-[0.97]"
+            className="p-2.5 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-center transition active:scale-[0.97]"
           >
             <span className="text-2xs text-slate-400 block mb-0.5 font-medium flex items-center justify-center gap-1">
               <Gift className="w-3 h-3 text-amber-400" />
@@ -361,7 +362,7 @@ export default function MarketAccountPage() {
               haptic.selection();
               setActiveTab("rewards");
             }}
-            className="p-2.5 rounded-2xl bg-slate-950/50 hover:bg-slate-950/80 border border-white/5 text-center transition active:scale-[0.97]"
+            className="p-2.5 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-center transition active:scale-[0.97]"
           >
             <span className="text-2xs text-slate-400 block mb-0.5 font-medium flex items-center justify-center gap-1">
               <Users className="w-3 h-3 text-indigo-400" />
@@ -377,7 +378,7 @@ export default function MarketAccountPage() {
             href="/market/orders"
             onClick={() => haptic.selection()}
             aria-label={t("view_all_orders")}
-            className="p-2.5 rounded-2xl bg-slate-950/50 hover:bg-slate-950/80 border border-white/5 text-center transition active:scale-[0.97]"
+            className="p-2.5 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-center transition active:scale-[0.97]"
           >
             <span className="text-2xs text-slate-400 block mb-0.5 font-medium flex items-center justify-center gap-1">
               <Package className="w-3 h-3 text-emerald-400" />
@@ -412,7 +413,7 @@ export default function MarketAccountPage() {
       )}
 
       {/* 2. Segmented Navigation Switcher */}
-      <div className="grid grid-cols-2 gap-1 rounded-2xl border border-white/10 bg-slate-950/90 p-1">
+      <div className="grid grid-cols-2 gap-1 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-1 backdrop-blur-xl">
         <button
           type="button"
           onClick={() => {

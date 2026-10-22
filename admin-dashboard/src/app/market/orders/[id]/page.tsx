@@ -359,14 +359,14 @@ export default function OrderDetailPage() {
 
       <div
         className={clsx(
-          "rounded-2xl border p-4",
+          "rounded-2xl border p-4 shadow-[0_8px_24px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.06)] backdrop-blur-xl",
           isFulfilled
-            ? "border-emerald-500/30 bg-emerald-500/[0.04]"
+            ? "border-emerald-500/30 bg-emerald-500/[0.06]"
             : isCancelled
-              ? "border-slate-800 bg-slate-900/50"
+              ? "border-white/[0.08] bg-white/[0.02]"
               : isFailed
-                ? "border-rose-500/30 bg-rose-500/[0.04]"
-                : "border-slate-800 bg-surface-raised"
+                ? "border-rose-500/30 bg-rose-500/[0.06]"
+                : "border-white/[0.08] bg-gradient-to-b from-[#111728]/85 via-[#0a0e19]/90 to-[#05070e]/95"
         )}
       >
         <div className="flex items-start justify-between gap-3">

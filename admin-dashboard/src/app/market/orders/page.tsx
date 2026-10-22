@@ -118,13 +118,13 @@ export default function MarketOrdersPage() {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-2xl border border-slate-800/80 bg-surface-raised p-4">
+      <div className="rounded-2xl border border-white/[0.08] bg-gradient-to-b from-white/[0.05] via-white/[0.02] to-transparent backdrop-blur-xl p-4 shadow-[0_8px_24px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.08)]">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-primary/30 bg-primary/10 text-primary">
+          <div className="flex h-10 w-10 items-center justify-center rounded-2xl border border-indigo-400/30 bg-gradient-to-br from-indigo-500/20 to-purple-500/20 text-indigo-400 shadow-[0_0_12px_rgba(99,102,241,0.25)]">
             <Package className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
-            <h1 className="text-base font-bold text-white">{t("orders_title")}</h1>
+            <h1 className="text-base font-extrabold tracking-tight text-white">{t("orders_title")}</h1>
             <p className="text-xs text-slate-400">{orderCount}</p>
           </div>
         </div>
@@ -150,10 +150,10 @@ export default function MarketOrdersPage() {
               }}
               aria-pressed={filter === item.id}
               className={clsx(
-                "min-h-11 rounded-xl px-3.5 font-medium transition-colors",
+                "min-h-11 rounded-xl px-3.5 font-bold transition-all active:scale-95 text-xs",
                 filter === item.id
-                  ? "bg-primary text-primary-foreground"
-                  : "border border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
+                  ? "bg-gradient-to-r from-primary to-primary-hover text-white shadow-md shadow-primary/25 border border-primary/30"
+                  : "border border-white/[0.08] bg-white/[0.03] text-slate-400 hover:text-white hover:bg-white/[0.06]"
               )}
             >
               {item.label}
@@ -233,7 +233,7 @@ export default function MarketOrdersPage() {
                 key={order.id}
                 href={`/market/orders/${order.id}`}
                 onClick={() => haptic.selection()}
-                className="block rounded-2xl border border-slate-800/90 bg-[#0c101d] p-4 transition-colors hover:border-primary/40 active:scale-[0.99]"
+                className="block rounded-2xl border border-white/[0.08] bg-gradient-to-b from-[#111728]/80 via-[#0a0e19]/90 to-[#05070e]/95 backdrop-blur-xl p-4 shadow-[0_8px_20px_rgba(0,0,0,0.35),inset_0_1px_1px_rgba(255,255,255,0.06)] transition-all duration-300 hover:border-indigo-500/40 hover:shadow-[0_12px_28px_rgba(99,102,241,0.2)] active:scale-[0.99]"
               >
                 <div className="mb-2 flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -255,7 +255,7 @@ export default function MarketOrdersPage() {
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 border-t border-slate-800/70 pt-2 text-xs text-slate-400">
+                <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-xs text-slate-400">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-slate-500">{dateStr}</span>
                     <span aria-hidden="true">·</span>

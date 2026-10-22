@@ -93,7 +93,7 @@ function MarketBottomNav() {
                 className={clsx(
                   "mb-0.5 rounded-xl p-1.5 transition-all duration-300",
                   item.active
-                    ? "bg-primary/20 text-primary border border-primary/30 shadow-sm shadow-primary/30 scale-105"
+                    ? "bg-gradient-to-r from-indigo-500/20 to-purple-500/20 text-indigo-400 border border-indigo-400/30 shadow-[0_0_12px_rgba(99,102,241,0.35)] scale-105"
                     : "text-slate-400 group-hover:text-slate-200"
                 )}
               >
@@ -102,7 +102,7 @@ function MarketBottomNav() {
               <span
                 className={clsx(
                   "max-w-full truncate text-[11px] leading-tight tracking-tight transition-colors",
-                  item.active ? "text-white font-semibold" : "text-slate-400"
+                  item.active ? "text-white font-extrabold" : "text-slate-400"
                 )}
               >
                 {item.label}
