@@ -1,8 +1,10 @@
 "use client";
 
 import React, { useState, useEffect, useMemo } from "react";
-import { getMarketCategories, getMarketProducts } from "@/lib/api/market";
-import { MarketCategory, MarketProduct } from "@/types/market";
+import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
+import { getCustomerWallet, getMarketCategories, getMarketProducts } from "@/lib/api/market";
+import { CustomerWalletInfo, MarketCategory, MarketProduct } from "@/types/market";
 import { useTelegram } from "@/context/TelegramContext";
 import { ProductDrawer } from "@/components/market/ProductDrawer";
 import { CheckoutModal } from "@/components/market/CheckoutModal";
@@ -14,6 +16,7 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  ChevronRight,
   RotateCcw,
   Search,
   ShoppingBag,
@@ -35,6 +38,12 @@ export default function MarketHomePage() {
     formatPrice,
     isReady,
   } = useTelegram();
+
+  const { data: wallet } = useQuery<CustomerWalletInfo>({
+    queryKey: ["market", "wallet"],
+    queryFn: getCustomerWallet,
+    enabled: isReady,
+  });
 
   const [categories, setCategories] = useState<MarketCategory[]>([]);
   const [products, setProducts] = useState<MarketProduct[]>([]);
@@ -289,6 +298,16 @@ export default function MarketHomePage() {
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          <Link
+            href="/market/wallet"
+            onClick={() => haptic.selection()}
+            aria-label={isRTL ? "المحفظة والرصيد" : "Wallet and Balance"}
+            className="flex h-8 items-center gap-1.5 rounded-full border border-white/10 bg-[#161a29] px-3 font-mono text-xs font-bold text-white transition-all hover:bg-white/[0.1] hover:border-white/20 active:scale-95 shadow-sm"
+          >
+            <span className="text-sm">👛</span>
+            <span className="tabular-nums tracking-tight">{formatPrice(wallet?.balance ?? 0)}</span>
+          </Link>
+
           <button
             type="button"
             onClick={() => {
@@ -428,7 +447,7 @@ export default function MarketHomePage() {
         <section
           aria-roledescription="carousel"
           aria-label={t("featured_products")}
-          className="relative min-h-[224px] sm:min-h-[232px] w-full overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-[#121829] via-[#090d18] to-[#04060b] shadow-[0_12px_36px_rgba(0,0,0,0.6),inset_0_1px_1px_rgba(255,255,255,0.12)]"
+          className="relative h-48 sm:h-52 w-full overflow-hidden rounded-[26px] border border-white/10 bg-black shadow-[0_12px_36px_rgba(0,0,0,0.6)]"
           onMouseEnter={() => {
             if (typeof window !== "undefined" && window.matchMedia?.("(hover: hover)").matches) {
               setIsPaused(true);
@@ -453,7 +472,7 @@ export default function MarketHomePage() {
                 inert={!isCurrent}
                 aria-hidden={!isCurrent}
                 className={clsx(
-                  "absolute inset-0 flex items-center justify-between gap-3 p-4 sm:p-5 transition-all duration-500 ease-out",
+                  "absolute inset-0 transition-all duration-500 ease-out",
                   isCurrent
                     ? "z-10 translate-x-0 opacity-100"
                     : index < activeSlide
@@ -461,6 +480,20 @@ export default function MarketHomePage() {
                       : "pointer-events-none z-0 translate-x-full opacity-0"
                 )}
               >
+                {/* Full cover artwork background (Verifier Bot style) */}
+                <ProductCoverImage
+                  src={getProductCoverUrl(product)}
+                  alt={product.display_name}
+                  label={product.display_name}
+                  loading={isCurrent ? "eager" : "lazy"}
+                  className="absolute inset-0 h-full w-full"
+                  imageClassName="h-full w-full object-cover"
+                />
+
+                {/* Smooth cinematic dark gradients ensuring 100% text legibility */}
+                <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/50 to-black/10 pointer-events-none" />
+                <div className="absolute inset-0 bg-gradient-to-r from-black/90 via-black/40 to-transparent pointer-events-none" />
+
                 {/* Full-card click target */}
                 <button
                   type="button"
@@ -470,96 +503,43 @@ export default function MarketHomePage() {
                   className="absolute inset-0 z-10 cursor-pointer"
                 />
 
-                {/* Left Column: Clean Typography, Badges, Price, and Action */}
-                <div className="relative z-20 flex flex-1 flex-col justify-between h-full min-w-0 pe-1">
-                  <div className="space-y-1 sm:space-y-1.5">
-                    {/* Glowing Today's Pick Badge */}
-                    <div className="flex items-center gap-2">
-                      <span className="inline-flex items-center gap-1 rounded-full border border-indigo-400/30 bg-indigo-500/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-indigo-300 backdrop-blur-md shadow-[0_0_12px_rgba(99,102,241,0.25)]">
-                        <Sparkles className="h-3 w-3 text-indigo-400 animate-pulse" aria-hidden="true" />
-                        {t("todays_pick")}
-                      </span>
-                    </div>
-
-                    {/* Product Title (high contrast, zero watermark clash!) */}
-                    <h2 className="line-clamp-2 text-sm sm:text-base font-extrabold leading-tight sm:leading-snug text-white">
+                {/* Bottom row: Today's Pick micro-title & product name on left, Buy now pill button on right */}
+                <div className="absolute bottom-0 inset-x-0 z-20 flex items-end justify-between gap-3 p-4 sm:p-5">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <span className="block text-[11px] font-extrabold uppercase tracking-widest text-sky-400">
+                      {t("todays_pick")}
+                    </span>
+                    <h2 className="line-clamp-2 text-base sm:text-lg font-extrabold leading-tight text-white drop-shadow-md">
                       {product.display_name}
                     </h2>
-
-                    {/* Delivery & Duration Tag */}
-                    <p className="flex items-center gap-1.5 text-2xs font-semibold text-indigo-300/90">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
-                      {product.duration ||
-                        (product.is_team_invite ? t("team_invite") : t("instant_delivery"))}
-                    </p>
-
-                    {/* Price Row */}
-                    <div className="flex flex-wrap items-baseline gap-1.5 pt-0.5">
-                      <span className="text-base sm:text-lg font-black tabular-nums text-white">
-                        {formatPrice(product.price, product.price_usdt)}
-                      </span>
-                      {product.original_price && parseFloat(product.original_price) > 0 && (
-                        <span className="text-2xs font-normal tabular-nums text-slate-500 line-through">
-                          {formatPrice(product.original_price)}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Bottom Row: Stock status & Action CTA */}
-                  <div className="flex flex-wrap items-center gap-2 pt-1.5">
-                    {!inStock ? (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-2xs font-semibold text-rose-300 backdrop-blur-md">
-                        <span className="h-1.5 w-1.5 rounded-full bg-rose-400" aria-hidden="true" />
-                        {t("out_of_stock")}
-                      </span>
-                    ) : product.available_quantity <= 10 ? (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-2xs font-semibold text-amber-300 backdrop-blur-md">
-                        <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" aria-hidden="true" />
-                        {product.available_quantity} {isRTL ? "متبقي" : "left"}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-2xs font-semibold text-emerald-300 backdrop-blur-md">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
-                        {product.available_quantity} {isRTL ? "متوفر" : "in stock"}
-                      </span>
+                    {product.duration && (
+                      <p className="text-2xs font-semibold text-slate-300">
+                        {product.duration}
+                      </p>
                     )}
-
-                    <button
-                      type="button"
-                      onClick={() => handleOpenProduct(product)}
-                      className="inline-flex h-8 items-center gap-1 rounded-xl bg-gradient-to-r from-indigo-500 via-indigo-600 to-purple-600 hover:from-indigo-400 hover:to-purple-500 px-3 text-xs font-bold text-white shadow-[0_4px_14px_rgba(99,102,241,0.35)] transition-all active:scale-95"
-                    >
-                      {t("view_deal")}
-                      <NextArrow className="h-3 w-3" aria-hidden="true" />
-                    </button>
                   </div>
-                </div>
 
-                {/* Right Column: Floating 3D Artwork Showcase Tile (21st.dev style) */}
-                <div className="relative shrink-0 w-24 sm:w-28 aspect-square self-center z-10">
-                  <div className="absolute inset-0 rounded-2xl bg-gradient-to-tr from-indigo-500/25 via-purple-500/25 to-pink-500/15 blur-xl scale-95 pointer-events-none" />
-                  <div className="relative h-full w-full rounded-2xl border border-white/15 bg-slate-900/80 p-1.5 backdrop-blur-md shadow-[0_8px_20px_rgba(0,0,0,0.5),inset_0_1px_1px_rgba(255,255,255,0.2)] flex items-center justify-center">
-                    <ProductCoverImage
-                      src={getProductCoverUrl(product)}
-                      alt={product.display_name}
-                      label={product.display_name}
-                      loading={isCurrent ? "eager" : "lazy"}
-                      className="h-full w-full rounded-xl overflow-hidden"
-                      imageClassName="h-full w-full object-cover"
-                    />
-                  </div>
+                  {/* Vibrant blue "Buy now · price" pill button (Verifier Bot signature) */}
+                  <button
+                    type="button"
+                    onClick={() => handleOpenProduct(product)}
+                    className="shrink-0 rounded-full bg-[#007aff] hover:bg-[#0069d9] active:scale-95 px-4 py-2 sm:px-5 sm:py-2.5 text-xs sm:text-sm font-bold text-white shadow-lg shadow-[#007aff]/35 transition-all whitespace-nowrap"
+                  >
+                    {!inStock
+                      ? t("out_of_stock")
+                      : `${isRTL ? "شراء الآن" : "Buy now"} · ${formatPrice(product.price, product.price_usdt)}`}
+                  </button>
                 </div>
               </div>
             );
           })}
 
-          {/* 21st.dev Continuous Segmented Indicators (NO PAUSE BUTTON) */}
+          {/* Segmented Indicators in top-right corner (Verifier Bot style) */}
           {featuredProducts.length > 1 && (
             <div
               role="tablist"
               aria-label={t("featured_products")}
-              className="absolute end-3.5 top-3.5 z-30 flex items-center gap-1.5 rounded-full border border-white/15 bg-black/50 backdrop-blur-md px-2.5 py-1 shadow-sm"
+              className="absolute end-3.5 top-3.5 z-30 flex items-center gap-1.5 rounded-full border border-white/15 bg-black/40 backdrop-blur-md px-2.5 py-1 shadow-sm"
             >
               {featuredProducts.map((_, dotIndex) => (
                 <button
@@ -579,8 +559,8 @@ export default function MarketHomePage() {
                     className={clsx(
                       "h-1.5 rounded-full transition-all duration-500 ease-out",
                       dotIndex === activeSlide
-                        ? "w-4 bg-gradient-to-r from-indigo-400 to-purple-400 shadow-[0_0_8px_rgba(99,102,241,0.8)]"
-                        : "w-1.5 bg-white/25 hover:bg-white/40"
+                        ? "w-4 bg-blue-500 shadow-[0_0_8px_rgba(59,130,246,0.8)]"
+                        : "w-1.5 bg-white/40 hover:bg-white/60"
                     )}
                   />
                 </button>
@@ -590,13 +570,10 @@ export default function MarketHomePage() {
         </section>
       )}
 
-      <div className="flex items-center justify-between gap-3 pt-1">
-        <h2 className="text-base sm:text-lg font-extrabold tracking-tight text-white">
+      <div className="py-2 text-center">
+        <h2 className="text-2xl sm:text-3xl font-serif italic tracking-wide text-white/95">
           {isRTL ? "جميع المنتجات" : "All products"}
         </h2>
-        <span className="shrink-0 rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-0.5 text-2xs font-semibold text-slate-400">
-          {productCount}
-        </span>
       </div>
 
       {loading ? (
@@ -607,15 +584,16 @@ export default function MarketHomePage() {
               <div
                 key={index}
                 aria-hidden="true"
-                className="animate-pulse overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.03]"
+                className="animate-pulse overflow-hidden rounded-[22px] border border-white/[0.07] bg-[#121622]"
               >
-                <div className="h-26 bg-slate-800/60 sm:h-30" />
-                <div className="space-y-2 p-2.5 sm:p-3">
+                <div className="h-32 sm:h-36 bg-[#181d2c]/80" />
+                <div className="space-y-2 p-3 sm:p-3.5">
                   <div className="h-2.5 w-2/3 rounded bg-slate-800" />
-                  <div className="h-3 w-full rounded bg-slate-800" />
-                  <div className="h-3 w-4/5 rounded bg-slate-800" />
-                  <div className="h-7 border-t border-white/[0.06] pt-2">
-                    <div className="h-3 w-1/2 rounded bg-slate-800" />
+                  <div className="h-3.5 w-full rounded bg-slate-800" />
+                  <div className="h-3.5 w-4/5 rounded bg-slate-800" />
+                  <div className="flex items-center justify-between border-t border-white/[0.05] pt-2">
+                    <div className="h-4 w-1/3 rounded bg-[#1e293b]" />
+                    <div className="h-4 w-1/4 rounded-full bg-[#1e293b]" />
                   </div>
                 </div>
               </div>
@@ -672,58 +650,59 @@ export default function MarketHomePage() {
                 type="button"
                 onClick={() => handleOpenProduct(product)}
                 aria-haspopup="dialog"
-                className="group flex w-full flex-col justify-between overflow-hidden rounded-2xl border border-white/[0.08] bg-gradient-to-b from-[#111728]/85 via-[#0a0e19]/90 to-[#05070e]/95 backdrop-blur-xl shadow-[0_8px_24px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.06)] text-start transition-all duration-300 hover:border-indigo-500/40 hover:shadow-[0_12px_32px_rgba(99,102,241,0.2)] active:scale-[0.98]"
+                className="group flex w-full flex-col justify-between overflow-hidden rounded-[22px] border border-white/[0.07] bg-[#121622] shadow-lg shadow-black/40 text-start transition-all duration-300 hover:border-white/20 active:scale-[0.98]"
               >
-                <div className="relative h-28 w-full overflow-hidden rounded-t-2xl bg-slate-950/80 sm:h-32">
+                <div className="relative h-32 sm:h-36 w-full overflow-hidden rounded-t-[22px] bg-[#181d2c] flex items-center justify-center">
                   <ProductCoverImage
                     src={getProductCoverUrl(product)}
                     alt={product.display_name}
                     label={product.display_name}
                     className="h-full w-full"
-                    imageClassName="transition-transform duration-500 ease-out group-hover:scale-105"
+                    imageClassName="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-105"
                   />
-                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0a0e19] via-transparent to-black/30" />
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#121622] via-transparent to-black/20" />
 
-                  {product.is_featured && (
-                    <div className="absolute start-2 top-2 z-10">
-                      <span className="inline-flex items-center gap-0.5 rounded-md bg-gradient-to-r from-amber-500 to-amber-600 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950 shadow-sm">
-                        <Sparkles className="h-3 w-3" aria-hidden="true" />
-                        {t("hot")}
+                  {/* Badges on image top-left (Verifier Bot style) */}
+                  <div className="absolute start-2 top-2 z-10 flex flex-wrap items-center gap-1">
+                    {product.is_featured && (
+                      <span className="inline-flex items-center gap-0.5 rounded-full bg-[#eb3d3d] px-2.5 py-0.5 text-[10px] font-black text-white shadow-sm">
+                        ✦ {t("hot")}
                       </span>
-                    </div>
-                  )}
-
-                  <div className="absolute end-2 top-2 z-10">
+                    )}
                     <span
                       title={isInvite ? t("team_invite") : t("instant_delivery")}
-                      className={clsx(
-                        "rounded-full px-2 py-0.5 text-[10px] font-bold backdrop-blur-md border border-white/15",
-                        isInvite ? "bg-amber-600/90 text-white" : "bg-primary/90 text-white"
-                      )}
+                      className="inline-flex items-center gap-0.5 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white shadow-sm"
                     >
-                      {isInvite ? (isRTL ? "دعوة" : "Invite") : isRTL ? "فوري" : "Instant"}
+                      ✓ {isInvite ? (isRTL ? "دعوة" : "Invite") : isRTL ? "فوري" : "Instant"}
+                    </span>
+                  </div>
+
+                  {/* Subtle circular chevron button in top-right corner (Verifier Bot style) */}
+                  <div className="absolute end-2 top-2 z-10">
+                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-black/40 backdrop-blur-md text-white/70 shadow-sm transition-transform duration-200 group-hover:translate-x-0.5">
+                      <ChevronRight className={clsx("h-3.5 w-3.5", isRTL && "rotate-180")} aria-hidden="true" />
                     </span>
                   </div>
                 </div>
 
-                <div className="flex flex-1 flex-col justify-between space-y-2 p-2.5 sm:p-3">
+                <div className="flex flex-1 flex-col justify-between space-y-2 p-3 sm:p-3.5">
                   <div className="space-y-1">
-                    <p className="truncate text-[10px] font-bold tracking-wider uppercase bg-gradient-to-r from-indigo-400 to-purple-400 bg-clip-text text-transparent">
+                    <p className="truncate text-[10px] font-bold tracking-wider uppercase text-zinc-400">
                       {product.category_name || t("all_categories")}
                       {product.duration ? ` · ${product.duration}` : ""}
                     </p>
-                    <h3 className="line-clamp-2 min-h-[2.25rem] text-xs sm:text-sm font-bold leading-snug text-white transition-colors group-hover:text-indigo-300">
+                    <h3 className="line-clamp-2 min-h-[2.4rem] text-xs sm:text-sm font-bold leading-snug text-white transition-colors group-hover:text-blue-300">
                       {product.display_name}
                     </h3>
                   </div>
 
-                  <div className="flex flex-wrap items-end justify-between gap-1 border-t border-white/[0.06] pt-2">
+                  <div className="flex items-end justify-between gap-1 border-t border-white/[0.05] pt-2">
                     <div className="flex shrink-0 flex-wrap items-baseline gap-1">
-                      <span className="text-sm sm:text-base font-extrabold tabular-nums text-white">
+                      <span className="text-base sm:text-lg font-black tabular-nums tracking-tight text-[#2f80ed]">
                         {formatPrice(product.price, product.price_usdt)}
                       </span>
                       {product.original_price && parseFloat(product.original_price) > 0 && (
-                        <span className="text-2xs tabular-nums text-slate-500 line-through">
+                        <span className="text-2xs tabular-nums text-zinc-500 line-through">
                           {formatPrice(product.original_price)}
                         </span>
                       )}
@@ -731,19 +710,19 @@ export default function MarketHomePage() {
 
                     <div className="shrink-0">
                       {!product.in_stock || product.available_quantity <= 0 ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/25 bg-rose-500/10 px-2 py-0.5 text-2xs font-semibold text-rose-300">
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 px-2.5 py-0.5 text-2xs font-bold text-rose-300">
                           <span className="h-1.5 w-1.5 rounded-full bg-rose-400" aria-hidden="true" />
                           {t("out_of_stock")}
                         </span>
                       ) : product.available_quantity <= 10 ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-2xs font-semibold text-amber-300">
-                          <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#23385e] bg-[#162238] px-2.5 py-0.5 text-2xs font-bold text-[#4a9eff]">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#3b82f6]" aria-hidden="true" />
                           {product.available_quantity} {isRTL ? "متبقي" : "left"}
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-2xs font-semibold text-emerald-300">
-                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
-                          {product.available_quantity} {isRTL ? "متوفر" : "in stock"}
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#23385e] bg-[#162238] px-2.5 py-0.5 text-2xs font-bold text-[#4a9eff]">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#3b82f6]" aria-hidden="true" />
+                          {isRTL ? "متوفر" : "in stock"}
                         </span>
                       )}
                     </div>
