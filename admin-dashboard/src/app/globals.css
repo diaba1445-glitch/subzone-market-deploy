@@ -5,9 +5,9 @@
   --color-primary: #6366f1;
   --color-primary-hover: #4f46e5;
   --color-primary-foreground: #ffffff;
-  --color-surface: #0e1320;
-  --color-surface-raised: #121a2a;
-  --color-border-subtle: #1e293b;
+  --color-surface: #0b0f19;
+  --color-surface-raised: #111726;
+  --color-border-subtle: rgba(255, 255, 255, 0.08);
 
   /* Supported extra-small breakpoint (used by the storefront + checkout) */
   --breakpoint-xs: 30rem;
@@ -24,10 +24,10 @@
 }
 
 :root {
-  --background: #07090e;
+  --background: #06080d;
   --foreground: #f8fafc;
-  --card-bg: rgba(13, 17, 27, 0.7);
-  --border-subtle: rgba(255, 255, 255, 0.07);
+  --card-bg: rgba(14, 19, 32, 0.72);
+  --border-subtle: rgba(255, 255, 255, 0.08);
   color-scheme: dark;
 }
 
@@ -38,8 +38,11 @@ html {
 body {
   background-color: var(--background);
   background-image:
-    radial-gradient(ellipse 80% 50% at 50% -20%, rgba(99, 102, 241, 0.08), transparent 70%),
-    radial-gradient(ellipse 60% 40% at 100% 100%, rgba(99, 102, 241, 0.035), transparent 60%);
+    radial-gradient(circle 700px at 50% -120px, rgba(99, 102, 241, 0.16), transparent 70%),
+    radial-gradient(circle 500px at 100% 15%, rgba(139, 92, 246, 0.09), transparent 60%),
+    radial-gradient(circle 600px at 0% 70%, rgba(59, 130, 246, 0.07), transparent 60%),
+    radial-gradient(circle 500px at 70% 110%, rgba(99, 102, 241, 0.08), transparent 70%);
+  background-attachment: fixed;
   color: var(--foreground);
   font-family: var(--font-sans);
   min-height: 100vh;

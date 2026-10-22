@@ -227,11 +227,11 @@ export function ProductDrawer({
         onClick={(event) => event.stopPropagation()}
         style={{ maxHeight: "92dvh" }}
         className={clsx(
-          "flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-t-[24px] border-t border-slate-800/90 bg-[#0d111b] shadow-2xl outline-none sm:rounded-[20px] sm:border",
+          "flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-t-[28px] border-t border-white/[0.12] bg-[#090d16] shadow-2xl outline-none sm:rounded-[24px] sm:border sm:border-white/[0.12]",
           isClosing ? "animate-drawer-out" : "animate-drawer-in"
         )}
       >
-        <header className="flex items-start justify-between gap-3 border-b border-slate-800/80 p-4">
+        <header className="flex items-start justify-between gap-3 border-b border-white/[0.08] bg-[#0b0f1a]/80 backdrop-blur-md p-4">
           <div className="min-w-0 flex-1">
             <h2
               id={titleId}
@@ -249,13 +249,13 @@ export function ProductDrawer({
                 </span>
               )}
               {product.duration && (
-                <span className="inline-flex items-center gap-1 text-2xs text-slate-400">
+                <span className="inline-flex items-center gap-1 text-2xs font-medium text-indigo-300">
                   <Clock className="h-3 w-3" />
                   {product.duration}
                 </span>
               )}
             </div>
-            <p className="mt-1 truncate text-2xs text-slate-500">
+            <p className="mt-1 truncate text-2xs font-semibold uppercase tracking-wider text-slate-400">
               {product.category_name || t("market_title")}
             </p>
           </div>
@@ -263,7 +263,7 @@ export function ProductDrawer({
             type="button"
             onClick={handleClose}
             aria-label={t("close")}
-            className="-me-1 -mt-1 flex min-h-11 min-w-11 items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
+            className="-me-1 -mt-1 flex h-9 w-9 items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-white/[0.08] hover:text-white"
           >
             <X className="h-5 w-5" />
           </button>
@@ -275,16 +275,16 @@ export function ProductDrawer({
             alt={product.display_name}
             label={product.display_name}
             loading="eager"
-            className="h-32 w-full rounded-2xl border border-slate-800/80"
+            className="h-28 sm:h-32 w-full rounded-2xl border border-white/[0.08]"
           />
 
           <div className="flex flex-wrap items-center gap-2">
             <span
               className={clsx(
-                "inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-2xs font-medium",
+                "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-2xs font-semibold backdrop-blur-md",
                 isInvite
-                  ? "border-amber-500/20 bg-amber-500/10 text-amber-300"
-                  : "border-emerald-500/20 bg-emerald-500/10 text-emerald-300"
+                  ? "border-amber-500/30 bg-amber-500/15 text-amber-300"
+                  : "border-primary/30 bg-primary/15 text-indigo-300"
               )}
             >
               {isInvite ? <Users className="h-3.5 w-3.5" /> : <Zap className="h-3.5 w-3.5" />}
@@ -292,10 +292,10 @@ export function ProductDrawer({
             </span>
             <span
               className={clsx(
-                "inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-2xs font-medium",
+                "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-2xs font-semibold backdrop-blur-md",
                 inStock
-                  ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-300"
-                  : "border-rose-500/20 bg-rose-500/10 text-rose-300"
+                  ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+                  : "border-rose-500/30 bg-rose-500/15 text-rose-300"
               )}
             >
               <span
@@ -320,7 +320,7 @@ export function ProductDrawer({
           {product.description && <ProductDescription rawDescription={product.description} />}
 
           {details?.required_inputs && details.required_inputs.length > 0 && (
-            <section className="space-y-3 rounded-2xl border border-slate-800/80 bg-slate-900/40 p-3.5">
+            <section className="space-y-3 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-3.5 backdrop-blur-md">
               {details.required_inputs.map((req) => {
                 const fieldId = `required-${req.field}`;
                 const value = inputs[req.field] || "";
@@ -347,10 +347,10 @@ export function ProductDrawer({
                       aria-invalid={Boolean(error)}
                       aria-describedby={error ? `${fieldId}-error` : undefined}
                       className={clsx(
-                        "min-h-11 w-full rounded-xl border bg-slate-950/80 px-3.5 py-2.5 text-base text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 sm:text-sm",
+                        "h-11 w-full rounded-xl border bg-white/[0.04] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2",
                         error
                           ? "border-rose-500 focus:ring-rose-500/40"
-                          : "border-slate-700 focus:border-primary focus:ring-primary/30"
+                          : "border-white/[0.08] focus:border-primary focus:ring-primary/30"
                       )}
                     />
                     {req.description && (
@@ -372,9 +372,9 @@ export function ProductDrawer({
             </section>
           )}
 
-          <section className="rounded-2xl border border-slate-800/80 bg-slate-900/40">
+          <section className="rounded-2xl border border-white/[0.08] bg-white/[0.03] backdrop-blur-md">
             <div className="flex items-center justify-between gap-3 p-3.5">
-              <span id="drawer-quantity" className="text-sm font-medium text-slate-200">
+              <span id="drawer-quantity" className="text-sm font-semibold text-slate-200">
                 {t("quantity_label")}
               </span>
               <div
@@ -390,13 +390,13 @@ export function ProductDrawer({
                   }}
                   disabled={quantity <= 1}
                   aria-label={t("decrease_quantity")}
-                  className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-800 text-slate-200 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-30"
+                  className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.06] text-slate-200 transition-colors hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-30"
                 >
                   <Minus className="h-4 w-4" />
                 </button>
                 <span
                   aria-live="polite"
-                  className="w-6 text-center text-base font-bold text-white"
+                  className="w-6 text-center text-sm font-bold text-white tabular-nums"
                 >
                   {quantity}
                 </span>
@@ -408,20 +408,20 @@ export function ProductDrawer({
                   }}
                   disabled={quantity >= maxQuantity}
                   aria-label={t("increase_quantity")}
-                  className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-800 text-slate-200 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-30"
+                  className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.06] text-slate-200 transition-colors hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-30"
                 >
                   <Plus className="h-4 w-4" />
                 </button>
               </div>
             </div>
 
-            <div className="space-y-2 border-t border-slate-800/80 p-3.5">
-              <label htmlFor="drawer-promo" className="block text-xs font-medium text-slate-300">
+            <div className="space-y-2 border-t border-white/[0.06] p-3.5">
+              <label htmlFor="drawer-promo" className="block text-xs font-semibold text-slate-300">
                 {t("promocode_label")}
               </label>
               <div className="flex gap-2">
                 <div className="relative min-w-0 flex-1">
-                  <Tag className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                  <Tag className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   <input
                     id="drawer-promo"
                     type="text"
@@ -430,14 +430,14 @@ export function ProductDrawer({
                     placeholder={t("promocode_placeholder")}
                     value={promoCode}
                     onChange={(event) => setPromoCode(event.target.value.toUpperCase())}
-                    className="min-h-11 w-full rounded-xl border border-slate-700 bg-slate-950/80 py-2 pe-3 ps-9 font-mono text-base uppercase tracking-wider text-white placeholder:normal-case placeholder:tracking-normal placeholder:text-slate-500 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30 sm:text-sm"
+                    className="h-10 w-full rounded-xl border border-white/[0.08] bg-white/[0.04] py-2 pe-3 ps-9 font-mono text-sm uppercase tracking-wider text-white placeholder:normal-case placeholder:tracking-normal placeholder:text-slate-500 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30"
                   />
                 </div>
                 <button
                   type="button"
                   onClick={handleApplyPromo}
                   disabled={validatingPromo || !promoCode.trim()}
-                  className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-slate-800 px-4 text-xs font-semibold text-white transition-colors hover:bg-slate-700 disabled:opacity-40"
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.08] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-white/[0.12] disabled:opacity-40"
                 >
                   {validatingPromo ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -449,7 +449,7 @@ export function ProductDrawer({
               {appliedPromo && (
                 <div
                   role="status"
-                  className="flex items-start gap-1.5 rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-2 text-2xs text-emerald-300"
+                  className="flex items-start gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/10 p-2 text-2xs text-emerald-300"
                 >
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>
@@ -460,7 +460,7 @@ export function ProductDrawer({
               {promoError && (
                 <div
                   role="alert"
-                  className="flex items-start gap-1.5 rounded-lg border border-rose-500/20 bg-rose-500/10 p-2 text-2xs text-rose-300"
+                  className="flex items-start gap-1.5 rounded-lg border border-rose-500/25 bg-rose-500/10 p-2 text-2xs text-rose-300"
                 >
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>{promoError}</span>
@@ -468,7 +468,7 @@ export function ProductDrawer({
               )}
             </div>
 
-            <div className="space-y-1.5 border-t border-slate-800/80 p-3.5 text-xs text-slate-400">
+            <div className="space-y-1.5 border-t border-white/[0.06] p-3.5 text-xs text-slate-400">
               {product.original_price && parseFloat(product.original_price) > 0 && (
                 <div className="flex justify-between gap-3">
                   <span>{t("original_price")}</span>
@@ -496,16 +496,16 @@ export function ProductDrawer({
           </section>
         </div>
 
-        <footer className="safe-area-bottom border-t border-slate-800/80 bg-[#0d111b] p-4">
+        <footer className="safe-area-bottom border-t border-white/[0.08] bg-[#070a12]/95 backdrop-blur-xl p-4">
           <div className="mb-3 flex items-center justify-between gap-3">
-            <span className="text-xs font-medium text-slate-400">{t("total_amount")}</span>
-            <span className="text-xl font-extrabold text-white">{formatPrice(total, totalUsdt)}</span>
+            <span className="text-xs font-semibold text-slate-400">{t("total_amount")}</span>
+            <span className="text-xl font-extrabold text-white tabular-nums">{formatPrice(total, totalUsdt)}</span>
           </div>
           <button
             type="button"
             disabled={!inStock}
             onClick={handleProceed}
-            className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-bold text-primary-foreground transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-primary to-primary-hover px-4 text-sm font-bold text-white shadow-lg shadow-primary/25 transition-all hover:shadow-primary/40 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <span>{!inStock ? t("out_of_stock") : t("proceed_to_payment")}</span>
             {inStock && <NextArrow className="h-4 w-4" aria-hidden="true" />}
@@ -514,7 +514,7 @@ export function ProductDrawer({
             <button
               type="button"
               onClick={() => openTelegramLink(supportUrl)}
-              className="mt-1 flex min-h-11 w-full items-center justify-center text-xs font-medium text-slate-400 transition-colors hover:text-white"
+              className="mt-1 flex h-9 w-full items-center justify-center text-xs font-medium text-slate-400 transition-colors hover:text-white"
             >
               {t("need_help")}
             </button>
