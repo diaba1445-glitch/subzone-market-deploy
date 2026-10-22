@@ -342,39 +342,12 @@ export default function MarketHomePage() {
         </div>
       </header>
 
-      <div className="relative">
-        <label htmlFor="catalog-search" className="sr-only">
-          {t("search")}
-        </label>
-        <Search
-          className="pointer-events-none absolute start-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-          aria-hidden="true"
-        />
-        <input
-          id="catalog-search"
-          type="search"
-          value={searchQuery}
-          onChange={(event) => setSearchQuery(event.target.value)}
-          placeholder={t("search_placeholder")}
-          className="h-11 w-full rounded-2xl border border-white/[0.08] bg-white/[0.03] backdrop-blur-xl py-2.5 pe-11 ps-10 text-sm text-white placeholder:text-slate-400 focus:border-primary/60 focus:bg-white/[0.06] focus:outline-none focus:ring-4 focus:ring-primary/15 transition-all shadow-inner shadow-black/20"
-        />
-        {searchQuery && (
-          <button
-            type="button"
-            onClick={() => setSearchQuery("")}
-            aria-label={t("clear_search")}
-            className="absolute end-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-sm text-slate-400 transition-colors hover:text-white"
-          >
-            ✕
-          </button>
-        )}
-      </div>
-
-      <div className="relative">
+      {/* Categories & Compact Search Row */}
+      <div className="flex items-center gap-1.5">
         <div
           role="group"
           aria-label={isRTL ? "تصفية حسب القسم" : "Filter by category"}
-          className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1 text-xs font-medium"
+          className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5 text-xs font-medium"
         >
           <button
             type="button"
@@ -437,10 +410,45 @@ export default function MarketHomePage() {
             );
           })}
         </div>
+
+        {/* Compact Search Box Placed in Category Row */}
         <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 end-0 w-8 bg-gradient-to-l from-[#06080d] to-transparent"
-        />
+          className={clsx(
+            "relative shrink-0 transition-all duration-300",
+            searchQuery
+              ? "w-40 sm:w-52"
+              : "w-28 sm:w-36 focus-within:w-40 sm:focus-within:w-52"
+          )}
+        >
+          <label htmlFor="catalog-search" className="sr-only">
+            {isRTL ? "بحث" : "Search"}
+          </label>
+          <Search
+            className="pointer-events-none absolute start-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+            aria-hidden="true"
+          />
+          <input
+            id="catalog-search"
+            type="search"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            placeholder={isRTL ? "بحث..." : "Search..."}
+            className="h-9 w-full rounded-xl border border-white/[0.08] bg-white/[0.04] backdrop-blur-md py-1.5 pe-7 ps-8 text-xs text-white placeholder:text-slate-400 focus:border-blue-500/60 focus:bg-white/[0.08] focus:outline-none focus:ring-2 focus:ring-blue-500/20 transition-all shadow-sm"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                haptic.selection();
+                setSearchQuery("");
+              }}
+              aria-label={isRTL ? "مسح البحث" : "Clear search"}
+              className="absolute end-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-xs text-slate-400 transition-colors hover:text-white"
+            >
+              ✕
+            </button>
+          )}
+        </div>
       </div>
 
       {!searchQuery && selectedCategory === null && featuredProducts.length > 0 && (
