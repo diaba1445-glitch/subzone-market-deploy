@@ -451,13 +451,34 @@ def authenticate_telegram_customer(
         token=token,
     )
 
+def _resolve_market_display_fx(db: Session, settings: Settings) -> tuple[Decimal, str]:
+    pricing_svc = PricingSettingsService(db)
+    effective_fx = pricing_svc.get_effective_fx_rate(settings)
+    row = pricing_svc.get_current()
+    rate_mode = (row.rate_mode if row else "MANUAL").upper()
+
+    if rate_mode == "AUTO_LIVE" and effective_fx is None:
+        try:
+            from .services.exchange_rate_service import ExchangeRateService
+            ExchangeRateService(db, settings).refresh_live_rate("system")
+            effective_fx = pricing_svc.get_effective_fx_rate(settings)
+            row = pricing_svc.get_current()
+        except Exception as exc:
+            logger.warning("on_demand_fx_refresh_failed: %s", exc)
+
+        if effective_fx is None and row and row.live_usd_to_egp_rate is not None:
+            effective_fx = money(row.live_usd_to_egp_rate + (row.admin_spread_egp or Decimal("0.00")))
+
+    display_fx = effective_fx or (row.live_usd_to_egp_rate if row and row.live_usd_to_egp_rate else Decimal("50.00"))
+    return display_fx, rate_mode
+
 
 @router.get("/config", response_model=MarketConfigResponse)
 def get_market_config(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> MarketConfigResponse:
-    """Public marketplace configuration and available mobile wallet methods."""
+    """Public store configuration endpoint for the Telegram Mini App."""
     wallets = [
         {
             "id": "vf_cash",
@@ -492,58 +513,6 @@ def get_market_config(
                 "color": "#0088cc",
                 "badge": "USDT",
             }
-        )
-
-def _resolve_market_display_fx(db: Session, settings: Settings) -> tuple[Decimal, str]:
-    pricing_svc = PricingSettingsService(db)
-    effective_fx = pricing_svc.get_effective_fx_rate(settings)
-    row = pricing_svc.get_current()
-    rate_mode = (row.rate_mode if row else "MANUAL").upper()
-
-    if rate_mode == "AUTO_LIVE" and effective_fx is None:
-        try:
-            from .services.exchange_rate_service import ExchangeRateService
-            ExchangeRateService(db, settings).refresh_live_rate("system")
-            effective_fx = pricing_svc.get_effective_fx_rate(settings)
-            row = pricing_svc.get_current()
-        except Exception as exc:
-            logger.warning("on_demand_fx_refresh_failed: %s", exc)
-
-        if effective_fx is None and row and row.live_usd_to_egp_rate is not None:
-            effective_fx = money(row.live_usd_to_egp_rate + (row.admin_spread_egp or Decimal("0.00")))
-
-    display_fx = effective_fx or (row.live_usd_to_egp_rate if row and row.live_usd_to_egp_rate else Decimal("50.00"))
-    return display_fx, rate_mode
-
-
-@router.get("/config", response_model=MarketConfigResponse)
-def get_market_config(
-    db: Session = Depends(get_db),
-    settings: Settings = Depends(get_settings),
-) -> MarketConfigResponse:
-    """Public store configuration endpoint for the Telegram Mini App."""
-    wallets = []
-    for code, info in EGYPTIAN_WALLETS.items():
-        wallets.append(
-            MarketWalletConfig(
-                code=code,
-                name=info["name"],
-                name_ar=info["name_ar"],
-                color=info["color"],
-                badge=info["badge"],
-            )
-        )
-
-    cb_enabled = bool(settings.cryptobot_enabled and settings.cryptobot_is_configured())
-    if cb_enabled:
-        wallets.append(
-            MarketWalletConfig(
-                code="cryptobot",
-                name="CryptoBot (USDT)",
-                name_ar="كريبتو بوت (USDT)",
-                color="#0088cc",
-                badge="USDT",
-            )
         )
 
     display_fx, rate_mode = _resolve_market_display_fx(db, settings)

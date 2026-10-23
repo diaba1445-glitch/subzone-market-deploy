@@ -274,6 +274,10 @@ def test_market_config_endpoint(client):
     assert data["currency"] == "EGP"
     assert len(data["wallets"]) == 3
     assert any(w["id"] == "vf_cash" for w in data["wallets"])
+    assert "effective_usd_to_egp_rate" in data
+    assert "rate_mode" in data
+    for w in data["wallets"]:
+        assert "id" in w and "name" in w and "color" in w
 
 
 def test_market_categories_endpoint(client):

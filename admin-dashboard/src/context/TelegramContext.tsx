@@ -31,6 +31,7 @@ interface TelegramContextValue {
   setCurrency: (currency: Currency) => void;
   formatPrice: (egpAmount: number | string | null | undefined, usdtAmount?: number | string | null) => string;
   marketConfig: MarketConfig | null;
+  refreshMarketConfig?: () => Promise<void>;
   isRTL: boolean;
   t: (key: string, defaultText?: string) => string;
   haptic: {
@@ -579,6 +580,15 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
   });
   const [marketConfig, setMarketConfig] = useState<MarketConfig | null>(null);
 
+  const refreshMarketConfig = useCallback(async () => {
+    try {
+      const cfg = await getMarketConfig();
+      setMarketConfig(cfg);
+    } catch (err) {
+      console.warn("Market config load failed:", err);
+    }
+  }, []);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
 
@@ -780,6 +790,7 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
         setCurrency,
         formatPrice,
         marketConfig,
+        refreshMarketConfig,
         isRTL,
         t,
         haptic,

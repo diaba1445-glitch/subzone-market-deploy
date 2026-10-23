@@ -46,6 +46,7 @@ export default function MarketWalletPage() {
     setCurrency,
     formatPrice,
     marketConfig,
+    refreshMarketConfig,
   } = useTelegram();
   const queryClient = useQueryClient();
   const [isWithdrawalModalOpen, setIsWithdrawalModalOpen] = useState(false);
@@ -64,9 +65,12 @@ export default function MarketWalletPage() {
     if (walletRefreshing) return;
     setWalletRefreshing(true);
     haptic.impact("light");
-    await queryClient.invalidateQueries({ queryKey: ["market", "wallet"] });
-    await queryClient.invalidateQueries({ queryKey: ["market", "deposits"] });
-    await queryClient.invalidateQueries({ queryKey: ["market", "withdrawals"] });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["market", "wallet"] }),
+      queryClient.invalidateQueries({ queryKey: ["market", "deposits"] }),
+      queryClient.invalidateQueries({ queryKey: ["market", "withdrawals"] }),
+      refreshMarketConfig?.(),
+    ]);
     setWalletRefreshing(false);
   };
 
