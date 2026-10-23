@@ -494,10 +494,59 @@ def get_market_config(
             }
         )
 
+def _resolve_market_display_fx(db: Session, settings: Settings) -> tuple[Decimal, str]:
     pricing_svc = PricingSettingsService(db)
     effective_fx = pricing_svc.get_effective_fx_rate(settings)
     row = pricing_svc.get_current()
     rate_mode = (row.rate_mode if row else "MANUAL").upper()
+
+    if rate_mode == "AUTO_LIVE" and effective_fx is None:
+        try:
+            from .services.exchange_rate_service import ExchangeRateService
+            ExchangeRateService(db, settings).refresh_live_rate("system")
+            effective_fx = pricing_svc.get_effective_fx_rate(settings)
+            row = pricing_svc.get_current()
+        except Exception as exc:
+            logger.warning("on_demand_fx_refresh_failed: %s", exc)
+
+        if effective_fx is None and row and row.live_usd_to_egp_rate is not None:
+            effective_fx = money(row.live_usd_to_egp_rate + (row.admin_spread_egp or Decimal("0.00")))
+
+    display_fx = effective_fx or (row.live_usd_to_egp_rate if row and row.live_usd_to_egp_rate else Decimal("50.00"))
+    return display_fx, rate_mode
+
+
+@router.get("/config", response_model=MarketConfigResponse)
+def get_market_config(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> MarketConfigResponse:
+    """Public store configuration endpoint for the Telegram Mini App."""
+    wallets = []
+    for code, info in EGYPTIAN_WALLETS.items():
+        wallets.append(
+            MarketWalletConfig(
+                code=code,
+                name=info["name"],
+                name_ar=info["name_ar"],
+                color=info["color"],
+                badge=info["badge"],
+            )
+        )
+
+    cb_enabled = bool(settings.cryptobot_enabled and settings.cryptobot_is_configured())
+    if cb_enabled:
+        wallets.append(
+            MarketWalletConfig(
+                code="cryptobot",
+                name="CryptoBot (USDT)",
+                name_ar="كريبتو بوت (USDT)",
+                color="#0088cc",
+                badge="USDT",
+            )
+        )
+
+    display_fx, rate_mode = _resolve_market_display_fx(db, settings)
 
     support_handle = (settings.support_username or "").strip().lstrip("@")
     support_url = f"https://t.me/{support_handle}" if support_handle else ""
@@ -510,7 +559,7 @@ def get_market_config(
         support_url=support_url,
         miniapp_url=settings.get_effective_miniapp_url(),
         wallets=wallets,
-        effective_usd_to_egp_rate=effective_fx or Decimal("50.00"),
+        effective_usd_to_egp_rate=display_fx,
         rate_mode=rate_mode,
         cryptobot_enabled=cb_enabled,
     )
@@ -594,8 +643,7 @@ def get_market_products(
 
     # Pre-fetch effective capacity (supplier + financial) for all products
     capacities = effective_svc.get_effective_capacities(products) if products else {}
-    pricing_svc = PricingSettingsService(db)
-    effective_fx = pricing_svc.get_effective_fx_rate(settings)
+    display_fx, _ = _resolve_market_display_fx(db, settings)
 
     results = []
     for p in products:
@@ -604,7 +652,6 @@ def get_market_products(
         avail_qty = cap.effective_quantity if cap else (10 if in_stock else 0)
         effective_price = resolve_final_price(p)
 
-        display_fx = effective_fx or Decimal("50.00")
         if p.manual_usdt_price is not None and p.manual_usdt_price > Decimal("0"):
             price_usdt = money(p.manual_usdt_price)
         elif display_fx is not None and display_fx > Decimal("0"):
@@ -713,9 +760,7 @@ def get_market_product_details(
 
     instructions = meta.get("instructions") or meta.get("activation_instructions")
 
-    pricing_svc = PricingSettingsService(db)
-    effective_fx = pricing_svc.get_effective_fx_rate(settings)
-    display_fx = effective_fx or Decimal("50.00")
+    display_fx, _ = _resolve_market_display_fx(db, settings)
     if product.manual_usdt_price is not None and product.manual_usdt_price > Decimal("0"):
         price_usdt = money(product.manual_usdt_price)
     elif display_fx is not None and display_fx > Decimal("0"):

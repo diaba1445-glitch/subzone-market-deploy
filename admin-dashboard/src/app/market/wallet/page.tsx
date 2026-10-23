@@ -6,15 +6,11 @@ import {
   Wallet,
   ArrowDownToLine,
   ArrowUpToLine,
-  ShieldCheck,
-  History,
   Lock,
   Sparkles,
   TrendingUp,
-  Loader2,
   ChevronLeft,
   ChevronRight,
-  ArrowUpRight,
   ArrowDownLeft,
   Clock,
   RefreshCw,
@@ -24,13 +20,11 @@ import { useTelegram } from "@/context/TelegramContext";
 import { getIntlLocale } from "@/lib/intl";
 import {
   getCustomerWallet,
-  getCustomerWalletHistory,
   getCustomerWithdrawals,
   getCustomerDeposits,
 } from "@/lib/api/market";
 import {
   CustomerWalletInfo,
-  CustomerWalletHistoryResponse,
   CustomerWithdrawalsResponse,
   CustomerWithdrawalItem,
   CustomerDepositsResponse,
@@ -42,7 +36,17 @@ import { ActiveWithdrawalCard } from "@/components/market/ActiveWithdrawalCard";
 import { CustomerWithdrawalHistory } from "@/components/market/CustomerWithdrawalHistory";
 
 export default function MarketWalletPage() {
-  const { t, isRTL, haptic, isReady, lang } = useTelegram();
+  const {
+    t,
+    isRTL,
+    haptic,
+    isReady,
+    lang,
+    currency,
+    setCurrency,
+    formatPrice,
+    marketConfig,
+  } = useTelegram();
   const queryClient = useQueryClient();
   const [isWithdrawalModalOpen, setIsWithdrawalModalOpen] = useState(false);
   const [isDepositModalOpen, setIsDepositModalOpen] = useState(false);
@@ -51,6 +55,10 @@ export default function MarketWalletPage() {
   const [activeTab, setActiveTab] = useState<"withdrawals" | "deposits">("withdrawals");
   const [depositCooldown, setDepositCooldown] = useState<number>(0);
   const [walletRefreshing, setWalletRefreshing] = useState(false);
+
+  const fxRate = marketConfig?.effective_usd_to_egp_rate
+    ? Number(marketConfig.effective_usd_to_egp_rate)
+    : 0;
 
   const handleWalletRefresh = async () => {
     if (walletRefreshing) return;
@@ -76,8 +84,12 @@ export default function MarketWalletPage() {
 
   // Authoritative server cooldown synchronization
   useEffect(() => {
-    if (wallet?.deposit_cooldown_remaining_seconds !== undefined) {
-      setDepositCooldown(wallet.deposit_cooldown_remaining_seconds);
+    const remaining = wallet?.deposit_cooldown_remaining_seconds;
+    if (remaining !== undefined && remaining > 0) {
+      const timer = setTimeout(() => {
+        setDepositCooldown(remaining);
+      }, 0);
+      return () => clearTimeout(timer);
     }
   }, [wallet?.deposit_cooldown_remaining_seconds]);
 
@@ -181,9 +193,22 @@ export default function MarketWalletPage() {
             </div>
             <span>{isRTL ? "محفظة سب زون الرقمية" : "SubZone Digital Wallet"}</span>
           </div>
-          <span className="rounded-full border border-indigo-400/30 bg-indigo-500/15 px-2.5 py-0.5 font-mono text-2xs font-bold text-indigo-300">
-            {wallet?.currency ?? "EGP"}
-          </span>
+          <button
+            type="button"
+            onClick={() => {
+              haptic.selection();
+              setCurrency(currency === "EGP" ? "USD" : "EGP");
+            }}
+            aria-label={
+              currency === "EGP"
+                ? isRTL ? "التبديل إلى الدولار" : "Switch to USD"
+                : isRTL ? "التبديل إلى الجنيه المصري" : "Switch to EGP"
+            }
+            className="flex h-7 items-center gap-1.5 rounded-full border border-indigo-400/30 bg-indigo-500/15 px-3 font-mono text-2xs font-bold text-indigo-300 transition-all hover:bg-indigo-500/25 hover:border-indigo-400/50 active:scale-95 shadow-sm"
+          >
+            <span>{currency}</span>
+            <span className="text-[10px] text-indigo-400/70">⇄ {currency === "EGP" ? "USD" : "EGP"}</span>
+          </button>
         </div>
 
         <div className="relative z-10 my-5 flex flex-col items-center justify-center space-y-1.5 text-center">
@@ -196,20 +221,48 @@ export default function MarketWalletPage() {
               aria-busy={walletLoading}
               className="text-4xl font-extrabold tracking-tight text-white tabular-nums sm:text-5xl"
             >
-              {walletLoading ? "…" : walletError ? "—" : formatAmount(availableBalance)}
+              {walletLoading
+                ? "…"
+                : walletError
+                ? "—"
+                : currency === "USD"
+                ? formatPrice(availableBalance)
+                : formatAmount(availableBalance)}
             </span>
             <span className="text-base font-bold text-slate-400 sm:text-lg">
-              {wallet?.currency ?? "EGP"}
+              {currency === "USD" ? "USD" : (wallet?.currency ?? "EGP")}
             </span>
           </div>
+
+          {/* Secondary Currency Equivalent Display */}
+          {!walletLoading && !walletError && availableBalance > 0 && (
+            <div className="text-xs font-medium text-slate-400 flex items-center justify-center gap-1 pt-0.5">
+              <span>≈</span>
+              {currency === "USD" ? (
+                <span className="tabular-nums font-semibold text-slate-300">
+                  {formatAmount(availableBalance)} {wallet?.currency ?? "EGP"}
+                </span>
+              ) : (
+                <span className="tabular-nums font-semibold text-indigo-300">
+                  {formatPrice(availableBalance)}
+                </span>
+              )}
+              {fxRate > 0 && (
+                <span className="text-[10px] text-slate-500 ps-1 font-mono">
+                  (1 USD = {fxRate.toFixed(2)} EGP)
+                </span>
+              )}
+            </div>
+          )}
 
           {lockedBalance > 0 && (
             <div className="flex items-center justify-center gap-1 pt-1 text-xs text-amber-400">
               <Lock className="h-3.5 w-3.5" aria-hidden="true" />
               <span>
                 {isRTL
-                  ? `محجوز لطلبات السحب: ${formatAmount(lockedBalance)} ج.م`
-                  : `Locked in withdrawals: ${formatAmount(lockedBalance)} EGP`}
+                  ? `محجوز لطلبات السحب: ${currency === "USD" ? formatPrice(lockedBalance) : `${formatAmount(lockedBalance)} ج.م`}`
+                  : `Locked in withdrawals: ${currency === "USD" ? formatPrice(lockedBalance) : `${formatAmount(lockedBalance)} EGP`}`}
+                {currency === "USD" && ` (${formatAmount(lockedBalance)} EGP)`}
               </span>
             </div>
           )}
@@ -265,8 +318,8 @@ export default function MarketWalletPage() {
                   : "Withdrawal in Progress"
                 : availableBalance < 50
                 ? isRTL
-                  ? "الحد الأدنى 50 ج.م"
-                  : "Min. 50 EGP"
+                  ? `الحد الأدنى ${currency === "USD" ? formatPrice(50) : "50 ج.م"}`
+                  : `Min. ${currency === "USD" ? formatPrice(50) : "50 EGP"}`
                 : isRTL
                 ? "طلب سحب الأرباح"
                 : "Withdraw Funds"}
@@ -283,8 +336,15 @@ export default function MarketWalletPage() {
             <div>
               <span className="block text-2xs text-slate-400">{isRTL ? "إجمالي الأرباح" : "Total earned"}</span>
               <span className="font-bold tabular-nums text-emerald-400">
-                {formatAmount(Number(wallet?.total_earned ?? 0))} EGP
+                {currency === "USD"
+                  ? formatPrice(Number(wallet?.total_earned ?? 0))
+                  : `${formatAmount(Number(wallet?.total_earned ?? 0))} EGP`}
               </span>
+              {currency === "USD" && (
+                <span className="block text-[10px] text-slate-400 tabular-nums">
+                  {formatAmount(Number(wallet?.total_earned ?? 0))} EGP
+                </span>
+              )}
             </div>
           </div>
 
@@ -295,8 +355,15 @@ export default function MarketWalletPage() {
             <div>
               <span className="block text-2xs text-slate-400">{isRTL ? "إجمالي المشتريات" : "Total spent"}</span>
               <span className="font-bold tabular-nums text-slate-300">
-                {formatAmount(Number(wallet?.total_spent ?? 0))} EGP
+                {currency === "USD"
+                  ? formatPrice(Number(wallet?.total_spent ?? 0))
+                  : `${formatAmount(Number(wallet?.total_spent ?? 0))} EGP`}
               </span>
+              {currency === "USD" && (
+                <span className="block text-[10px] text-slate-400 tabular-nums">
+                  {formatAmount(Number(wallet?.total_spent ?? 0))} EGP
+                </span>
+              )}
             </div>
           </div>
         </div>

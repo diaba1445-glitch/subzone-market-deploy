@@ -196,6 +196,7 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
     # After a successful sync, last_sync = now, so the interval resets to
     # catalog_sync_seconds from that point forward.
     last_sync = loop.time() - float(settings.catalog_sync_seconds)
+    last_fx_sync = 0.0
     while not stop_event.is_set():
         now = loop.time()
         if now - last_sync >= settings.catalog_sync_seconds:
@@ -626,6 +627,34 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
             logger.exception("referral_competition_lifecycle_sync_failed")
         finally:
             db.close()
+
+        # ---- Live Exchange Rate (FX) Sync Worker ----
+        # In AUTO_LIVE mode, periodically refreshes the live USD/EGP rate if missing or older than 1 hour.
+        # Checks every 15 minutes (900 seconds) without blocking other background tasks.
+        if now - last_fx_sync >= 900.0:
+            last_fx_sync = now
+            db = SessionLocal()
+            try:
+                from .services.pricing_settings_service import PricingSettingsService
+                from .services.exchange_rate_service import ExchangeRateService
+                ps = PricingSettingsService(db)
+                row = ps.get_current()
+                if row and (row.rate_mode or "").upper() == "AUTO_LIVE":
+                    from datetime import UTC, datetime as _dt
+                    now_utc = _dt.now(UTC)
+                    updated_at = row.live_rate_updated_at
+                    if updated_at:
+                        updated_utc = updated_at if updated_at.tzinfo else updated_at.replace(tzinfo=UTC)
+                        age = (now_utc - updated_utc).total_seconds()
+                    else:
+                        age = 999999
+                    if age >= 3600 or row.live_usd_to_egp_rate is None:
+                        ExchangeRateService(db, settings).refresh_live_rate("system")
+                        logger.info("periodic_fx_sync: live exchange rate refreshed successfully")
+            except Exception:
+                logger.exception("periodic_fx_sync_failed")
+            finally:
+                db.close()
 
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=settings.fulfillment_poll_seconds)
