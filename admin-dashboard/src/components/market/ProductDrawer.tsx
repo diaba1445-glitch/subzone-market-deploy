@@ -290,24 +290,39 @@ export function ProductDrawer({
               {isInvite ? <Users className="h-3.5 w-3.5" /> : <Zap className="h-3.5 w-3.5" />}
               {isInvite ? t("team_invite") : t("instant_delivery")}
             </span>
-            <span
-              className={clsx(
-                "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-2xs font-semibold backdrop-blur-md",
-                inStock
-                  ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
-                  : "border-rose-500/30 bg-rose-500/15 text-rose-300"
-              )}
-            >
-              <span
-                className={clsx("h-1.5 w-1.5 rounded-full", inStock ? "bg-emerald-400" : "bg-rose-400")}
-                aria-hidden="true"
-              />
-              {!inStock
-                ? t("out_of_stock")
-                : product.available_quantity <= 10
-                  ? `${product.available_quantity} ${isRTL ? "متبقي" : "left"}`
-                  : `${product.available_quantity} ${isRTL ? "متوفر" : "in stock"}`}
-            </span>
+            {(() => {
+              const qty = product.available_quantity ?? 0;
+              if (!inStock || qty <= 0) {
+                return (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/15 px-2.5 py-1 text-2xs font-semibold text-rose-300 backdrop-blur-md">
+                    <span className="h-1.5 w-1.5 rounded-full bg-rose-400" aria-hidden="true" />
+                    {t("out_of_stock")}
+                  </span>
+                );
+              }
+              if (qty <= 5) {
+                return (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/15 px-2.5 py-1 text-2xs font-semibold text-amber-300 backdrop-blur-md">
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" aria-hidden="true" />
+                    {qty} {isRTL ? "متبقي" : "left"}
+                  </span>
+                );
+              }
+              if (qty <= 15) {
+                return (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/15 px-2.5 py-1 text-2xs font-semibold text-[#4a9eff] backdrop-blur-md">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#3b82f6]" aria-hidden="true" />
+                    {qty} {isRTL ? "متبقي" : "left"}
+                  </span>
+                );
+              }
+              return (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-1 text-2xs font-semibold text-emerald-300 backdrop-blur-md">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                  {qty} {isRTL ? "متوفر" : "stock"}
+                </span>
+              );
+            })()}
           </div>
 
           {loadingDetails && (

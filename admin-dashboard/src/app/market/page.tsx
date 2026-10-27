@@ -511,6 +511,43 @@ export default function MarketHomePage() {
                   className="absolute inset-0 z-10 cursor-pointer"
                 />
 
+                {/* Top-left Live Stock Badge (Verifier Bot style) */}
+                <div className="absolute start-3.5 top-3.5 z-20 pointer-events-none">
+                  {(() => {
+                    const qty = product.available_quantity ?? 0;
+                    if (!inStock || qty <= 0) {
+                      return (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-black/50 backdrop-blur-md px-2.5 py-1 text-2xs font-bold text-rose-300 shadow-sm transition-all">
+                          <span className="h-1.5 w-1.5 rounded-full bg-rose-400" aria-hidden="true" />
+                          {t("out_of_stock")}
+                        </span>
+                      );
+                    }
+                    if (qty <= 5) {
+                      return (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-black/50 backdrop-blur-md px-2.5 py-1 text-2xs font-bold text-amber-300 shadow-sm transition-all">
+                          <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" aria-hidden="true" />
+                          {qty} {isRTL ? "متبقي" : "left"}
+                        </span>
+                      );
+                    }
+                    if (qty <= 15) {
+                      return (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-black/50 backdrop-blur-md px-2.5 py-1 text-2xs font-bold text-[#4a9eff] shadow-sm transition-all">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#3b82f6]" aria-hidden="true" />
+                          {qty} {isRTL ? "متبقي" : "left"}
+                        </span>
+                      );
+                    }
+                    return (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-black/50 backdrop-blur-md px-2.5 py-1 text-2xs font-bold text-emerald-300 shadow-sm transition-all">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                        {qty} {isRTL ? "متوفر" : "stock"}
+                      </span>
+                    );
+                  })()}
+                </div>
+
                 {/* Bottom row: Today's Pick micro-title & product name on left, Buy now pill button on right */}
                 <div className="absolute bottom-0 inset-x-0 z-20 flex items-end justify-between gap-3 p-4 sm:p-5">
                   <div className="min-w-0 flex-1 space-y-1">
@@ -717,22 +754,39 @@ export default function MarketHomePage() {
                     </div>
 
                     <div className="shrink-0">
-                      {!product.in_stock || product.available_quantity <= 0 ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-2xs font-bold text-rose-300">
-                          <span className="h-1.5 w-1.5 rounded-full bg-rose-400" aria-hidden="true" />
-                          {t("out_of_stock")}
-                        </span>
-                      ) : product.available_quantity <= 10 ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-[#23385e] bg-[#162238] px-2 py-0.5 text-2xs font-bold text-[#4a9eff]">
-                          <span className="h-1.5 w-1.5 rounded-full bg-[#3b82f6]" aria-hidden="true" />
-                          {product.available_quantity} {isRTL ? "متبقي" : "left"}
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-[#23385e] bg-[#162238] px-2 py-0.5 text-2xs font-bold text-[#4a9eff]">
-                          <span className="h-1.5 w-1.5 rounded-full bg-[#3b82f6]" aria-hidden="true" />
-                          {product.available_quantity} {isRTL ? "متوفر" : "stock"}
-                        </span>
-                      )}
+                      {(() => {
+                        const qty = product.available_quantity ?? 0;
+                        if (!product.in_stock || qty <= 0) {
+                          return (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-2xs font-bold text-rose-300">
+                              <span className="h-1.5 w-1.5 rounded-full bg-rose-400" aria-hidden="true" />
+                              {t("out_of_stock")}
+                            </span>
+                          );
+                        }
+                        if (qty <= 5) {
+                          return (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-2xs font-bold text-amber-300">
+                              <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" aria-hidden="true" />
+                              {qty} {isRTL ? "متبقي" : "left"}
+                            </span>
+                          );
+                        }
+                        if (qty <= 15) {
+                          return (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-2xs font-bold text-[#4a9eff]">
+                              <span className="h-1.5 w-1.5 rounded-full bg-[#3b82f6]" aria-hidden="true" />
+                              {qty} {isRTL ? "متبقي" : "left"}
+                            </span>
+                          );
+                        }
+                        return (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-2xs font-bold text-emerald-300">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                            {qty} {isRTL ? "متوفر" : "stock"}
+                          </span>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>

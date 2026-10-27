@@ -298,7 +298,7 @@ export function TodaysPickManagerModal({
                           return (
                             <span className="inline-flex items-center gap-1.5 text-[10px] text-emerald-300 bg-black/60 backdrop-blur-md px-2.5 py-1 rounded-full border border-emerald-500/30 font-semibold shadow-sm">
                               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                              <span>{qty} in stock</span>
+                              <span>{qty} stock</span>
                             </span>
                           );
                         })()}
