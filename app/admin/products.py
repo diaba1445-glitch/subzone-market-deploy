@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
+from ..security import extract_client_ip as _get_client_ip
 from ..admin_dependencies import get_current_admin
 from ..config import Settings, get_settings
 from ..db import get_db
@@ -47,11 +48,6 @@ _SORT_FIELDS: dict[str, object] = {
 }
 
 
-def _get_client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
 
 
 def _extract_stock(product: Product) -> int | None:

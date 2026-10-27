@@ -121,6 +121,10 @@ def _payment_webhook(request: Request, db: Session) -> dict:
         # Signature header is absent but secret key is configured — reject.
         logger.warning("webhook_missing_signature: x-sha7nawy-signature-256 header absent but secret key is configured")
         raise HTTPException(status_code=401, detail="Missing webhook signature")
+    else:
+        # No secret and no signature: nothing to verify against, so fail closed.
+        logger.error("webhook_unverifiable: payment_gateway_secret_key is not set")
+        raise HTTPException(status_code=503, detail="Webhook verification is not configured")
     try:
         payload = request.state.webhook_payload
         sender = None

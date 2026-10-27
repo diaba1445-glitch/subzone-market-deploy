@@ -197,7 +197,11 @@ def get_current_customer(
                 return user
 
     # 3. Development / Test mock bypass (only if bot token not set or non-prod)
-    if x_dev_telegram_user_id and (not settings.telegram_bot_token or settings.auto_create_tables):
+    if (
+        x_dev_telegram_user_id
+        and not settings.is_production()
+        and (not settings.telegram_bot_token or settings.auto_create_tables)
+    ):
         try:
             tg_id = int(x_dev_telegram_user_id)
             user = db.scalar(select(User).where(User.telegram_user_id == tg_id))

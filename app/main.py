@@ -39,7 +39,8 @@ from .config import get_settings
 from .db import SessionLocal, create_all_tables
 from .jobs import run_periodic_jobs
 from .logging_config import configure_logging
-from .security import RateLimiter
+from .security import RateLimiter, extract_client_ip
+from .services.customer_auth import get_token_secret, verify_customer_session_token
 from .services.admin_auth import bootstrap_admin_user
 from .support_bot import SupportPollingWorker
 from .telegram import TelegramPollingWorker, configure_bot_commands
@@ -219,29 +220,20 @@ market_ip_rate_limiter = RateLimiter(settings.market_ip_rate_limit_requests, set
 from .customer_api import luck_play_rate_limiter
 
 
-def _extract_client_ip(request: Request) -> str:
-    """Return the real client IP from X-Forwarded-For, falling back to connection host."""
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    if request.client:
-        return request.client.host
-    return "unknown"
+_extract_client_ip = extract_client_ip
 
 
 def _extract_customer_key(request: Request) -> str | None:
     """Return a rate-limit key derived from the customer's JWT token if present.
 
-    The token is opaque from the middleware's perspective — we do NOT decode or
-    validate it here (that is the route's responsibility). We use it only as a
-    stable per-customer identity for rate limiting purposes.
+    Only a token with a valid signature counts as a customer identity.
     """
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
-        token = auth[7:].strip()
-        if token:
-            # Use the first 32 chars as a compact key — avoids storing full JWTs in memory
-            return f"mkt:{token[:32]}"
+        payload = verify_customer_session_token(auth[7:].strip(), get_token_secret(settings))
+        # Unverified tokens get no key: otherwise random tokens mint unlimited buckets.
+        if payload:
+            return f"mkt:{payload.get('uid')}"
     return None
 
 
@@ -263,6 +255,10 @@ async def request_rate_limit(request: Request, call_next):
     elif path.startswith("/api/v1/admin/") or path.startswith("/api/admin/"):
         if not admin_api_rate_limiter.allow(f"admin:{client_ip}"):
             return JSONResponse(status_code=429, content={"detail": "Admin rate limit exceeded"})
+
+    # --- Static product images: a market page loads dozens at once ---
+    elif path.startswith("/uploads/"):
+        pass
 
     # --- Tier 3: Payment webhooks are signature-verified; skip rate limiting ---
     elif path in {

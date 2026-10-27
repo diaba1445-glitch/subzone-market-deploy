@@ -6,6 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
+from ..security import extract_client_ip as _get_client_ip
 from ..admin_dependencies import get_current_admin
 from ..db import get_db
 from ..models import AdminUser, CatalogChange, Product, Provider
@@ -23,11 +24,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/admin/catalog/changes", tags=["Admin Catalog Approvals"])
 
 
-def _get_client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
 
 
 def _enrich_change_response(ch: CatalogChange) -> CatalogChangeResponse:

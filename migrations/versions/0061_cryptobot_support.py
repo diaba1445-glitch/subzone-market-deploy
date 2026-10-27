@@ -41,35 +41,59 @@ branch_labels = None
 depends_on = None
 
 
+def _add_missing(batch_op, table: str, *columns: sa.Column) -> None:
+    # 0001 builds tables from the *current* models, so a fresh database already has these columns.
+    existing = {c["name"] for c in sa.inspect(op.get_bind()).get_columns(table)}
+    for col in columns:
+        if col.name not in existing:
+            batch_op.add_column(col)
+
+
 def upgrade() -> None:
     # 1. pricing_settings
     with op.batch_alter_table("pricing_settings") as batch_op:
-        batch_op.add_column(sa.Column("manual_usd_to_egp_rate", sa.Numeric(12, 2), nullable=True))
-        batch_op.add_column(sa.Column("live_usd_to_egp_rate", sa.Numeric(12, 2), nullable=True))
-        batch_op.add_column(sa.Column("rate_mode", sa.String(20), nullable=False, server_default="MANUAL"))
-        batch_op.add_column(sa.Column("admin_spread_egp", sa.Numeric(12, 2), nullable=False, server_default="0.00"))
-        batch_op.add_column(sa.Column("live_rate_updated_at", sa.DateTime(timezone=True), nullable=True))
-        batch_op.add_column(sa.Column("live_rate_source", sa.String(50), nullable=True))
+        _add_missing(
+            batch_op,
+            "pricing_settings",
+            sa.Column("manual_usd_to_egp_rate", sa.Numeric(12, 2), nullable=True),
+            sa.Column("live_usd_to_egp_rate", sa.Numeric(12, 2), nullable=True),
+            sa.Column("rate_mode", sa.String(20), nullable=False, server_default="MANUAL"),
+            sa.Column("admin_spread_egp", sa.Numeric(12, 2), nullable=False, server_default="0.00"),
+            sa.Column("live_rate_updated_at", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("live_rate_source", sa.String(50), nullable=True),
+        )
 
     # 2. products
     with op.batch_alter_table("products") as batch_op:
-        batch_op.add_column(sa.Column("manual_usdt_price", sa.Numeric(12, 2), nullable=True))
+        _add_missing(
+            batch_op,
+            "products",
+            sa.Column("manual_usdt_price", sa.Numeric(12, 2), nullable=True),
+        )
 
     # 3. payments
     with op.batch_alter_table("payments") as batch_op:
         batch_op.alter_column("wallet_number_last4", type_=sa.String(4), nullable=True)
-        batch_op.add_column(sa.Column("crypto_amount", sa.Numeric(12, 2), nullable=True))
-        batch_op.add_column(sa.Column("crypto_currency", sa.String(10), nullable=True))
-        batch_op.add_column(sa.Column("exchange_rate_snapshot", sa.Numeric(12, 2), nullable=True))
-        batch_op.add_column(sa.Column("rate_source", sa.String(32), nullable=True))
+        _add_missing(
+            batch_op,
+            "payments",
+            sa.Column("crypto_amount", sa.Numeric(12, 2), nullable=True),
+            sa.Column("crypto_currency", sa.String(10), nullable=True),
+            sa.Column("exchange_rate_snapshot", sa.Numeric(12, 2), nullable=True),
+            sa.Column("rate_source", sa.String(32), nullable=True),
+        )
 
     # 4. wallet_deposits
     with op.batch_alter_table("wallet_deposits") as batch_op:
         batch_op.alter_column("wallet_number_last4", type_=sa.String(4), nullable=True)
-        batch_op.add_column(sa.Column("deposit_amount_crypto", sa.Numeric(12, 2), nullable=True))
-        batch_op.add_column(sa.Column("crypto_asset", sa.String(10), nullable=True, server_default="USDT"))
-        batch_op.add_column(sa.Column("exchange_rate_snapshot", sa.Numeric(12, 2), nullable=True))
-        batch_op.add_column(sa.Column("rate_source", sa.String(32), nullable=True))
+        _add_missing(
+            batch_op,
+            "wallet_deposits",
+            sa.Column("deposit_amount_crypto", sa.Numeric(12, 2), nullable=True),
+            sa.Column("crypto_asset", sa.String(10), nullable=True, server_default="USDT"),
+            sa.Column("exchange_rate_snapshot", sa.Numeric(12, 2), nullable=True),
+            sa.Column("rate_source", sa.String(32), nullable=True),
+        )
         batch_op.drop_constraint("chk_deposit_wallet_method", type_="check")
         batch_op.create_check_constraint(
             "chk_deposit_wallet_method",

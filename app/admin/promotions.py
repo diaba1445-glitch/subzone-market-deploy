@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from ..security import extract_client_ip as _get_client_ip
 from ..admin_dependencies import get_current_admin
 from ..db import get_db
 from ..models import AdminUser
@@ -19,11 +20,6 @@ router = APIRouter(prefix="/api/v1/admin/promotions", tags=["Admin Promotions"])
 # A discount system would require a separate domain phase (BLOCKED — REQUIRES DOMAIN REFACTOR).
 
 
-def _get_client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
 
 
 class AdminPromotionsResponse(BaseModel):

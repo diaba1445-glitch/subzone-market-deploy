@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..security import extract_client_ip as _get_client_ip
 from ..admin_dependencies import get_current_admin, require_admin, require_superadmin
 from ..db import get_db
 from ..models import AdminUser, User, UserWallet, WithdrawalRequest, utc_now
@@ -40,11 +41,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/admin/withdrawals", tags=["Admin Withdrawals"])
 
 
-def _get_client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
 
 
 # ---------------------------------------------------------------------------

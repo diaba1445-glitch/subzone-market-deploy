@@ -6,9 +6,22 @@ import time
 from collections import defaultdict, deque
 from threading import Lock
 
-from fastapi import Header, HTTPException, status
+from fastapi import Header, HTTPException, Request, status
 
 from .config import get_settings
+
+
+def extract_client_ip(request: Request) -> str:
+    """Client IP as seen by our proxy.
+
+    The first X-Forwarded-For entry is client-supplied (spoofable); the last one is
+    appended by the proxy in front of us.
+    shortcut: assumes exactly one trusted proxy, count hops if another is added.
+    """
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[-1].strip()
+    return request.client.host if request.client else "unknown"
 
 
 def digest_webhook_payload(raw_body: bytes) -> str:
@@ -97,6 +110,6 @@ def admin_api_guard(
     supplied = x_admin_key or ""
     if authorization and authorization.lower().startswith("bearer "):
         supplied = authorization[7:].strip()
-    if not hmac.compare_digest(supplied, settings.admin_api_key):
+    if not hmac.compare_digest(supplied.encode(), settings.admin_api_key.encode()):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
 

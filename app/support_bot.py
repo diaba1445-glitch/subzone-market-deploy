@@ -941,13 +941,16 @@ class SupportPollingWorker:
                             update.get("update_id"),
                         )
             except SupportApiError as poll_exc:
-                logger.error(
+                # 409 = another instance polls the same token; retrying fast just fights it.
+                conflict = "Conflict" in str(poll_exc)
+                logger.log(
+                    logging.WARNING if conflict else logging.ERROR,
                     "support_polling_failed: exc_type=%s msg=%s",
                     type(poll_exc).__name__,
                     str(poll_exc)[:200],
-                    exc_info=True,
+                    exc_info=not conflict,
                 )
-                await asyncio.sleep(5)
+                await asyncio.sleep(60 if conflict else 5)
             except asyncio.CancelledError:
                 raise
             except Exception:

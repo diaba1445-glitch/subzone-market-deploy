@@ -46,6 +46,13 @@ from sqlalchemy.pool import StaticPool
 # ---------------------------------------------------------------------------
 
 PROJECT_ROOT = Path(__file__).parent.parent
+
+from alembic.config import Config as _AlembicConfig
+from alembic.script import ScriptDirectory as _ScriptDirectory
+
+HEAD_REVISION = _ScriptDirectory.from_config(
+    _AlembicConfig(str(PROJECT_ROOT / "alembic.ini"))
+).get_current_head()
 BOOTSTRAP_MODULE = PROJECT_ROOT / "scripts" / "widen_alembic_version.py"
 
 
@@ -217,8 +224,8 @@ class TestBootstrapSQLiteSmoke:
         )
         assert result3.returncode == 0
         output = result3.stdout + result3.stderr
-        assert "0060_referral_competition" in output, (
-            f"Expected HEAD (0060_referral_competition) in alembic current output:\n{output}"
+        assert HEAD_REVISION in output, (
+            f"Expected HEAD ({HEAD_REVISION}) in alembic current output:\n{output}"
         )
 
     def test_5_alembic_current_and_heads_are_consistent(self, tmp_path):
@@ -242,8 +249,8 @@ class TestBootstrapSQLiteSmoke:
         )
         assert result.returncode == 0
         output = result.stdout + result.stderr
-        assert "0060_referral_competition" in output, (
-            f"Expected single HEAD 0060_referral_competition:\n{output}"
+        assert HEAD_REVISION in output, (
+            f"Expected single HEAD {HEAD_REVISION}:\n{output}"
         )
 
 

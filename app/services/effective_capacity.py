@@ -262,7 +262,7 @@ class EffectiveCapacityService:
             effective_quantity = financial_capacity_units  # stock-unlimited → financial bounds it
 
         is_purchasable = effective_quantity > 0 and bool(
-            product.store_visible and product.is_active
+            (product.store_visible or is_child) and product.is_active
         )
 
         # Determine combined effective_reason

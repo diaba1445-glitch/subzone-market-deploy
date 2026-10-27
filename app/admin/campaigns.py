@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..security import extract_client_ip as _get_client_ip
 from ..admin_dependencies import get_current_admin
 from ..config import Settings, get_settings
 from ..db import get_db
@@ -49,11 +50,6 @@ from ..state_machine import (
 router = APIRouter(prefix="/api/v1/admin/campaigns", tags=["Admin Campaigns"])
 
 
-def _get_client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
 
 
 # ---------------------------------------------------------------------------

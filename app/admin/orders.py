@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from ..security import extract_client_ip as _get_client_ip
 from ..admin_dependencies import get_current_admin
 from ..db import get_db
 from ..models import AdminUser, AuditLog, Order, User
@@ -26,11 +27,6 @@ _ORDER_SORT_FIELDS: dict[str, object] = {
 }
 
 
-def _get_client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
 
 
 # ---------------------------------------------------------------------------
