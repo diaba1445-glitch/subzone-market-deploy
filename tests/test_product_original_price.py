@@ -182,3 +182,46 @@ def test_customer_market_api_original_price_and_invariants(db, settings):
 
     finally:
         app.dependency_overrides.clear()
+
+
+def test_admin_list_products_stock_override_frozen_dataclass_safety(db, settings):
+    """Test GET /api/v1/admin/products safely applies stock_override without FrozenInstanceError."""
+    admin = _create_mock_admin(db)
+    _create_mock_provider(db)
+
+    product = Product(
+        provider_id=1,
+        supplier_product_id="test-override-prod",
+        name="Test Overridden Stock Product",
+        supplier_cost=Decimal("0.50"),
+        customer_price=Decimal("1.00"),
+        currency="EGP",
+        availability=True,
+        store_visible=True,
+        is_active=True,
+        product_metadata={"stock_override": 15},
+    )
+    db.add(product)
+    db.commit()
+    db.refresh(product)
+
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_settings] = lambda: settings
+    from app.admin_dependencies import get_current_admin
+    app.dependency_overrides[get_current_admin] = lambda: admin
+
+    try:
+        client = TestClient(app, base_url="http://localhost:8000")
+        res = client.get("/api/v1/admin/products?page=1&page_size=100&sort_by=display_order&sort_dir=asc")
+        assert res.status_code == 200, res.text
+        data = res.json()
+        items = data["items"]
+        matching = [item for item in items if item["id"] == product.id]
+        assert len(matching) == 1
+        item_data = matching[0]
+        assert item_data["stock_override"] == 15
+        assert item_data["stock"] == 15
+        assert item_data["purchasable_quantity"] == 15
+    finally:
+        app.dependency_overrides.clear()
+

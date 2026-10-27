@@ -221,7 +221,7 @@ class ProdSellerProvider:
                 stock = 0
             available = bool(stock and stock > 0)
         else:
-            stock = 10 if in_stock else 0
+            stock = None if in_stock else 0
             available = in_stock
 
         requires_email = bool(item.get("requiresEmailActivation", False))

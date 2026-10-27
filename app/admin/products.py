@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import math
 import re
 from decimal import Decimal
@@ -100,10 +101,13 @@ def list_products(
             override_val = max(0, p.stock_override)
             cap = active_capacities.get(p.id)
             if cap:
-                cap.available_quantity = override_val
-                cap.supplier_stock = override_val
-                cap.supplier_available = override_val > 0
-                cap.is_purchasable = override_val > 0
+                active_capacities[p.id] = replace(
+                    cap,
+                    available_quantity=override_val,
+                    supplier_stock=override_val,
+                    supplier_available=override_val > 0,
+                    is_purchasable=override_val > 0,
+                )
             else:
                 active_capacities[p.id] = ProductCapacity(
                     product_id=p.id,

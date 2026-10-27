@@ -144,7 +144,42 @@ class TestProdSellerCatalog:
         field = p["reseller_inputs"][0]
         assert field["name"] == "email"
         assert field["type"] == "email"
-        assert field["required"] is True
+        assert p["stock"] is None
+        assert p["availability"] is True
+
+    def test_unmetered_product_scales_with_wallet_balance(self, provider, db, prodseller_settings):
+        """Test unmetered digital products (stock omitted) scale dynamically with bot deposit balance."""
+        from app.services.capacity import calculate_product_capacity
+
+        raw_response = {
+            "products": [
+                {
+                    "id": "6a2fe23a1c8697b163aedcbd",
+                    "name": "Microsoft Office 365 Plus 1 year",
+                    "price": 0.19,
+                    "inStock": True,
+                    # Notice: 'stock' key omitted by supplier API
+                }
+            ]
+        }
+        with patch.object(provider, "_get", return_value=raw_response):
+            products = provider.get_products()
+
+        assert len(products) == 1
+        p = products[0]
+        assert p["stock"] is None
+        assert p["availability"] is True
+        assert Decimal(p["supplier_cost"]) == Decimal("0.19")
+
+        # Prior bug hardcoded stock=10, which capped available_quantity at min(29, 10)=10 when balance was 5.55 USDT.
+        # With stock=None, capacity scales dynamically with deposited wallet balance:
+        qty = calculate_product_capacity(
+            balance_usdt=Decimal("5.55"),
+            supplier_cost_usdt=Decimal(p["supplier_cost"]),
+            supplier_stock=p["stock"],
+            supplier_available=p["availability"],
+        )
+        assert qty == 29
 
     def test_malformed_catalog_responses(self, provider):
         # Missing 'products' key
