@@ -705,7 +705,7 @@ export default function MarketHomePage() {
                   </div>
 
                   <div className="flex items-end justify-between gap-1 border-t border-white/[0.05] pt-2">
-                    <div className="flex shrink-0 flex-wrap items-baseline gap-1">
+                    <div className="flex min-w-0 flex-wrap items-baseline gap-1">
                       <span className="text-base sm:text-lg font-black tabular-nums tracking-tight text-[#2f80ed]">
                         {formatPrice(product.price, product.price_usdt)}
                       </span>
@@ -718,19 +718,19 @@ export default function MarketHomePage() {
 
                     <div className="shrink-0">
                       {!product.in_stock || product.available_quantity <= 0 ? (
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 px-2.5 py-0.5 text-2xs font-bold text-rose-300">
+                        <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-2xs font-bold text-rose-300">
                           <span className="h-1.5 w-1.5 rounded-full bg-rose-400" aria-hidden="true" />
                           {t("out_of_stock")}
                         </span>
                       ) : product.available_quantity <= 10 ? (
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#23385e] bg-[#162238] px-2.5 py-0.5 text-2xs font-bold text-[#4a9eff]">
+                        <span className="inline-flex items-center gap-1 rounded-full border border-[#23385e] bg-[#162238] px-2 py-0.5 text-2xs font-bold text-[#4a9eff]">
                           <span className="h-1.5 w-1.5 rounded-full bg-[#3b82f6]" aria-hidden="true" />
                           {product.available_quantity} {isRTL ? "متبقي" : "left"}
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#23385e] bg-[#162238] px-2.5 py-0.5 text-2xs font-bold text-[#4a9eff]">
+                        <span className="inline-flex items-center gap-1 rounded-full border border-[#23385e] bg-[#162238] px-2 py-0.5 text-2xs font-bold text-[#4a9eff]">
                           <span className="h-1.5 w-1.5 rounded-full bg-[#3b82f6]" aria-hidden="true" />
-                          {isRTL ? "متوفر" : "in stock"}
+                          {product.available_quantity} {isRTL ? "متوفر" : "stock"}
                         </span>
                       )}
                     </div>
