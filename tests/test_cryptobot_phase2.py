@@ -1367,3 +1367,32 @@ def test_order_checkout_manual_usdt_with_discount(db, cryptobot_settings):
 
 
 
+
+
+def test_webhook_missing_expected_crypto_amount_rejected(db, cryptobot_settings):
+    """A payment with no stored expected crypto amount must fail closed, not accept any paid amount."""
+    order, payment = seed_order_with_payment(db, cryptobot_settings, order_ref="ORD-NOAMT", gateway_ref="33333")
+    payment.crypto_amount = None
+    db.commit()
+
+    raw = json.dumps({
+        "update_id": 880,
+        "update_type": "invoice_paid",
+        "payload": {"invoice_id": 33333, "status": "paid", "asset": "USDT", "amount": "0.01",
+                    "payload": f"order:{order.internal_order_id}"},
+    }).encode("utf-8")
+    secret = hashlib.sha256(cryptobot_settings.cryptobot_api_token.encode("utf-8")).digest()
+    sig = hmac.new(secret, raw, hashlib.sha256).hexdigest()
+
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_settings] = lambda: cryptobot_settings
+    try:
+        resp = TestClient(app).post(
+            "/api/v1/webhooks/cryptobot", content=raw,
+            headers={"crypto-pay-api-signature": sig, "Content-Type": "application/json"},
+        )
+        assert resp.status_code == 400
+        db.refresh(order)
+        assert order.status != OrderStatus.FULFILLMENT_PENDING.value
+    finally:
+        app.dependency_overrides.clear()

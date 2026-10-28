@@ -376,6 +376,7 @@ class TestBackgroundJobsDependencyInjection:
         order = _make_order(db, user, prod, status="PAYMENT_PENDING")
         payment = db.scalar(select(Payment).where(Payment.order_id == order.id))
         payment.status = "PENDING"
+        payment.wallet_method = "vf_cash"
         db.commit()
 
         test_settings = Settings(
@@ -588,3 +589,70 @@ class TestAdminRetryAndDeduplication:
         # 2nd fulfill call on the already fulfilled order
         svc.fulfill_order(order.id)
         assert len(mock_tg_client.sent_messages) == 1  # No duplicate message sent
+
+
+class TestDeliveryPipelineHardening:
+    def _setup(self, db, tg_id):
+        prov = _make_provider(db)
+        order = _make_order(db, _make_user(db, tg_id), _make_product(db, prov))
+        db.commit()
+        return order
+
+    def _svc(self, db, supplier, notifications=None):
+        return FulfillmentService(db, supplier, Settings(app_env="test", database_url="sqlite://", min_profit=Decimal("0")), notifications)
+
+    def test_repeated_supplier_failure_parks_order_in_review(self, db):
+        order = self._setup(db, 710001)
+        supplier = MagicMock()
+        supplier.create_order.return_value = SupplierOrderResult(supplier_order_id="S1", status="FAILED", delivery_result=None, raw={})
+        supplier.get_order.return_value = SupplierOrderResult(supplier_order_id="S1", status="FAILED", delivery_result=None, raw={})
+        svc = self._svc(db, supplier)
+
+        svc.fulfill_order(order.id)
+        db.refresh(order)
+        assert order.status == OrderStatus.FULFILLMENT_PENDING.value
+        svc.fulfill_order(order.id)
+        svc.fulfill_order(order.id)
+        db.refresh(order)
+        assert order.status == OrderStatus.FULFILLMENT_REVIEW.value
+
+    def test_failed_delivery_message_is_retried_by_job(self, db):
+        from datetime import UTC, datetime, timedelta
+        from app.jobs import retry_failed_order_delivery_notifications
+        from app.models import NotificationDelivery
+
+        order = self._setup(db, 710003)
+        order.status = OrderStatus.FULFILLED.value
+        order.delivery_result = {"codes": ["RETRY-CODE-1"], "code_count": 1}
+        db.add(NotificationDelivery(
+            order_id=order.id, notification_type="ORDER_COMPLETED", channel="telegram",
+            recipient=str(order.user.telegram_user_id), status="FAILED", attempts=1, last_error="timeout",
+            created_at=datetime.now(UTC) - timedelta(minutes=5),
+        ))
+        db.commit()
+
+        tg = MockTelegramClient()
+        assert retry_failed_order_delivery_notifications(db, tg) == 1
+        assert "RETRY-CODE-1" in tg.sent_messages[0]["text"]
+        row = db.scalar(select(NotificationDelivery).where(NotificationDelivery.order_id == order.id))
+        assert row.status == "SENT"
+
+
+class TestPaymentPollSelection:
+    def test_only_recent_pending_sha7nawy_payments_are_polled(self, db):
+        from datetime import UTC, datetime, timedelta
+        from app.jobs import pending_sha7nawy_payment_ids
+
+        prov = _make_provider(db)
+        prod = _make_product(db, prov)
+        ids = {}
+        for n, (method, age_h) in enumerate([("vf_cash", 1), ("cryptobot", 1), ("vf_cash", 48)]):
+            order = _make_order(db, _make_user(db, 720000 + n), prod, status="PAYMENT_PENDING")
+            pay = db.scalar(select(Payment).where(Payment.order_id == order.id))
+            pay.status = "PENDING"
+            pay.wallet_method = method
+            pay.created_at = datetime.now(UTC) - timedelta(hours=age_h)
+            ids[(method, age_h)] = pay.id
+        db.commit()
+
+        assert pending_sha7nawy_payment_ids(db) == [ids[("vf_cash", 1)]]

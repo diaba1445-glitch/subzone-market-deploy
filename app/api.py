@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 
@@ -103,6 +104,9 @@ def catalog(db: Session = Depends(get_db)) -> list[ProductResponse]:
         raise HTTPException(status_code=503, detail="Database migrations are required") from exc
 
 
+_MAX_WEBHOOK_BODY_BYTES = 256 * 1024
+
+
 def _payment_webhook(request: Request, db: Session) -> dict:
     settings, payment_provider, supplier = _providers()
     raw = request.state.raw_body if hasattr(request.state, "raw_body") else None
@@ -125,8 +129,12 @@ def _payment_webhook(request: Request, db: Session) -> dict:
         # No secret and no signature: nothing to verify against, so fail closed.
         logger.error("webhook_unverifiable: payment_gateway_secret_key is not set")
         raise HTTPException(status_code=503, detail="Webhook verification is not configured")
+    # Parse only after the signature is verified so unauthenticated callers can't make us decode JSON.
     try:
-        payload = request.state.webhook_payload
+        payload = json.loads(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON webhook body") from exc
+    try:
         sender = None
         if settings.telegram_bot_token:
             from .telegram import TelegramClient
@@ -148,12 +156,10 @@ def _payment_webhook(request: Request, db: Session) -> dict:
 @router.post("/webhooks/payment")
 @router.post("/api/webhooks/payment")
 async def payment_webhook(request: Request, db: Session = Depends(get_db)) -> dict:
-    try:
-        raw = await request.body()
-        request.state.raw_body = raw
-        request.state.webhook_payload = await request.json()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="Invalid JSON webhook body") from exc
+    raw = await request.body()
+    if len(raw) > _MAX_WEBHOOK_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="Webhook body too large")
+    request.state.raw_body = raw
     return _payment_webhook(request, db)
 
 
@@ -244,7 +250,8 @@ def _process_cryptobot_order(
         return {"ok": True, "duplicate": True, "order_id": order.internal_order_id}
 
     expected_crypto = payment.crypto_amount
-    if expected_crypto is not None and claimed_amount.quantize(Decimal("0.01")) != expected_crypto.quantize(Decimal("0.01")):
+    # A missing expected amount must fail closed, otherwise any paid amount would be accepted.
+    if expected_crypto is None or claimed_amount.quantize(Decimal("0.01")) != expected_crypto.quantize(Decimal("0.01")):
         logger.warning(
             "cryptobot_amount_mismatch: order_id=%s expected=%s got=%s",
             order.internal_order_id, expected_crypto, claimed_amount,
@@ -394,7 +401,7 @@ def _process_cryptobot_deposit(
         return {"ok": True, "ignored": True, "reason": "deposit_terminal_quarantined", "event_id": event_id}
 
     expected_crypto = deposit.deposit_amount_crypto
-    if expected_crypto is not None and claimed_amount.quantize(Decimal("0.01")) != expected_crypto.quantize(Decimal("0.01")):
+    if expected_crypto is None or claimed_amount.quantize(Decimal("0.01")) != expected_crypto.quantize(Decimal("0.01")):
         logger.warning(
             "cryptobot_deposit_amount_mismatch: deposit_id=%s expected=%s got=%s",
             deposit.internal_deposit_id, expected_crypto, claimed_amount,

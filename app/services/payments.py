@@ -87,7 +87,7 @@ class PaymentService:
         "transaction.failed": "failed",
         "transaction.updated": None,  # use data.status
     }
-    _TERMINAL_FAILURE_STATUSES = {"rejected", "failed", "cancelled"}
+    _TERMINAL_FAILURE_STATUSES = {"rejected", "failed", "cancelled", "expired"}
 
     @staticmethod
     def _parse_v2_body(payload: dict[str, Any]) -> tuple | None:
@@ -164,7 +164,11 @@ class PaymentService:
             raise PaymentWebhookError("Webhook transaction status is required")
 
         # ---- Idempotency event_id (REQ-16) -----------------------------
-        event_id = self._build_event_id(headers, reference or tx_id, event_type or claimed_status, is_v2)
+        # transaction.updated doesn't imply a status, so include it: a later update with a new status isn't a duplicate.
+        label = event_type or claimed_status
+        if self._EVENT_STATUS_MAP.get(event_type, "") is None or not event_type:
+            label = f"{label}:{claimed_status}"
+        event_id = self._build_event_id(headers, reference or tx_id, label, is_v2)
 
         event = self.db.scalar(select(PaymentEvent).where(PaymentEvent.event_id == event_id))
         if event and event.processed_at:
@@ -179,18 +183,26 @@ class PaymentService:
                 gateway_reference=reference or None,
             )
             self.db.add(event)
-            self.db.commit()
+            try:
+                self.db.commit()
+            except IntegrityError:
+                # Concurrent delivery of the same event won the insert.
+                self.db.rollback()
+                event = self.db.scalar(select(PaymentEvent).where(PaymentEvent.event_id == event_id))
+                if event is None or event.processed_at:
+                    return {"ok": True, "duplicate": True, "event_id": event_id}
 
         # ---- Payment lookup (REQ-13) -----------------------------------
+        # Row lock serialises concurrent deliveries so side effects run once.
         if is_v2:
             # V2: reference-only lookup; never fall back to tx_id for V2 webhooks.
-            payment = self.db.scalar(select(Payment).where(Payment.gateway_reference == reference))
+            payment = self.db.scalar(select(Payment).where(Payment.gateway_reference == reference).with_for_update())
         else:
             # V1_LEGACY_FALLBACK: try reference first, then tx_id.
             payment = self.db.scalar(
                 select(Payment).where(
                     (Payment.gateway_reference == reference) | (Payment.gateway_transaction_id == tx_id)
-                )
+                ).with_for_update()
             )
 
         if payment is None:
@@ -214,9 +226,30 @@ class PaymentService:
             return {"ok": True, "ignored": True, "event_id": event_id}
 
         event.payment_id = payment.id
-        order = self.db.get(Order, payment.order_id)
+        order = self.db.get(Order, payment.order_id, with_for_update=True)
         if order is None:
             raise PaymentWebhookError("Payment order is missing")
+
+        # A concurrent delivery already completed this payment while we waited for the lock.
+        if claimed_status == "completed" and payment.status == "COMPLETED":
+            event.status = "PROCESSED_COMPLETED"
+            event.processed_at = datetime.now(UTC)
+            self.db.commit()
+            return {"ok": True, "duplicate": True, "event_id": event_id, "order_id": order.internal_order_id}
+
+        # Money arrived for an order that is already terminal: record it, never fulfil.
+        if claimed_status == "completed" and order.status in {OrderStatus.FAILED.value, OrderStatus.REFUNDED.value}:
+            event.event_type = f"LATE_PAYMENT_ON_{order.status}_ORDER"
+            event.status = "QUARANTINED_LATE_PAYMENT"
+            event.processed_at = datetime.now(UTC)
+            self.db.add(AuditLog(
+                order_id=order.id, actor_type="system", actor_id="payment-webhook",
+                event_type="LATE_PAYMENT_QUARANTINED", from_state=order.status, to_state=order.status,
+                details=f"Late payment received on {order.status} order (event {event_id})",
+            ))
+            self.db.commit()
+            logger.warning("webhook_late_payment_quarantined: order_id=%s status=%s event_id=%s", order.internal_order_id, order.status, event_id)
+            return {"ok": True, "ignored": True, "reason": "order_terminal_quarantined", "event_id": event_id}
 
         if order.status == OrderStatus.CANCELLED.value:
             event.status = "IGNORED_ORDER_CANCELLED"

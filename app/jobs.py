@@ -181,6 +181,71 @@ def retry_failed_deposit_notifications(db: Session, sender: object) -> int:
     return attempted
 
 
+_POLL_TERMINAL_STATUSES = {"completed"} | PaymentService._TERMINAL_FAILURE_STATUSES
+_SHA7NAWY_METHODS = ("vf_cash", "or_cash", "et_cash")
+# shortcut: payments older than this stop being polled (a late webhook can still settle them), raise if the gateway settles later.
+_PAYMENT_POLL_WINDOW = timedelta(hours=24)
+
+
+def pending_sha7nawy_payment_ids(db: Session, limit: int = 100) -> list[int]:
+    """Newest-first PENDING Sha7nawy payments to poll.
+
+    Skips CryptoBot/wallet/giveaway payments (their gateway_reference is not a Sha7nawy
+    reference) and abandoned payments, so neither can crowd real ones out of the batch.
+    """
+    return list(
+        db.scalars(
+            select(Payment.id)
+            .where(
+                Payment.status == "PENDING",
+                Payment.wallet_method.in_(_SHA7NAWY_METHODS),
+                Payment.created_at >= datetime.now(UTC) - _PAYMENT_POLL_WINDOW,
+                or_(
+                    Payment.gateway_reference.is_not(None),
+                    Payment.gateway_transaction_id.is_not(None),
+                ),
+            )
+            .order_by(Payment.created_at.desc())
+            .limit(limit)
+        )
+    )
+
+
+def retry_failed_order_delivery_notifications(db: Session, sender: object) -> int:
+    """Re-send FAILED ORDER_COMPLETED messages (the codes) for fulfilled orders.
+
+    The text is rebuilt from ``order.delivery_result``; NotificationService.notify
+    bumps ``attempts`` and flips the row to SENT/FAILED. Returns sends attempted.
+    """
+    if sender is None:
+        return 0
+    from .services.fulfillment import _build_delivery_message
+
+    cutoff = datetime.now(UTC) - timedelta(seconds=_NOTIFICATION_RETRY_INTERVAL_SECONDS)
+    deliveries = list(
+        db.scalars(
+            select(NotificationDelivery)
+            .where(
+                NotificationDelivery.notification_type == "ORDER_COMPLETED",
+                NotificationDelivery.status == "FAILED",
+                NotificationDelivery.attempts < _NOTIFICATION_MAX_ATTEMPTS,
+                NotificationDelivery.created_at <= cutoff,
+            )
+            .order_by(NotificationDelivery.created_at)
+            .limit(50)
+        )
+    )
+    service = NotificationService(db, sender)
+    attempted = 0
+    for delivery in deliveries:
+        if _is_permanent_tg_failure(delivery.last_error):
+            continue
+        order = db.get(Order, delivery.order_id) if delivery.order_id else None
+        if order is None or order.status != "FULFILLED":
+            continue
+        attempted += 1
+        service.notify(order, "ORDER_COMPLETED", _build_delivery_message(order.delivery_result or {}))
+    return attempted
 
 
 async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> None:
@@ -258,19 +323,7 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
         if settings.payment_is_configured():
             db = SessionLocal()
             try:
-                payment_ids = list(
-                    db.scalars(
-                        select(Payment.id)
-                        .where(
-                            Payment.status == "PENDING",
-                            or_(
-                                Payment.gateway_reference.is_not(None),
-                                Payment.gateway_transaction_id.is_not(None),
-                            ),
-                        )
-                        .limit(100)
-                    )
-                )
+                payment_ids = pending_sha7nawy_payment_ids(db)
             finally:
                 db.close()
             logger.info("payment_poll_tick: pending_count=%d", len(payment_ids))
@@ -300,10 +353,10 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
                         payment_id,
                         order_id,
                         result.status,
-                        result.status in {"completed", "rejected", "failed"},
+                        result.status in _POLL_TERMINAL_STATUSES,
                     )
 
-                    if result.status in {"completed", "rejected", "failed"}:
+                    if result.status in _POLL_TERMINAL_STATUSES:
                         payment = db.get(Payment, payment_id)
                         # Use gateway_reference for V2 payments; fall back to tx_id for V1 legacy.
                         ref = payment.gateway_reference if payment else None
@@ -593,6 +646,7 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
             db = SessionLocal()
             try:
                 retried = retry_failed_deposit_notifications(db, sender)
+                retried += retry_failed_order_delivery_notifications(db, sender)
                 if retried:
                     logger.info("notification_retry_worker_tick: attempted=%d", retried)
             except Exception:

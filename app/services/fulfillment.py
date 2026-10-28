@@ -6,7 +6,7 @@ import threading
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from ..config import Settings
@@ -59,6 +59,8 @@ _FAILURE_STATUSES  = {"FAILED", "REJECTED", "CANCELLED"}
 # REVIEW: supplier-reported state requiring admin action (e.g. insufficient
 # balance, invalid buyer input). Transitions order to FULFILLMENT_REVIEW.
 _REVIEW_STATUSES   = {"REVIEW"}
+# Supplier-reported failures tolerated before the order is parked for admin review.
+_MAX_SUPPLIER_FAILURES = 3
 # Anything else (PENDING, PROCESSING, UNKNOWN) is treated as in-progress.
 
 
@@ -418,7 +420,11 @@ class FulfillmentService:
                     self.notifications.notify(order, "ORDER_COMPLETED", msg)
             elif internal_status in _FAILURE_STATUSES:
                 order.failure_reason = "Supplier rejected or failed the order"
-                self._transition(order, OrderStatus.FULFILLMENT_PENDING, "supplier", "FULFILLMENT_FAILED")
+                if self._supplier_failures_since_last_retry(order) + 1 >= _MAX_SUPPLIER_FAILURES:
+                    # Stop polling a dead supplier order; an admin must retry or refund.
+                    self._transition(order, OrderStatus.FULFILLMENT_REVIEW, "supplier", "SUPPLIER_FAILED_REVIEW")
+                else:
+                    self._transition(order, OrderStatus.FULFILLMENT_PENDING, "supplier", "FULFILLMENT_FAILED")
                 self.db.commit()
             elif internal_status in _REVIEW_STATUSES:
                 # REVIEW: supplier reported input_rejected for a team_invite order.
@@ -444,6 +450,17 @@ class FulfillmentService:
                 # PENDING / PROCESSING / UNKNOWN — leave in current state for polling
                 self.db.commit()
             return order
+
+    def _supplier_failures_since_last_retry(self, order: Order) -> int:
+        """Count FULFILLMENT_FAILED audits after the latest admin FULFILLMENT_RETRY (or ever)."""
+        last_retry_id = self.db.scalar(
+            select(func.max(AuditLog.id)).where(AuditLog.order_id == order.id, AuditLog.event_type == "FULFILLMENT_RETRY")
+        ) or 0
+        return self.db.scalar(
+            select(func.count(AuditLog.id)).where(
+                AuditLog.order_id == order.id, AuditLog.event_type == "FULFILLMENT_FAILED", AuditLog.id > last_retry_id
+            )
+        ) or 0
 
     def _notify_input_correction_required(self, order: Order) -> None:
         """Send the customer a correction prompt. Reads input schema from product metadata."""

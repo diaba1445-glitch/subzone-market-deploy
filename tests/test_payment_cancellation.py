@@ -352,3 +352,28 @@ def test_admin_broadcast_after_incomplete_checkout(admin_bot_setup):
     assert "Broadcast Preview" in last_msg["text"]
     assert "how are you today" in last_msg["text"]
 
+
+
+def test_late_webhook_quarantined_for_failed_order(admin_bot_setup):
+    """A completed webhook on a FAILED order is quarantined: no payment completion, no fulfilment."""
+    settings, client, bot, db = admin_bot_setup
+    order, session, payment = _create_order_for_test(db, user_id=3004, status=OrderStatus.FAILED.value)
+
+    from unittest.mock import MagicMock
+    from app.models import PaymentEvent
+
+    fulfillment = MagicMock()
+    ps = PaymentService(db, MagicMock(), settings, fulfillment=fulfillment, notifications=None)
+    result = ps.process_webhook(
+        {"event": "transaction.completed", "data": {"reference": payment.gateway_reference, "status": "completed", "amount": 600.0}},
+        b"{}",
+    )
+
+    assert result["reason"] == "order_terminal_quarantined"
+    fulfillment.fulfill_order.assert_not_called()
+    db.refresh(order)
+    db.refresh(payment)
+    assert order.status == OrderStatus.FAILED.value
+    assert payment.status != "COMPLETED"
+    event = db.scalar(select(PaymentEvent).where(PaymentEvent.payment_id == payment.id))
+    assert event.status == "QUARANTINED_LATE_PAYMENT"

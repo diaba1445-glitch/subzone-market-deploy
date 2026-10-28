@@ -765,3 +765,45 @@ class TestSha7nawyV2PollerDiscovery:
         )
         discovered_ids = list(db.scalars(poller_query))
         assert legacy_payment.id in discovered_ids, "Legacy payment with only transaction_id must still be discovered"
+
+
+class TestWebhookEndpointHardening:
+    def _post(self, db, settings, raw: bytes, sig: str | None):
+        from unittest.mock import patch
+        from fastapi.testclient import TestClient
+        from app.db import get_db
+        from app.main import app
+
+        s = settings.model_copy(update={"payment_gateway_secret_key": "sk_test"})
+        headers = {"Content-Type": "application/json"}
+        if sig is not None:
+            headers["x-sha7nawy-signature-256"] = sig
+        app.dependency_overrides[get_db] = lambda: db
+        try:
+            with patch("app.api._providers", return_value=(s, MagicMock(), None)):
+                return TestClient(app).post("/webhooks/payment", content=raw, headers=headers)
+        finally:
+            app.dependency_overrides.clear()
+
+    def test_oversize_body_rejected(self, db, settings):
+        assert self._post(db, settings, b"x" * (300 * 1024), None).status_code == 413
+
+    def test_unsigned_garbage_is_401_not_parsed(self, db, settings):
+        assert self._post(db, settings, b"not json", None).status_code == 401
+
+    def test_signed_invalid_json_is_400(self, db, settings):
+        raw = b"not json"
+        assert self._post(db, settings, raw, _make_hmac(raw, "sk_test")).status_code == 400
+
+    def test_updated_events_with_different_status_are_not_duplicates(self, db, settings):
+        seed_payment(db, settings)
+        svc = PaymentService(db, _fake_provider(status="pending"), settings.model_copy(update={"payment_gateway_webhook_verify_status": False}))
+        base = {"event": "transaction.updated", "data": {"reference": "SH-V2-001", "amount": "20.00"}}
+        first = svc.process_webhook({**base, "data": {**base["data"], "status": "pending"}}, b"1", {})
+        second = svc.process_webhook({**base, "data": {**base["data"], "status": "cancelled"}}, b"2", {})
+        assert first["event_id"] != second["event_id"]
+        assert second.get("duplicate") is not True
+
+    def test_poller_closes_cancelled_and_expired(self):
+        from app.jobs import _POLL_TERMINAL_STATUSES
+        assert {"completed", "rejected", "failed", "cancelled", "expired"} <= _POLL_TERMINAL_STATUSES
