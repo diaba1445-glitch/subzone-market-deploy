@@ -14,6 +14,7 @@ from .base import (
     ProviderError,
     ProviderNotConfigured,
     ProviderRateLimitError,
+    normalize_payment_status,
 )
 
 logger = logging.getLogger(__name__)
@@ -178,7 +179,7 @@ class Sha7nawyPaymentProvider:
         return PaymentCreateResult(
             transaction_id=transaction_id,
             reference=reference,
-            status=str(data.get("status") or "pending").lower(),
+            status=normalize_payment_status(data.get("status") or "pending"),
             amount=self._amount(data.get("amount")),
             message=str(payload.get("message") or "Payment request created"),
             raw=payload,
@@ -204,7 +205,7 @@ class Sha7nawyPaymentProvider:
         return PaymentStatusResult(
             transaction_id=tx_id,
             reference=ref,
-            status=str(data.get("status") or "unknown").lower(),
+            status=normalize_payment_status(data.get("status") or "unknown"),
             amount=self._amount(data.get("amount")),
             raw=payload,
         )

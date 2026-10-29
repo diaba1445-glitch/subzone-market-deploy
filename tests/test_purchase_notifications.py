@@ -1045,3 +1045,97 @@ class TestThreadDeliveryFallback:
         ))
         assert nd.status == "FAILED"
         assert "Forbidden: bot was kicked" in (nd.last_error or "")
+
+
+# ===========================================================================
+# Staged lifecycle: one group message per order, edited in place
+# ===========================================================================
+
+class TestStagedLifecycleEdits:
+
+    def _deliveries(self, db, order):
+        return {nd.notification_type: nd for nd in db.scalars(
+            select(NotificationDelivery).where(NotificationDelivery.order_id == order.id)
+        )}
+
+    def test_pending_then_paid_then_delivered_edits_one_message(self, db):
+        settings = _settings()
+        user = _seed_user(db)
+        order = _seed_order(db, user, _seed_product(db), status="PAYMENT_PENDING")
+        payment = _seed_payment(db, order, status="PENDING")
+        db.commit()
+        client = _make_mock_client(message_id=7001)
+
+        enqueue_purchase_notification(db, order.id, settings, stage="PENDING")
+        db.commit()
+        _run(deliver_pending_purchase_notifications(db, client, settings))
+        assert "Pending payment" in client.send_message.call_args.args[1]
+
+        order.status = "FULFILLMENT_PENDING"
+        payment.status = "COMPLETED"
+        enqueue_purchase_notification(db, order.id, settings, stage="PAID")
+        db.commit()
+        _run(deliver_pending_purchase_notifications(db, client, settings))
+        chat_id, message_id, text = client.edit_message_text.call_args.args
+        assert message_id == 7001
+        assert "Paid — pending delivery" in text
+
+        order.status = "FULFILLED"
+        enqueue_purchase_notification(db, order.id, settings, stage="DELIVERED")
+        db.commit()
+        _run(deliver_pending_purchase_notifications(db, client, settings))
+        assert "Delivered" in client.edit_message_text.call_args.args[2]
+
+        client.send_message.assert_called_once()
+        assert client.edit_message_text.call_count == 2
+        assert {nd.status for nd in self._deliveries(db, order).values()} == {"SENT"}
+
+    def test_failed_stage_without_earlier_message_is_skipped(self, db):
+        settings = _settings()
+        user = _seed_user(db)
+        order = _seed_order(db, user, _seed_product(db), status="FAILED")
+        _seed_payment(db, order, status="FAILED")
+        db.commit()
+        client = _make_mock_client()
+
+        enqueue_purchase_notification(db, order.id, settings, stage="FAILED")
+        db.commit()
+        _run(deliver_pending_purchase_notifications(db, client, settings))
+
+        assert self._deliveries(db, order)["PURCHASE_FAILED"].status == "SKIPPED"
+        client.send_message.assert_not_called()
+        client.edit_message_text.assert_not_called()
+
+    def test_deleted_message_falls_back_to_new_message(self, db):
+        settings = _settings()
+        order, _, _ = _seed_confirmed_scenario(db)
+        client = _make_mock_client(message_id=8001)
+        enqueue_purchase_notification(db, order.id, settings)
+        db.commit()
+        _run(deliver_pending_purchase_notifications(db, client, settings))
+
+        order.status = "FULFILLED"
+        enqueue_purchase_notification(db, order.id, settings, stage="DELIVERED")
+        db.commit()
+        client.edit_message_text.side_effect = Exception("Bad Request: message to edit not found")
+        client.send_message.return_value = {"message_id": 8002}
+        _run(deliver_pending_purchase_notifications(db, client, settings))
+
+        delivered = self._deliveries(db, order)["PURCHASE_DELIVERED"]
+        assert delivered.status == "SENT"
+        assert delivered.telegram_message_id == 8002
+        assert client.send_message.call_count == 2
+
+    def test_order_transition_queues_stage(self, db):
+        from app.services.orders import OrderService
+        from app.state_machine import OrderStatus
+
+        settings = _settings()
+        user = _seed_user(db)
+        order = _seed_order(db, user, _seed_product(db), status="PAYMENT_CREATED")
+        db.commit()
+
+        OrderService(db, settings)._transition(order, OrderStatus.PAYMENT_PENDING, "system", "PAYMENT_CREATED")
+        db.commit()
+
+        assert self._deliveries(db, order)["PURCHASE_PENDING"].status == "PENDING"

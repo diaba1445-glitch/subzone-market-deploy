@@ -336,6 +336,16 @@ class TestV2ProviderAdapter:
 # Webhook business logic tests
 # ==========================================================================
 
+def test_retry_does_not_create_second_gateway_payment_without_tx_id(db, settings):
+    """V2 create may omit transaction_id; a retry must not overwrite the first reference."""
+    order, payment = seed_payment(db, settings, ref="SH-V2-FIRST", tx_id="")
+    assert payment.gateway_transaction_id is None
+    provider = MagicMock()
+    _, payment, _ = OrderService(db, settings).create_payment_request(order.id, "01012345678", provider)
+    provider.create_payment.assert_not_called()
+    assert payment.gateway_reference == "SH-V2-FIRST"
+
+
 class TestV2WebhookProcessing:
 
     def test_v2_webhook_transaction_completed(self, db, settings):
@@ -361,6 +371,25 @@ class TestV2WebhookProcessing:
         db.refresh(order)
         assert order.status == "FULFILLED"
         assert supplier.create_calls == 1
+
+    def test_v2_webhook_success_alias_completes_order(self, db, settings):
+        """Gateway saying "success" (webhook and status check) counts as completed for orders."""
+        order, payment = seed_payment(db, settings)
+        supplier = FakeSupplier()
+        svc = PaymentService(db, _fake_provider(status="success"), settings, FulfillmentService(db, supplier, settings))
+        payload = {
+            "event": "transaction.updated",
+            "data": {"reference": "SH-V2-001", "order_id": order.internal_order_id, "status": "Success", "amount": "20.00"},
+        }
+        svc.process_webhook(payload, b"raw", {})
+        db.refresh(order)
+        assert order.status == "FULFILLED"
+        assert supplier.create_calls == 1
+
+    def test_provider_status_success_alias_normalized(self, settings):
+        provider = Sha7nawyPaymentProvider(settings, client=MagicMock())
+        result = provider._status_from_payload({"data": {"reference": "R1", "status": "successful", "amount": "20"}})
+        assert result.status == "completed"
 
     def test_v2_webhook_transaction_rejected(self, db, settings):
         """V2 rejected webhook marks order and payment as FAILED."""

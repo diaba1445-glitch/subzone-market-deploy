@@ -64,13 +64,38 @@ PURCHASE_NOTIFICATION_TYPE = "PURCHASE_PAID"
 PURCHASE_NOTIFICATION_CHANNEL = "telegram_group"
 MAX_DELIVERY_ATTEMPTS = 5
 
+# One group message per order, edited in place as the order moves through these stages.
+# Every stage renders the order's *current* state, so out-of-order delivery is harmless.
+PURCHASE_STAGES = ("PENDING", "PAID", "DELIVERED", "FAILED", "CANCELLED")
+# Only PENDING/PAID open a message; later stages just update it (a late PAID send already shows the current state).
+# This also keeps free giveaway/referral orders, which never get a PAID stage, out of the group.
+_EDIT_ONLY_STAGES = {"PURCHASE_DELIVERED", "PURCHASE_FAILED", "PURCHASE_CANCELLED"}
+_TRANSITION_STAGES = {
+    "PAYMENT_PENDING": "PENDING",
+    "FULFILLED": "DELIVERED",
+    "FAILED": "FAILED",
+    "CANCELLED": "CANCELLED",
+}
+
 
 # ---------------------------------------------------------------------------
 # Enqueue (runs inside the financial DB transaction)
 # ---------------------------------------------------------------------------
 
-def enqueue_purchase_notification(db: Session, order_id: int, settings: "Settings") -> None:
-    """Insert a PENDING NotificationDelivery row for a confirmed purchase.
+def enqueue_purchase_status_update(db: Session, order_id: int, new_status: str, settings: "Settings | None") -> None:
+    """Queue a group-message update when an order enters a notified status (see _TRANSITION_STAGES)."""
+    stage = _TRANSITION_STAGES.get(new_status)
+    if stage is None or settings is None:
+        return
+    try:
+        enqueue_purchase_notification(db, order_id, settings, stage=stage)
+    except Exception:
+        # A notification must never break an order transition.
+        logger.warning("purchase_status_update_enqueue_failed: order_id=%s status=%s", order_id, new_status, exc_info=True)
+
+
+def enqueue_purchase_notification(db: Session, order_id: int, settings: "Settings", stage: str = "PAID") -> None:
+    """Insert a PENDING NotificationDelivery row for one purchase stage.
 
     MUST be called inside the same SQLAlchemy Session/transaction as
     PaymentService.process_webhook().  Does NOT commit.  Does NOT call Telegram.
@@ -94,13 +119,14 @@ def enqueue_purchase_notification(db: Session, order_id: int, settings: "Setting
     thread_id: int | None = settings.support_general_thread_id or None
     if chat_id > 0:
         thread_id = None
-    idem_key = f"{order_id}:{PURCHASE_NOTIFICATION_TYPE}"
+    notification_type = f"PURCHASE_{stage}"
+    idem_key = f"{order_id}:{notification_type}"
 
     try:
         with db.begin_nested():  # SAVEPOINT — IntegrityError stays contained here
             delivery = NotificationDelivery(
                 order_id=order_id,
-                notification_type=PURCHASE_NOTIFICATION_TYPE,
+                notification_type=notification_type,
                 channel=PURCHASE_NOTIFICATION_CHANNEL,
                 recipient=str(chat_id),       # snapshotted destination
                 message_thread_id=thread_id,  # snapshotted thread
@@ -115,9 +141,10 @@ def enqueue_purchase_notification(db: Session, order_id: int, settings: "Setting
             logger,
             "PURCHASE_NOTIFICATION_SKIPPED_DUPLICATE",
             order_id=order_id,
+            stage=stage,
         )
     else:
-        log_event(logger, "PURCHASE_NOTIFICATION_ENQUEUED", order_id=order_id)
+        log_event(logger, "PURCHASE_NOTIFICATION_ENQUEUED", order_id=order_id, stage=stage)
 
 
 # ---------------------------------------------------------------------------
@@ -159,6 +186,8 @@ async def deliver_pending_purchase_notifications(
                 ),
             ),
         )
+        # Oldest first, so an order's first stage is sent before later stages try to edit it.
+        .order_by(NotificationDelivery.id)
     ))
 
     for delivery_id in candidate_ids:
@@ -243,7 +272,8 @@ async def _attempt_delivery(
     if delivery is None:
         return
 
-    is_purchase = (delivery.notification_type == PURCHASE_NOTIFICATION_TYPE)
+    is_purchase = delivery.notification_type.startswith("PURCHASE_")
+    edit_message_id: int | None = None
     is_giveaway_lifecycle = (
         delivery.notification_type.startswith("GIVEAWAY_")
         and delivery.notification_type != "GIVEAWAY_TICKET_ATTEMPT"
@@ -260,8 +290,8 @@ async def _attempt_delivery(
             )
         )
 
-        # Step 3: Payment canonical invariant check
-        if not _is_payment_confirmed(order):
+        # Step 3: Payment canonical invariant check (only the "paid" stage claims a payment)
+        if delivery.notification_type == PURCHASE_NOTIFICATION_TYPE and not _is_payment_confirmed(order):
             delivery.status = "FAILED"
             delivery.last_error = "Order not in confirmed payment state at delivery time"
             db.commit()
@@ -271,6 +301,19 @@ async def _attempt_delivery(
                 order_id=delivery.order_id,
                 delivery_id=delivery_id,
             )
+            return
+
+        if order is None:
+            delivery.status = "FAILED"
+            delivery.last_error = "Order not found"
+            db.commit()
+            return
+
+        edit_message_id = _existing_purchase_message_id(db, delivery)
+        if edit_message_id is None and delivery.notification_type in _EDIT_ONLY_STAGES:
+            delivery.status = "SKIPPED"
+            delivery.last_error = "No earlier purchase message to update"
+            db.commit()
             return
 
         text = _format_purchase_notification(order)
@@ -310,14 +353,18 @@ async def _attempt_delivery(
     # Step 6: Deliver — synchronous client offloaded to thread pool
     # -----------------------------------------------------------------------
     try:
+        result_msg = None
+        if edit_message_id is not None:
+            result_msg = await _edit_purchase_message(support_client, chat_id, edit_message_id, text)
         try:
-            result_msg = await asyncio.to_thread(
-                support_client.send_message,
-                chat_id,
-                text,
-                parse_mode="HTML",
-                message_thread_id=thread_id,
-            )
+            if result_msg is None:
+                result_msg = await asyncio.to_thread(
+                    support_client.send_message,
+                    chat_id,
+                    text,
+                    parse_mode="HTML",
+                    message_thread_id=thread_id,
+                )
         except Exception as send_exc:
             if thread_id is not None and _is_thread_error(send_exc):
                 log_event(
@@ -364,6 +411,39 @@ async def _attempt_delivery(
         db.commit()
 
 
+def _existing_purchase_message_id(db: Session, delivery: NotificationDelivery) -> int | None:
+    """Telegram message id of the order's first sent purchase message in the same chat, if any."""
+    return db.scalar(
+        select(NotificationDelivery.telegram_message_id)
+        .where(
+            NotificationDelivery.order_id == delivery.order_id,
+            NotificationDelivery.id != delivery.id,
+            NotificationDelivery.notification_type.startswith("PURCHASE_"),
+            NotificationDelivery.recipient == delivery.recipient,
+            NotificationDelivery.status == "SENT",
+            NotificationDelivery.telegram_message_id.isnot(None),
+        )
+        .order_by(NotificationDelivery.id)
+        .limit(1)
+    )
+
+
+async def _edit_purchase_message(
+    support_client: "SupportTelegramClient", chat_id: int, message_id: int, text: str
+) -> dict | None:
+    """Edit the order's message in place. Returns None when it is gone, so the caller sends a new one."""
+    try:
+        await asyncio.to_thread(support_client.edit_message_text, chat_id, message_id, text, parse_mode="HTML")
+    except Exception as exc:
+        err = str(exc).lower()
+        if "message is not modified" in err:
+            return {"message_id": message_id}
+        if "message to edit not found" in err or "message can't be edited" in err:
+            return None
+        raise
+    return {"message_id": message_id}
+
+
 # ---------------------------------------------------------------------------
 # Payment canonical invariant
 # ---------------------------------------------------------------------------
@@ -390,6 +470,27 @@ def _is_payment_confirmed(order: Order | None) -> bool:
 # ---------------------------------------------------------------------------
 # Message formatter
 # ---------------------------------------------------------------------------
+
+_PURCHASE_STATUS_LABELS = {
+    "PENDING_PAYMENT": "🕓 Pending payment",
+    "PAYMENT_CREATED": "🕓 Pending payment",
+    "PAYMENT_PENDING": "🕓 Pending payment",
+    "PAYMENT_CONFIRMED": "💰 Paid — pending delivery",
+    "FULFILLMENT_PENDING": "💰 Paid — pending delivery",
+    "FULFILLMENT_PROCESSING": "💰 Paid — pending delivery",
+    "FULFILLMENT_REVIEW": "💰 Paid — delivery under review",
+    "FULFILLED": "✅ Delivered",
+    "CANCELLED": "🚫 Cancelled",
+    "REFUND_PENDING": "↩️ Refund pending",
+    "REFUNDED": "↩️ Refunded",
+}
+
+
+def _purchase_status_label(order: Order) -> str:
+    if order.status == "FAILED":
+        return "❌ Delivery failed" if _is_payment_confirmed(order) else "❌ Payment failed"
+    return _PURCHASE_STATUS_LABELS.get(order.status, html.escape(str(order.status)))
+
 
 def _format_purchase_notification(order: Order) -> str:
     """Format a purchase notification as an HTML Telegram message.
@@ -439,6 +540,7 @@ def _format_purchase_notification(order: Order) -> str:
     return (
         "🛒 <b>New Purchase</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
+        f"<b>Status:</b>     {_purchase_status_label(order)}\n"
         f"<b>Order:</b>      <code>{e(order.internal_order_id or str(order.id))}</code>\n"
         f"<b>Confirmed:</b>  {confirmed_at}\n"
         "\n"

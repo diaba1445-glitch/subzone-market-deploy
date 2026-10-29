@@ -797,7 +797,8 @@ class OrderService:
         }:
             raise CheckoutError(f"Cannot initiate payment for order in status {order.status}.")
         payment = order.payment
-        if payment.gateway_transaction_id:
+        # V2 create often returns no transaction_id, so the reference is what marks a payment as already created.
+        if payment.gateway_transaction_id or payment.gateway_reference:
             if payment.wallet_method == "cryptobot" and payment.raw_response:
                 pay_url = payment.raw_response.get("bot_invoice_url") or payment.raw_response.get("pay_url")
                 if pay_url:
@@ -968,6 +969,8 @@ class OrderService:
         validate_transition(old, target)
         order.status = target.value
         self.db.add(AuditLog(order_id=order.id, actor_type="system", actor_id=actor_id, event_type=event_type, from_state=old, to_state=target.value))
+        from .purchase_notifications import enqueue_purchase_status_update
+        enqueue_purchase_status_update(self.db, order.id, target.value, self.settings)
 
     def create_giveaway_order(self, winner_id: int) -> Order:
         """Create a zero-cost Order and completed Payment for an authorized GiveawayWinner grant.

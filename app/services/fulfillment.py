@@ -646,6 +646,8 @@ class FulfillmentService:
         order.status = target.value
         self.db.add(AuditLog(order_id=order.id, actor_type="system", actor_id=actor_id, event_type=event_type, from_state=old, to_state=target.value))
         self._sync_giveaway_winner_status(order, target)
+        from .purchase_notifications import enqueue_purchase_status_update
+        enqueue_purchase_status_update(self.db, order.id, target.value, self.settings)
         if target == OrderStatus.FULFILLED:
             # Phase 6: Purchase Loyalty Ticket Earning
             try:

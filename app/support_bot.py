@@ -105,6 +105,18 @@ class SupportTelegramClient:
             data["message_thread_id"] = message_thread_id
         return self._call("sendMessage", data)
 
+    def edit_message_text(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        parse_mode: str | None = None,
+    ) -> Any:
+        data: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id, "text": text}
+        if parse_mode:
+            data["parse_mode"] = parse_mode
+        return self._call("editMessageText", data)
+
     def copy_message(
         self,
         chat_id: int,

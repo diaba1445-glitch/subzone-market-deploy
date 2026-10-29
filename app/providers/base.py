@@ -83,6 +83,15 @@ class AuthenticationError(ProviderError):
     pass
 
 
+_COMPLETED_STATUS_ALIASES = {"completed", "success", "successful", "paid", "captured"}
+
+
+def normalize_payment_status(status: Any) -> str:
+    """Lower-case a gateway status and fold success aliases into "completed"."""
+    value = str(status or "").strip().lower()
+    return "completed" if value in _COMPLETED_STATUS_ALIASES else value
+
+
 @dataclass(frozen=True)
 class PaymentCreateResult:
     transaction_id: str

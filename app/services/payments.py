@@ -13,12 +13,12 @@ from ..config import Settings
 from ..logging_config import log_event
 from ..models import AuditLog, Order, Payment, PaymentEvent, PaymentTransaction, WalletDeposit
 from ..pricing import money
-from ..providers.base import PaymentProvider, ProviderContractError, ProviderError, PaymentStatusResult
+from ..providers.base import PaymentProvider, ProviderContractError, ProviderError, PaymentStatusResult, normalize_payment_status
 from ..security import digest_webhook_payload
 from ..state_machine import OrderStatus, validate_transition
 from .fulfillment import FulfillmentService
 from .notifications import NotificationService
-from .purchase_notifications import enqueue_purchase_notification
+from .purchase_notifications import enqueue_purchase_notification, enqueue_purchase_status_update
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +100,7 @@ class PaymentService:
             return None
         event_type = str(payload.get("event") or "")
         expected_for_event = PaymentService._EVENT_STATUS_MAP.get(event_type)
-        data_status = str(data.get("status") or "").lower()
+        data_status = normalize_payment_status(data.get("status"))
         if expected_for_event is not None:
             # Event maps to a known status; validate data.status is consistent.
             claimed_status = expected_for_event
@@ -125,7 +125,7 @@ class PaymentService:
             return None
         tx_id = str(transaction.get("id") or "")
         reference = str(transaction.get("reference") or "")
-        claimed_status = str(transaction.get("status") or "").lower()
+        claimed_status = normalize_payment_status(transaction.get("status"))
         if not tx_id or not claimed_status:
             return None
         return tx_id, reference, claimed_status, transaction.get("amount")
@@ -281,7 +281,7 @@ class PaymentService:
                 # V1_LEGACY_FALLBACK: no reference available — skip live verification.
 
             if verified is not None:
-                if verified.status != claimed_status:
+                if normalize_payment_status(verified.status) != claimed_status:
                     raise PaymentWebhookError("Webhook status does not match provider status")
                 if claimed_amount is not None and money(Decimal(str(claimed_amount))) != money(payment.amount):
                     raise PaymentWebhookError("Webhook amount does not match order amount")
@@ -398,12 +398,8 @@ class PaymentService:
                     verified = self.provider.get_payment_status(reference=verify_ref)
                 # V1_LEGACY_FALLBACK: no reference — skip live verification.
             if verified is not None:
-                # BUG-07: Normalize both sides of the status comparison so that
-                # gateway aliases like "success" don't cause a false mismatch.
-                _COMPLETED_ALIASES = {"completed", "success", "paid", "captured"}
-                verified_norm = "completed" if verified.status.lower() in _COMPLETED_ALIASES else verified.status.lower()
-                claimed_norm = "completed" if claimed_status.lower() in _COMPLETED_ALIASES else claimed_status.lower()
-                if verified_norm != claimed_norm:
+                # BUG-07: aliases like "success" are normalized by the provider and the webhook parser.
+                if normalize_payment_status(verified.status) != normalize_payment_status(claimed_status):
                     raise PaymentWebhookError("Webhook status does not match provider status")
                 if money(verified.amount) != money(deposit.amount):
                     raise PaymentWebhookError("Provider amount does not match deposit amount")
@@ -466,3 +462,4 @@ class PaymentService:
         validate_transition(old, target)
         order.status = target.value
         self.db.add(AuditLog(order_id=order.id, actor_type="system", actor_id=actor_id, event_type=event_type, from_state=old, to_state=target.value))
+        enqueue_purchase_status_update(self.db, order.id, target.value, self.settings)
