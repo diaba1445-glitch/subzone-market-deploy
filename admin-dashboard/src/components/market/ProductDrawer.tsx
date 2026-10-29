@@ -270,13 +270,17 @@ export function ProductDrawer({
         </header>
 
         <div className="flex-1 space-y-4 overflow-y-auto overscroll-contain p-4 text-sm">
-          <ProductCoverImage
-            src={getProductCoverUrl(product)}
-            alt={product.display_name}
-            label={product.display_name}
-            loading="eager"
-            className="h-28 sm:h-32 w-full rounded-2xl border border-white/[0.08]"
-          />
+          {/* 16:9 matches the cover artwork, so object-cover no longer crops it */}
+          <div className="relative aspect-video w-full overflow-hidden rounded-2xl border border-white/[0.1] shadow-lg shadow-black/40">
+            <ProductCoverImage
+              src={getProductCoverUrl(product)}
+              alt={product.display_name}
+              label={product.display_name}
+              loading="eager"
+              className="h-full w-full"
+            />
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1/3 bg-gradient-to-t from-[#090d16]/70 to-transparent" aria-hidden="true" />
+          </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <span
