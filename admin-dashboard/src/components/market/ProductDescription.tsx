@@ -146,11 +146,11 @@ export function ProductDescription({ rawDescription }: ProductDescriptionProps) 
         {parsed.items.length > 0 && (
           <dl className="divide-y divide-slate-800/70 border-y border-slate-800/70">
             {parsed.items.map((item, index) => (
-              <div key={`${item.label}-${index}`} className="grid gap-0.5 py-2.5 sm:grid-cols-[9rem_1fr] sm:gap-3">
-                <dt className="text-2xs font-semibold uppercase tracking-wide text-slate-500">
+              <div key={`${item.label}-${index}`} dir="auto" className="grid gap-0.5 py-2.5 text-start sm:grid-cols-[9rem_1fr] sm:gap-3">
+                <dt dir="auto" className="text-start text-2xs font-semibold uppercase tracking-wide text-slate-500">
                   {item.label}
                 </dt>
-                <dd className="break-words text-[13px] font-medium leading-5 text-slate-200">
+                <dd dir="auto" className="break-words text-start text-[13px] font-medium leading-5 text-slate-200">
                   <LinkifiedText text={item.value} />
                 </dd>
               </div>
@@ -161,7 +161,7 @@ export function ProductDescription({ rawDescription }: ProductDescriptionProps) 
         {parsed.generalText.length > 0 && (
           <div className="space-y-2 text-[13px] leading-6 text-slate-300">
             {parsed.generalText.map((paragraph, index) => (
-              <p key={index} className="break-words">
+              <p key={index} dir="auto" className="break-words text-start">
                 <LinkifiedText text={paragraph} />
               </p>
             ))}
@@ -174,7 +174,7 @@ export function ProductDescription({ rawDescription }: ProductDescriptionProps) 
               <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
               <span>{t("warranty_policy")}</span>
             </div>
-            <p className="leading-relaxed text-amber-200/90">
+            <p dir="auto" className="text-start leading-relaxed text-amber-200/90">
               <LinkifiedText text={parsed.warranty} />
             </p>
           </div>

@@ -280,7 +280,8 @@ export function ProductDrawer({
           <div className="min-w-0 flex-1">
             <h2
               id={titleId}
-              className="line-clamp-2 text-base font-bold leading-snug tracking-tight text-white"
+              dir="auto"
+              className="line-clamp-2 text-start text-base font-bold leading-snug tracking-tight text-white"
             >
               {product.display_name}
             </h2>
@@ -299,13 +300,13 @@ export function ProductDrawer({
                 </span>
               )}
               {product.duration && (
-                <span className="inline-flex items-center gap-1 text-2xs font-medium text-indigo-300">
+                <span dir="auto" className="inline-flex items-center gap-1 text-2xs font-medium text-indigo-300">
                   <Clock className="h-3 w-3" />
                   {product.duration}
                 </span>
               )}
             </div>
-            <p className="mt-1 truncate text-2xs font-semibold uppercase tracking-wider text-slate-400">
+            <p dir="auto" className="mt-1 truncate text-start text-2xs font-semibold uppercase tracking-wider text-slate-400">
               {product.category_name || t("market_title")}
             </p>
           </div>

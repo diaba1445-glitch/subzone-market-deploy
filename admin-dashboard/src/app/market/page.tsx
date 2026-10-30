@@ -575,11 +575,11 @@ export default function MarketHomePage() {
                     <span className="block text-[11px] font-extrabold uppercase tracking-widest text-sky-400">
                       {t("todays_pick")}
                     </span>
-                    <h2 className="line-clamp-2 text-base sm:text-lg font-extrabold leading-tight text-white drop-shadow-md">
+                    <h2 dir="auto" className="line-clamp-2 text-start text-base sm:text-lg font-extrabold leading-tight text-white drop-shadow-md">
                       {product.display_name}
                     </h2>
                     {product.duration && (
-                      <p className="text-2xs font-semibold text-slate-300">
+                      <p dir="auto" className="text-start text-2xs font-semibold text-slate-300">
                         {product.duration}
                       </p>
                     )}
@@ -757,11 +757,11 @@ export default function MarketHomePage() {
 
                 <div className="flex flex-1 flex-col justify-between space-y-2 p-3 sm:p-3.5">
                   <div className="space-y-1">
-                    <p className="truncate text-[10px] font-bold tracking-wider uppercase text-zinc-400">
+                    <p dir="auto" className="truncate text-start text-[10px] font-bold tracking-wider uppercase text-zinc-400">
                       {product.category_name || t("all_categories")}
                       {product.duration ? ` · ${product.duration}` : ""}
                     </p>
-                    <h3 className="line-clamp-2 min-h-[2.4rem] text-xs sm:text-sm font-bold leading-snug text-white transition-colors group-hover:text-blue-300">
+                    <h3 dir="auto" className="line-clamp-2 min-h-[2.4rem] text-start text-xs sm:text-sm font-bold leading-snug text-white transition-colors group-hover:text-blue-300">
                       {product.display_name}
                     </h3>
                   </div>
