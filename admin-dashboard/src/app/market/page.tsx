@@ -761,19 +761,27 @@ export default function MarketHomePage() {
                     </h3>
                   </div>
 
-                  <div className="flex items-end justify-between gap-1 border-t border-white/[0.05] pt-2">
-                    <div className="flex min-w-0 flex-wrap items-baseline gap-1">
+                  <div className={clsx(
+                    "border-t border-white/[0.05] pt-2",
+                    isSupportAssisted
+                      ? "flex flex-col items-start gap-1.5"
+                      : "flex items-end justify-between gap-1"
+                  )}>
+                    <div className={clsx(
+                      "flex min-w-0 flex-wrap items-baseline gap-1",
+                      isSupportAssisted && "w-full"
+                    )}>
                       <span className="text-base sm:text-lg font-black tabular-nums tracking-tight text-[#2f80ed]">
                         {formatPrice(product.price, product.price_usdt)}
                       </span>
                       {product.original_price && parseFloat(product.original_price) > 0 && (
-                        <span className="text-2xs tabular-nums text-zinc-500 line-through">
+                        <span className="whitespace-nowrap text-2xs tabular-nums text-zinc-500 line-through">
                           {formatPrice(product.original_price)}
                         </span>
                       )}
                     </div>
 
-                    <div className="shrink-0">
+                    <div className={isSupportAssisted ? "max-w-full" : "shrink-0"}>
                       {(() => {
                         const qty = product.available_quantity ?? 0;
                         if (isSupportAssisted) {

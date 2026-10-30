@@ -162,7 +162,9 @@ export function ProductDrawer({
     Math.max(1, configuredMaxQuantity),
   );
   const isInvite = product.is_team_invite || details?.is_team_invite;
-  const isSupportAssisted = product.purchase_mode === "SUPPORT_ASSISTED";
+  // The product list can be stale after an admin changes its purchase mode.
+  // Prefer the freshly fetched detail response when choosing the checkout flow.
+  const isSupportAssisted = (details?.purchase_mode ?? product.purchase_mode) === "SUPPORT_ASSISTED";
   const supportPurchaseStatus = details?.support_purchase_status ?? product.support_purchase_status;
   const isSupportSoldOut = isSupportAssisted && supportPurchaseStatus === "SOLD_OUT";
   const inStock = isSupportAssisted
