@@ -285,10 +285,15 @@ export function ProductDrawer({
               {product.display_name}
             </h2>
             <div className="mt-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
+              {isSupportAssisted && (
+                <span className="basis-full text-2xs font-semibold text-sky-300">
+                  {t("support_price_estimate")}
+                </span>
+              )}
               <span className="text-lg font-extrabold text-white">
                 {formatPrice(product.price, product.price_usdt)}
               </span>
-              {product.original_price && parseFloat(product.original_price) > 0 && (
+              {!isSupportAssisted && product.original_price && parseFloat(product.original_price) > 0 && (
                 <span className="text-xs text-slate-500 line-through">
                   {formatPrice(product.original_price)}
                 </span>

@@ -26,7 +26,7 @@ const statusOptions = statuses.filter((item) => item.value) as Array<{
   value: SupportPurchaseStatus;
   label: string;
 }>;
-const PAGE_SIZE = 100;
+const PAGE_SIZE = 20;
 
 function statusVariant(status: SupportPurchaseStatus): "success" | "warning" | "danger" | "default" {
   if (status === "COMPLETED") return "success";
@@ -44,7 +44,7 @@ export default function PurchaseInquiriesPage() {
 
   const inquiriesQuery = useQuery({
     queryKey: ["supportPurchaseInquiries", statusFilter, page],
-    queryFn: () => getSupportPurchaseInquiries(statusFilter, page * PAGE_SIZE),
+    queryFn: () => getSupportPurchaseInquiries(statusFilter, page * PAGE_SIZE, PAGE_SIZE),
     refetchInterval: 30000,
   });
 

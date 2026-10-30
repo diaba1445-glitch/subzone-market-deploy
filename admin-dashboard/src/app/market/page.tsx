@@ -163,7 +163,12 @@ export default function MarketHomePage() {
   }, [products, selectedCategory, searchQuery]);
 
   const featuredProducts = useMemo(
-    () => products.filter((product) => product.is_featured),
+    () => products.filter((product) =>
+      product.is_featured &&
+      product.in_stock &&
+      product.available_quantity > 0 &&
+      (product.purchase_mode !== "SUPPORT_ASSISTED" || product.support_purchase_status === "AVAILABLE")
+    ),
     [products]
   );
 
@@ -632,7 +637,7 @@ export default function MarketHomePage() {
       )}
 
       <div className="py-2 text-center">
-        <h2 className="text-2xl sm:text-3xl font-serif italic tracking-wide text-white/95">
+        <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-white/95">
           {isRTL ? "جميع المنتجات" : "All products"}
         </h2>
       </div>
@@ -767,18 +772,22 @@ export default function MarketHomePage() {
                       ? "flex flex-col items-start gap-1.5"
                       : "flex items-end justify-between gap-1"
                   )}>
-                    <div className={clsx(
-                      "flex min-w-0 flex-wrap items-baseline gap-1",
-                      isSupportAssisted && "w-full"
-                    )}>
-                      <span className="text-base sm:text-lg font-black tabular-nums tracking-tight text-[#2f80ed]">
-                        {formatPrice(product.price, product.price_usdt)}
-                      </span>
-                      {product.original_price && parseFloat(product.original_price) > 0 && (
-                        <span className="whitespace-nowrap text-2xs tabular-nums text-zinc-500 line-through">
-                          {formatPrice(product.original_price)}
+                    <div className={clsx("min-w-0", isSupportAssisted && "w-full")}>
+                      {isSupportAssisted && (
+                        <span className="mb-0.5 block text-2xs font-semibold text-sky-300">
+                          {t("support_price_estimate")}
                         </span>
                       )}
+                      <div className="flex min-w-0 flex-wrap items-baseline gap-1">
+                        <span className="text-base sm:text-lg font-black tabular-nums tracking-tight text-[#2f80ed]">
+                          {formatPrice(product.price, product.price_usdt)}
+                        </span>
+                        {!isSupportAssisted && product.original_price && parseFloat(product.original_price) > 0 && (
+                          <span className="whitespace-nowrap text-2xs tabular-nums text-zinc-500 line-through">
+                            {formatPrice(product.original_price)}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className={isSupportAssisted ? "max-w-full" : "shrink-0"}>

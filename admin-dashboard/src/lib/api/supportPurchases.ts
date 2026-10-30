@@ -27,10 +27,11 @@ export interface SupportPurchaseInquiryList {
 export async function getSupportPurchaseInquiries(
   status?: SupportPurchaseStatus | "",
   offset = 0,
+  limit = 20,
 ): Promise<SupportPurchaseInquiryList> {
   return apiClient<SupportPurchaseInquiryList>("/api/v1/admin/purchase-inquiries", {
     method: "GET",
-    params: { status: status || undefined, limit: 100, offset },
+    params: { status: status || undefined, limit, offset },
   });
 }
 
