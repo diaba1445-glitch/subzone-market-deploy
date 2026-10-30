@@ -117,6 +117,8 @@ export default function ProductsPage() {
   const [createOriginalPrice, setCreateOriginalPrice] = useState("");
   const [createCategoryId, setCreateCategoryId] = useState<number | undefined>(undefined);
   const [createProviderId, setCreateProviderId] = useState<number | undefined>(undefined);
+  const [createPurchaseMode, setCreatePurchaseMode] = useState<"DIRECT" | "SUPPORT_ASSISTED">("DIRECT");
+  const [createSupportPurchaseStatus, setCreateSupportPurchaseStatus] = useState<"AVAILABLE" | "SOLD_OUT">("AVAILABLE");
   const [createDescription, setCreateDescription] = useState("");
   const [createBroadcastImageUrl, setCreateBroadcastImageUrl] = useState("");
   const [createStoreVisible, setCreateStoreVisible] = useState(true);
@@ -311,6 +313,8 @@ export default function ProductsPage() {
     setCreateOriginalPrice("");
     setCreateCategoryId(undefined);
     setCreateProviderId(undefined);
+    setCreatePurchaseMode("DIRECT");
+    setCreateSupportPurchaseStatus("AVAILABLE");
     setCreateDescription("");
     setCreateBroadcastImageUrl("");
     setCreateStoreVisible(true);
@@ -331,10 +335,10 @@ export default function ProductsPage() {
       setFormError("Product name is required.");
       return;
     }
-    const cost = parseFloat(createSupplierCost);
+    const cost = createPurchaseMode === "SUPPORT_ASSISTED" ? 0 : parseFloat(createSupplierCost);
     const price = parseFloat(createCustomerPrice);
     const parsedOriginal = createOriginalPrice.trim() !== "" ? parseFloat(createOriginalPrice.trim()) : null;
-    if (isNaN(cost) || cost <= 0) {
+    if (createPurchaseMode === "DIRECT" && (isNaN(cost) || cost <= 0)) {
       setFormError("Valid supplier cost greater than 0 is required.");
       return;
     }
@@ -347,16 +351,20 @@ export default function ProductsPage() {
     createMutation.mutate({
       name: createName.trim(),
       custom_name: createCustomName.trim() ? createCustomName.trim() : undefined,
-      supplier_cost: createSupplierCost.trim(),
+      supplier_cost: createPurchaseMode === "SUPPORT_ASSISTED" ? "0" : createSupplierCost.trim(),
       customer_price: createCustomerPrice.trim(),
       original_price: parsedOriginal !== null && !isNaN(parsedOriginal) && parsedOriginal > 0 ? parsedOriginal : undefined,
       category_id: createCategoryId ? Number(createCategoryId) : undefined,
-      provider_id: createProviderId ? Number(createProviderId) : undefined,
+      provider_id: createPurchaseMode === "SUPPORT_ASSISTED" || !createProviderId
+        ? undefined
+        : Number(createProviderId),
       description: createDescription.trim() ? createDescription.trim() : undefined,
       broadcast_image_url: createBroadcastImageUrl.trim() ? normalizeUploadUrl(createBroadcastImageUrl.trim()) : undefined,
       store_visible: createStoreVisible,
       is_active: createIsActive,
-      fulfillment_source: createFulfillmentSource,
+      purchase_mode: createPurchaseMode,
+      support_purchase_status: createSupportPurchaseStatus,
+      fulfillment_source: createPurchaseMode === "SUPPORT_ASSISTED" ? "SUPPLIER" : createFulfillmentSource,
       own_stock_delivery_template: createOwnStockDeliveryTemplate.trim() || undefined,
       currency: "EGP",
     });
@@ -1016,7 +1024,7 @@ export default function ProductsPage() {
                       <th className="px-4 py-3.5 font-medium w-16 text-center">Store Pos</th>
                     )}
                     <th className="px-5 py-3.5 font-medium">Product</th>
-                    <th className="px-4 py-3.5 font-medium">Provider</th>
+                    <th className="px-4 py-3.5 font-medium">Provider / Process</th>
                     <th className="px-4 py-3.5 font-medium">Category</th>
                     <th className="px-4 py-3.5 font-medium">Customer Price</th>
                     <th className="px-4 py-3.5 font-medium">Stock Status</th>
@@ -1160,7 +1168,11 @@ export default function ProductsPage() {
 
                         {/* Provider Badge */}
                         <td className="px-4 py-4">
-                          {p.is_master ? (
+                          {p.purchase_mode === "SUPPORT_ASSISTED" ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-amber-950/50 text-amber-300 border border-amber-800/60">
+                              Support Assisted
+                            </span>
+                          ) : p.is_master ? (
                             <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-cyan-950/60 text-cyan-300 border border-cyan-800/80">
                               Multi-Provider ({p.routing_sources_count ?? 0})
                             </span>
@@ -1561,7 +1573,7 @@ export default function ProductsPage() {
         isOpen={isCreateOpen}
         onClose={() => setIsCreateOpen(false)}
         title="Create New Product"
-        description="Add a manual offering or service to your catalog. Protected against catalog decoupling bypass."
+        description="Create a product for automatic delivery or for customers to request through support for manual fulfillment."
         size="lg"
         footer={
           <>
@@ -1605,21 +1617,46 @@ export default function ProductsPage() {
             />
           </div>
 
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Purchase Process
+            </label>
+            <select
+              value={createPurchaseMode}
+              onChange={(e) => {
+                const mode = e.target.value as "DIRECT" | "SUPPORT_ASSISTED";
+                setCreatePurchaseMode(mode);
+                if (mode === "SUPPORT_ASSISTED") setCreateFulfillmentSource("SUPPLIER");
+              }}
+              className="w-full px-3 py-2 bg-[#0b0e17] border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-indigo-500 transition-colors"
+            >
+              <option value="DIRECT">Direct checkout and automatic delivery</option>
+              <option value="SUPPORT_ASSISTED">Contact support and manual delivery</option>
+            </select>
+            <p className="mt-1 text-[11px] text-slate-400">
+              {createPurchaseMode === "SUPPORT_ASSISTED"
+                ? "Customers send a tracked request to support. Support confirms availability and price, then arranges delivery."
+                : "Customers pay through the store and receive automatic delivery."}
+            </p>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Input
-              label="Supplier Cost (EGP)"
-              placeholder="e.g., 200.00"
-              type="number"
-              step="0.01"
-              min="0.01"
-              value={createSupplierCost}
-              onChange={(e) => setCreateSupplierCost(e.target.value)}
-              required
-              helperText="Authoritative base supplier procurement cost"
-            />
+            {createPurchaseMode === "DIRECT" && (
+              <Input
+                label="Supplier Cost (EGP)"
+                placeholder="e.g., 200.00"
+                type="number"
+                step="0.01"
+                min="0.01"
+                value={createSupplierCost}
+                onChange={(e) => setCreateSupplierCost(e.target.value)}
+                required
+                helperText="Authoritative base supplier procurement cost"
+              />
+            )}
 
             <Input
-              label="Customer Price (EGP)"
+              label={createPurchaseMode === "SUPPORT_ASSISTED" ? "Displayed Price (EGP)" : "Customer Price (EGP)"}
               placeholder="e.g., 250.00"
               type="number"
               step="0.01"
@@ -1627,7 +1664,9 @@ export default function ProductsPage() {
               value={createCustomerPrice}
               onChange={(e) => setCreateCustomerPrice(e.target.value)}
               required
-              helperText="Initial selling price in EGP"
+              helperText={createPurchaseMode === "SUPPORT_ASSISTED"
+                ? "Starting price shown in the store; support confirms the final price before payment"
+                : "Initial selling price in EGP"}
             />
 
             <Input
@@ -1661,43 +1700,74 @@ export default function ProductsPage() {
               </select>
             </div>
 
+            {createPurchaseMode === "SUPPORT_ASSISTED" ? (
+              <p className="self-center text-[11px] text-slate-400">
+                Support handles these requests manually. No provider is used to fulfill them.
+              </p>
+            ) : createFulfillmentSource === "SUPPLIER" ? (
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Provider Origin
+                </label>
+                <select
+                  value={createProviderId ?? ""}
+                  onChange={(e) => setCreateProviderId(e.target.value ? Number(e.target.value) : undefined)}
+                  className="w-full px-3 py-2 bg-[#0b0e17] border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-indigo-500 transition-colors"
+                >
+                  <option value="">Default Provider (InsightX)</option>
+                  {providers.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <p className="self-center text-[11px] text-slate-400">
+                Provider origin does not apply when delivery uses your own stock.
+              </p>
+            )}
+          </div>
+
+          {createPurchaseMode === "SUPPORT_ASSISTED" ? (
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Provider Origin
+                Support Sale Status
               </label>
               <select
-                value={createProviderId ?? ""}
-                onChange={(e) => setCreateProviderId(e.target.value ? Number(e.target.value) : undefined)}
+                value={createSupportPurchaseStatus}
+                onChange={(e) => setCreateSupportPurchaseStatus(e.target.value as "AVAILABLE" | "SOLD_OUT")}
                 className="w-full px-3 py-2 bg-[#0b0e17] border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-indigo-500 transition-colors"
               >
-                <option value="">Default Provider (InsightX)</option>
-                {providers.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
+                <option value="AVAILABLE">Available</option>
+                <option value="SOLD_OUT">Sold out</option>
               </select>
+              <p className="mt-1 text-[11px] text-slate-400">
+                Customers can request this product while support sale status is Available.
+              </p>
             </div>
-          </div>
+          ) : (
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Delivery Source
+              </label>
+              <select
+                value={createFulfillmentSource}
+                onChange={(e) => setCreateFulfillmentSource(e.target.value as "SUPPLIER" | "OWN_STOCK")}
+                className="w-full px-3 py-2 bg-[#0b0e17] border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-indigo-500 transition-colors"
+              >
+                <option value="SUPPLIER">Supplier fulfillment</option>
+                <option value="OWN_STOCK">My own stock (codes or links)</option>
+              </select>
+              <p className="mt-1 text-[11px] text-slate-400">
+                {createFulfillmentSource === "OWN_STOCK"
+                  ? "Own-stock products are sold only while an unused item is in inventory."
+                  : "The selected provider automatically fulfills each paid order."}
+              </p>
+            </div>
+          )}
 
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
-              Delivery Source
-            </label>
-            <select
-              value={createFulfillmentSource}
-              onChange={(e) => setCreateFulfillmentSource(e.target.value as "SUPPLIER" | "OWN_STOCK")}
-              className="w-full px-3 py-2 bg-[#0b0e17] border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-indigo-500 transition-colors"
-            >
-              <option value="SUPPLIER">Supplier fulfillment</option>
-              <option value="OWN_STOCK">My own stock (codes or links)</option>
-            </select>
-            <p className="mt-1 text-[11px] text-slate-400">
-              Own-stock products are sold only while an unused item is in inventory.
-            </p>
-          </div>
-
-          {createFulfillmentSource === "OWN_STOCK" && (
+          {createPurchaseMode === "DIRECT" && createFulfillmentSource === "OWN_STOCK" && (
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
                 Default Delivery Message (Optional)

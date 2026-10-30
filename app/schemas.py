@@ -269,7 +269,7 @@ class AdminProductDetailResponse(AdminProductListItem):
 class AdminProductCreateRequest(BaseModel):
     """Request body for creating a new product directly (manual/custom offerings)."""
     name: str = Field(min_length=1, max_length=255)
-    supplier_cost: Decimal = Field(gt=0)
+    supplier_cost: Decimal = Field(ge=0)
     customer_price: Decimal = Field(gt=0)
     custom_name: str | None = Field(default=None, max_length=255)
     description: str | None = None

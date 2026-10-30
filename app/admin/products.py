@@ -522,6 +522,11 @@ def create_product(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Own stock can only be used with direct checkout products.",
         )
+    if body.purchase_mode == "DIRECT" and body.supplier_cost <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Direct checkout products require a supplier cost greater than zero.",
+        )
     # Validate category
     if body.category_id is not None:
         if db.get(Category, body.category_id) is None:
