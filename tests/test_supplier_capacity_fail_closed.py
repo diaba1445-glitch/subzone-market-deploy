@@ -15,6 +15,9 @@ Covers:
 - Test L: Reseller compatibility preserved
 - Test M: Unexpected programming exceptions are not silently swallowed
 - Test N: Healthy cached snapshot remains unmutated after subsequent failure
+- Test O: Failed live recheck does not blank the browsing catalog
+- Test P: Browse re-verifies after a failed live recheck with an expired cache
+- Test Q: Real outage still fails closed for browsing
 """
 
 from __future__ import annotations
@@ -529,3 +532,65 @@ def test_n_healthy_cached_snapshot_remains_unmutated_after_failure(db):
     assert cached_in_store.is_healthy is True
     assert cached_in_store.is_unreachable is False
     assert cached_in_store.balance_usdt == Decimal("20.00")
+
+
+# ---------------------------------------------------------------------------
+# Test O: A failed live recheck blocks only its own caller
+# ---------------------------------------------------------------------------
+def _healthy_mock() -> MagicMock:
+    mock = MagicMock()
+    mock.get_balance.return_value = {"balance": "20.00", "currency": "USDT"}
+    mock.get_products.return_value = [
+        {"supplier_product_id": "IX-101", "stock": 10, "available": True, "price_usdt": "5.00"}
+    ]
+    return mock
+
+
+def _failing_mock() -> MagicMock:
+    mock = MagicMock()
+    mock.get_balance.side_effect = ProviderError("Temporary blip", status_code=503)
+    return mock
+
+
+def test_o_failed_live_check_does_not_blank_browsing_catalog(db):
+    """One failed checkout recheck must not show the whole catalog as out of stock."""
+    prod_ix, _, _ = _seed_products(db)
+    settings = _make_settings(preflight_supplier_balance_fail_closed=True)
+    SupplierCapacityService(db, settings, supplier_provider=_healthy_mock()).get_product_capacity(prod_ix, live=True)
+
+    svc_failing = SupplierCapacityService(db, settings, supplier_provider=_failing_mock())
+    assert svc_failing.get_product_capacity(prod_ix, live=True).is_purchasable is False
+
+    browse_cap = svc_failing.get_product_capacity(prod_ix, live=False)
+    assert browse_cap.is_purchasable is True
+    assert browse_cap.available_quantity == 4
+
+
+def test_p_browse_refreshes_after_failed_live_check_with_expired_cache(db):
+    """With an expired cache, browsing re-verifies instead of waiting out an outage entry."""
+    prod_ix, _, _ = _seed_products(db)
+    settings = _make_settings(preflight_supplier_balance_fail_closed=True)
+    SupplierCapacityService(db, settings, supplier_provider=_healthy_mock()).get_product_capacity(prod_ix, live=True)
+    SupplierCapacityService._cached_snapshots["insightx"].timestamp -= 60
+
+    svc_failing = SupplierCapacityService(db, settings, supplier_provider=_failing_mock())
+    assert svc_failing.get_product_capacity(prod_ix, live=True).is_purchasable is False
+
+    svc_recovered = SupplierCapacityService(db, settings, supplier_provider=_healthy_mock())
+    assert svc_recovered.get_product_capacity(prod_ix, live=False).is_purchasable is True
+
+
+def test_q_real_outage_still_fails_closed_for_browsing(db):
+    """A browse refresh that fails after the cache expires still zeroes capacity."""
+    prod_ix, _, _ = _seed_products(db)
+    settings = _make_settings(preflight_supplier_balance_fail_closed=True)
+    SupplierCapacityService(db, settings, supplier_provider=_healthy_mock()).get_product_capacity(prod_ix, live=True)
+    SupplierCapacityService._cached_snapshots["insightx"].timestamp -= 60
+
+    failing = _failing_mock()
+    svc_failing = SupplierCapacityService(db, settings, supplier_provider=failing)
+    assert svc_failing.get_product_capacity(prod_ix, live=False).is_purchasable is False
+
+    # Outage entry is honoured, so browsing does not re-hit a down supplier.
+    assert svc_failing.get_product_capacity(prod_ix, live=False).is_purchasable is False
+    assert failing.get_balance.call_count == 1

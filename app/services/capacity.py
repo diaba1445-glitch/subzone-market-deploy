@@ -506,7 +506,10 @@ class SupplierCapacityService:
                         is_unreachable=True,
                         error_type=error_type,
                     )
-                    SupplierCapacityService._outage_snapshots[provider_slug] = outage_snap
+                    # A failed live recheck blocks only its caller; sharing it would show
+                    # the provider's whole catalog as out of stock after a single blip.
+                    if not force_refresh:
+                        SupplierCapacityService._outage_snapshots[provider_slug] = outage_snap
                     return outage_snap
                 else:
                     logger.info(
