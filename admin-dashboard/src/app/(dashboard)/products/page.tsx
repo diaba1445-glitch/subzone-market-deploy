@@ -1224,13 +1224,8 @@ export default function ProductsPage() {
                                 </span>
                               )}
                               <span className="text-[10px] text-slate-500 block">
-                                Requires admin availability and provider availability; wallet ignored
+                                No stock is tracked; support confirms availability and fulfills manually
                               </span>
-                              {p.provider_stock !== null && p.provider_stock !== undefined && (
-                                <span className="text-[10px] text-cyan-300 block">
-                                  {p.is_master ? "Provider bots total" : "Provider bot stock"}: {p.provider_stock}
-                                </span>
-                              )}
                             </div>
                           ) : p.availability ? (
                             <div className="space-y-1">

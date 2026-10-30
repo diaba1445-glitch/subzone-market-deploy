@@ -351,6 +351,11 @@ def list_products(
             item.is_purchasable = cap.is_purchasable
         else:
             item.stock = _extract_stock(p)
+        if p.purchase_mode == "SUPPORT_ASSISTED":
+            # Support availability is a yes/no state, not an inventory count.
+            # Keep purchasable_quantity as the request limit, but never report it as stock.
+            item.stock = None
+            item.provider_stock = None
         if (
             p.stock_override is not None
             and p.fulfillment_source != "OWN_STOCK"
@@ -423,6 +428,7 @@ def get_product(
         own_quantity = 0
         support_quantity = 10 if support_purchase_is_available(db, product) else 0
         cap = None
+        provider_stock = None
     else:
         own_quantity = 0
         support_quantity = 0
@@ -471,7 +477,9 @@ def get_product(
     elif product.purchase_mode == "SUPPORT_ASSISTED":
         extra_fields.update({
             "availability": support_quantity > 0,
-            "stock": support_quantity,
+            "support_purchase_status": "AVAILABLE" if support_quantity > 0 else "SOLD_OUT",
+            "stock": None,
+            "provider_stock": None,
             "balance_capacity": None,
             "purchasable_quantity": support_quantity,
             "is_purchasable": support_quantity > 0,
