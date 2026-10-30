@@ -46,6 +46,8 @@ export default function AnalyticsPage() {
   const [rangePreset, setRangePreset] = useState<PresetRange>("30d");
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
+  const [showCustomRangeForm, setShowCustomRangeForm] = useState(false);
+  const [appliedCustomRange, setAppliedCustomRange] = useState<{ start: string; end: string } | null>(null);
   const [dateError, setDateError] = useState<string | null>(null);
   const [showDailyTable, setShowDailyTable] = useState(false);
 
@@ -60,16 +62,16 @@ export default function AnalyticsPage() {
       const from = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
       return { dateFrom: from.toISOString(), dateTo: now.toISOString() };
     }
-    if (rangePreset === "custom" && customStart && customEnd) {
+    if (rangePreset === "custom" && appliedCustomRange) {
       return {
-        dateFrom: `${customStart}T00:00:00Z`,
-        dateTo: `${customEnd}T23:59:59Z`,
+        dateFrom: `${appliedCustomRange.start}T00:00:00Z`,
+        dateTo: `${appliedCustomRange.end}T23:59:59Z`,
       };
     }
     // Default 30d
     const from = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
     return { dateFrom: from.toISOString(), dateTo: now.toISOString() };
-  }, [rangePreset, customStart, customEnd]);
+  }, [rangePreset, appliedCustomRange]);
 
   // Queries
   const {
@@ -100,9 +102,10 @@ export default function AnalyticsPage() {
     data: productsData,
     isLoading: productsLoading,
     isError: productsError,
+    isFetching: productsFetching,
   } = useQuery({
-    queryKey: ["analytics", "products", 20],
-    queryFn: () => getProductsAnalytics(20),
+    queryKey: ["analytics", "products", 5],
+    queryFn: () => getProductsAnalytics(5),
     staleTime: 60 * 1000,
   });
 
@@ -119,7 +122,7 @@ export default function AnalyticsPage() {
   });
 
   const isRefreshingAny =
-    overviewFetching || salesFetching || customersFetching;
+    overviewFetching || salesFetching || customersFetching || productsFetching;
 
   const handleRefreshAll = () => {
     queryClient.invalidateQueries({ queryKey: ["analytics"] });
@@ -143,20 +146,23 @@ export default function AnalyticsPage() {
       setDateError("Selected date range cannot exceed 366 days.");
       return;
     }
+    setAppliedCustomRange({ start: customStart, end: customEnd });
     setRangePreset("custom");
+    setShowCustomRangeForm(false);
   };
 
   return (
     <div className="space-y-6">
       {/* Top Header & Range Controls */}
-      <div className="flex flex-col gap-4 pb-4 border-b lg:flex-row lg:items-center lg:justify-between border-slate-800">
+      <header className="flex flex-col gap-4 border-b border-slate-800 pb-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-xl font-bold text-white">Store Analytics & Reports</h1>
-            <Badge variant="success">Authoritative Backend</Badge>
-          </div>
-          <p className="mt-1 text-xs text-slate-400">
-            Server-computed revenue, profit margins, product velocity, and customer cohorts
+          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-emerald-400">Reports</p>
+          <h1 className="mt-1 text-xl font-bold tracking-tight text-white sm:text-2xl">Business analytics</h1>
+          <p className="mt-1 text-sm text-slate-400">
+            Sales for the selected period, with customer and all-time store context.
+          </p>
+          <p className="mt-1 text-xs text-slate-500">
+            Reporting period: {formatDate(dateFrom)} – {formatDate(dateTo)}
           </p>
         </div>
 
@@ -164,10 +170,13 @@ export default function AnalyticsPage() {
           {/* Preset Buttons */}
           <div className="flex items-center p-1 border rounded-lg border-slate-800 bg-slate-900/80">
             <button
+              type="button"
               onClick={() => {
                 setRangePreset("7d");
+                setShowCustomRangeForm(false);
                 setDateError(null);
               }}
+              aria-pressed={rangePreset === "7d"}
               className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
                 rangePreset === "7d"
                   ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
@@ -177,10 +186,13 @@ export default function AnalyticsPage() {
               7 Days
             </button>
             <button
+              type="button"
               onClick={() => {
                 setRangePreset("30d");
+                setShowCustomRangeForm(false);
                 setDateError(null);
               }}
+              aria-pressed={rangePreset === "30d"}
               className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
                 rangePreset === "30d"
                   ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
@@ -190,10 +202,13 @@ export default function AnalyticsPage() {
               30 Days
             </button>
             <button
+              type="button"
               onClick={() => {
                 setRangePreset("90d");
+                setShowCustomRangeForm(false);
                 setDateError(null);
               }}
+              aria-pressed={rangePreset === "90d"}
               className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
                 rangePreset === "90d"
                   ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
@@ -203,7 +218,18 @@ export default function AnalyticsPage() {
               90 Days
             </button>
             <button
-              onClick={() => setRangePreset("custom")}
+              type="button"
+              onClick={() => {
+                if (!showCustomRangeForm && appliedCustomRange) {
+                  setCustomStart(appliedCustomRange.start);
+                  setCustomEnd(appliedCustomRange.end);
+                }
+                setShowCustomRangeForm((visible) => !visible);
+                setDateError(null);
+              }}
+              aria-expanded={showCustomRangeForm}
+              aria-controls="custom-date-range"
+              aria-pressed={rangePreset === "custom"}
               className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
                 rangePreset === "custom"
                   ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
@@ -227,38 +253,43 @@ export default function AnalyticsPage() {
             Refresh
           </Button>
         </div>
-      </div>
+      </header>
 
       {/* Custom Date Form (if selected) */}
-      {rangePreset === "custom" && (
+      {showCustomRangeForm && (
         <form
+          id="custom-date-range"
           onSubmit={handleApplyCustom}
-          className="flex flex-wrap items-center gap-3 p-3.5 border rounded-xl border-slate-800 bg-slate-900/50"
+          className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4"
         >
-          <Calendar className="w-4 h-4 text-emerald-400" />
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-400">From:</span>
+          <div className="flex items-center gap-2 self-center">
+            <Calendar className="h-4 w-4 text-emerald-400" />
+            <span className="text-sm font-medium text-slate-200">Choose a date range</span>
+          </div>
+          <label className="grid gap-1 text-xs text-slate-400">
+            Start date
             <Input
               type="date"
               value={customStart}
               onChange={(e) => setCustomStart(e.target.value)}
-              className="w-36 h-8 text-xs bg-slate-950 border-slate-700 text-slate-200"
+              className="h-9 w-40 border-slate-700 bg-slate-950 text-sm text-slate-200"
             />
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-400">To:</span>
+          </label>
+          <label className="grid gap-1 text-xs text-slate-400">
+            End date
             <Input
               type="date"
               value={customEnd}
               onChange={(e) => setCustomEnd(e.target.value)}
-              className="w-36 h-8 text-xs bg-slate-950 border-slate-700 text-slate-200"
+              className="h-9 w-40 border-slate-700 bg-slate-950 text-sm text-slate-200"
             />
+          </label>
+          <div className="flex gap-2">
+            <Button type="submit" size="sm" className="h-9 px-4">Apply dates</Button>
+            <Button type="button" variant="outline" size="sm" className="h-9" onClick={() => setShowCustomRangeForm(false)}>Cancel</Button>
           </div>
-          <Button type="submit" size="sm" className="h-8 text-xs">
-            Apply Filter
-          </Button>
           {dateError && (
-            <span className="flex items-center gap-1 text-xs text-rose-400">
+            <span role="alert" className="flex items-center gap-1 text-xs text-rose-400">
               <AlertCircle className="w-3.5 h-3.5" />
               {dateError}
             </span>
@@ -266,21 +297,133 @@ export default function AnalyticsPage() {
         </form>
       )}
 
-      {/* RESOURCE BOT WALLETS (SUPPLIER BALANCES) */}
-      <ResourceBotWallets />
+      {/* 2. SALES TREND VISUALIZATION (PERIOD-BOUND) */}
+      <Card className="border-slate-800 bg-slate-900/80">
+        <CardHeader className="pb-4">
+          <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <TrendingUp className="w-5 h-5 text-emerald-400" />
+                Sales performance
+              </CardTitle>
+              <CardDescription>
+                Paid order revenue, fulfilled order profit, and order volume by day.
+              </CardDescription>
+            </div>
+            {salesData && (
+              <span className="text-xs text-slate-400">
+                {formatDate(salesData.date_from)} – {formatDate(salesData.date_to)}
+              </span>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent>
+          {salesLoading ? (
+            <div className="space-y-4">
+              <Skeleton className="h-16 rounded-lg bg-slate-900" />
+              <Skeleton className="h-64 rounded-xl bg-slate-900" />
+            </div>
+          ) : salesError || !salesData ? (
+            <div className="p-4 border rounded-xl border-rose-900/50 bg-rose-950/20 text-rose-300 text-xs flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-400" />
+                Failed to load sales time-series data.
+              </div>
+              <Button size="sm" variant="outline" onClick={() => refetchSales()}>
+                Retry
+              </Button>
+            </div>
+          ) : (
+            <div className="space-y-5">
+              <SalesTrendChart
+                days={salesData.days}
+                totalRevenue={salesData.total_revenue}
+                totalProfit={salesData.total_profit}
+                totalOrders={salesData.total_orders}
+              />
 
+              {/* Daily Breakdown Table Toggle */}
+              {salesData.days.length > 0 && (
+                <div className="pt-2 border-t border-slate-800/80">
+                  <button
+                    onClick={() => setShowDailyTable(!showDailyTable)}
+                    className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-200 transition-colors"
+                  >
+                    {showDailyTable ? (
+                      <>
+                        <ChevronUp className="w-3.5 h-3.5" />
+                        Hide Daily Sales Ledger
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="w-3.5 h-3.5" />
+                        Show Daily Sales Ledger ({salesData.days.length} days)
+                      </>
+                    )}
+                  </button>
+
+                  {showDailyTable && (
+                    <div className="mt-3 overflow-x-auto rounded-lg border border-slate-800">
+                      <table className="w-full text-xs text-left">
+                        <thead className="text-[11px] uppercase bg-slate-950/70 text-slate-400 border-b border-slate-800">
+                          <tr>
+                            <th className="px-4 py-2.5 font-medium">Date</th>
+                            <th className="px-4 py-2.5 font-medium text-right">Orders</th>
+                            <th className="px-4 py-2.5 font-medium text-right">Revenue</th>
+                            <th className="px-4 py-2.5 font-medium text-right">Profit</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/60 bg-slate-900/40">
+                          {salesData.days.map((d) => (
+                            <tr key={d.date} className="hover:bg-slate-800/30">
+                              <td className="px-4 py-2 font-mono text-slate-300">{d.date}</td>
+                              <td className="px-4 py-2 text-right text-slate-200">
+                                {d.orders.toLocaleString()}
+                              </td>
+                              <td className="px-4 py-2 font-medium text-right text-emerald-400">
+                                {formatMoney(d.revenue)}
+                              </td>
+                              <td
+                                className={cn(
+                                  "px-4 py-2 font-medium text-right",
+                                  (parseFloat(d.profit) || 0) < 0 ? "text-rose-400" : "text-cyan-400"
+                                )}
+                              >
+                                {formatMoney(d.profit)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Lifetime totals are available on demand without competing with the selected-period report. */}
+      <details className="group rounded-xl border border-slate-800 bg-slate-900/30">
+        <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
+          <span>
+            <span className="block text-sm font-semibold text-slate-200">All-time store totals</span>
+            <span className="mt-0.5 block text-xs text-slate-500">Lifetime financial summary and order status breakdown</span>
+          </span>
+          <ChevronDown className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-open:rotate-180" aria-hidden="true" />
+        </summary>
+        <div className="space-y-4 border-t border-slate-800 p-4">
       {/* 1. EXECUTIVE OVERVIEW METRICS (ALL TIME) */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold tracking-wide uppercase text-slate-300">
-              Executive Store Summary
-            </h2>
-            <span className="text-xs text-slate-500">(All-Time Database Snapshot)</span>
+            <h2 className="text-sm font-semibold text-slate-200">Financial summary</h2>
+            <span className="text-xs text-slate-500">Lifetime · not affected by the date filter</span>
           </div>
           {overview?.generated_at && (
             <span className="text-xs text-slate-500">
-              As of {formatDate(overview.generated_at)}
+              Updated {formatDate(overview.generated_at)}
             </span>
           )}
         </div>
@@ -451,112 +594,8 @@ export default function AnalyticsPage() {
         </div>
       )}
 
-      {/* 2. SALES TREND VISUALIZATION (PERIOD-BOUND) */}
-      <Card className="border-slate-800 bg-slate-900/80">
-        <CardHeader className="pb-4">
-          <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <CardTitle className="flex items-center gap-2">
-                <TrendingUp className="w-5 h-5 text-emerald-400" />
-                Sales & Revenue Trend
-              </CardTitle>
-              <CardDescription>
-                Daily revenue aggregation from paid orders and fulfilled profit margins
-              </CardDescription>
-            </div>
-            {salesData && (
-              <span className="text-xs text-slate-400">
-                Range: {formatDate(salesData.date_from)} → {formatDate(salesData.date_to)}
-              </span>
-            )}
-          </div>
-        </CardHeader>
-        <CardContent>
-          {salesLoading ? (
-            <div className="space-y-4">
-              <Skeleton className="h-16 rounded-lg bg-slate-900" />
-              <Skeleton className="h-64 rounded-xl bg-slate-900" />
-            </div>
-          ) : salesError || !salesData ? (
-            <div className="p-4 border rounded-xl border-rose-900/50 bg-rose-950/20 text-rose-300 text-xs flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-rose-400" />
-                Failed to load sales time-series data.
-              </div>
-              <Button size="sm" variant="outline" onClick={() => refetchSales()}>
-                Retry
-              </Button>
-            </div>
-          ) : (
-            <div className="space-y-5">
-              <SalesTrendChart
-                days={salesData.days}
-                totalRevenue={salesData.total_revenue}
-                totalProfit={salesData.total_profit}
-                totalOrders={salesData.total_orders}
-              />
-
-              {/* Daily Breakdown Table Toggle */}
-              {salesData.days.length > 0 && (
-                <div className="pt-2 border-t border-slate-800/80">
-                  <button
-                    onClick={() => setShowDailyTable(!showDailyTable)}
-                    className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-200 transition-colors"
-                  >
-                    {showDailyTable ? (
-                      <>
-                        <ChevronUp className="w-3.5 h-3.5" />
-                        Hide Daily Sales Ledger
-                      </>
-                    ) : (
-                      <>
-                        <ChevronDown className="w-3.5 h-3.5" />
-                        Show Daily Sales Ledger ({salesData.days.length} days)
-                      </>
-                    )}
-                  </button>
-
-                  {showDailyTable && (
-                    <div className="mt-3 overflow-x-auto rounded-lg border border-slate-800">
-                      <table className="w-full text-xs text-left">
-                        <thead className="text-[11px] uppercase bg-slate-950/70 text-slate-400 border-b border-slate-800">
-                          <tr>
-                            <th className="px-4 py-2.5 font-medium">Date</th>
-                            <th className="px-4 py-2.5 font-medium text-right">Orders</th>
-                            <th className="px-4 py-2.5 font-medium text-right">Revenue</th>
-                            <th className="px-4 py-2.5 font-medium text-right">Profit</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-800/60 bg-slate-900/40">
-                          {salesData.days.map((d) => (
-                            <tr key={d.date} className="hover:bg-slate-800/30">
-                              <td className="px-4 py-2 font-mono text-slate-300">{d.date}</td>
-                              <td className="px-4 py-2 text-right text-slate-200">
-                                {d.orders.toLocaleString()}
-                              </td>
-                              <td className="px-4 py-2 font-medium text-right text-emerald-400">
-                                {formatMoney(d.revenue)}
-                              </td>
-                              <td
-                                className={cn(
-                                  "px-4 py-2 font-medium text-right",
-                                  (parseFloat(d.profit) || 0) < 0 ? "text-rose-400" : "text-cyan-400"
-                                )}
-                              >
-                                {formatMoney(d.profit)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+        </div>
+      </details>
 
       {/* 3. PRODUCT & CUSTOMER METRICS ROW */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -570,10 +609,10 @@ export default function AnalyticsPage() {
                   Top Products by Revenue
                 </CardTitle>
                 <CardDescription>
-                  Fulfilled catalog items ranked by aggregate customer payments
+                  All-time fulfilled sales · not affected by the date filter
                 </CardDescription>
               </div>
-              <Badge variant="info">Top 20</Badge>
+              <Badge variant="info">Top 5</Badge>
             </div>
           </CardHeader>
           <CardContent className="p-0">
@@ -648,10 +687,10 @@ export default function AnalyticsPage() {
               <div>
                 <CardTitle className="flex items-center gap-2 text-base">
                   <Users className="w-4 h-4 text-purple-400" />
-                  Customer Acquisition & Behavior
+                  Customers
                 </CardTitle>
                 <CardDescription>
-                  Audited customer cohorts and purchasing velocity
+                  Lifetime customer totals plus activity in the selected period
                 </CardDescription>
               </div>
               <Link
@@ -683,13 +722,13 @@ export default function AnalyticsPage() {
                 <div className="grid grid-cols-2 gap-3">
                   <div className="p-3.5 border rounded-xl border-slate-800 bg-slate-950/50">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs text-slate-400">Total Registered</span>
+                      <span className="text-xs text-slate-400">Registered customers</span>
                       <Users className="w-4 h-4 text-slate-500" />
                     </div>
                     <p className="mt-1 text-xl font-bold text-white">
                       {customersData.total_customers.toLocaleString()}
                     </p>
-                    <p className="text-[11px] text-slate-500">Telegram store users</p>
+                    <p className="text-[11px] text-slate-500">All-time total</p>
                   </div>
 
                   <div className="p-3.5 border rounded-xl border-slate-800 bg-slate-950/50">
@@ -700,7 +739,7 @@ export default function AnalyticsPage() {
                     <p className="mt-1 text-xl font-bold text-emerald-300">
                       {formatMoney(customersData.average_order_value)}
                     </p>
-                    <p className="text-[11px] text-slate-500">Per fulfilled order</p>
+                    <p className="text-[11px] text-slate-500">All-time fulfilled orders</p>
                   </div>
                 </div>
 
@@ -713,7 +752,7 @@ export default function AnalyticsPage() {
                     <p className="mt-1 text-xl font-bold text-white">
                       {customersData.active_customers.toLocaleString()}
                     </p>
-                    <p className="text-[11px] text-slate-500">≥1 fulfilled order</p>
+                    <p className="text-[11px] text-slate-500">At least one · selected period</p>
                   </div>
 
                   <div className="p-3.5 border rounded-xl border-slate-800 bg-slate-950/50">
@@ -724,42 +763,25 @@ export default function AnalyticsPage() {
                     <p className="mt-1 text-xl font-bold text-cyan-300">
                       {customersData.repeat_customers.toLocaleString()}
                     </p>
-                    <p className="text-[11px] text-slate-500">&gt;1 fulfilled orders</p>
+                    <p className="text-[11px] text-slate-500">More than one · selected period</p>
                   </div>
                 </div>
 
-                {/* Velocity Bar */}
-                <div className="p-3.5 border rounded-xl border-slate-800 bg-slate-950/50">
-                  <div className="flex items-center justify-between text-xs mb-2">
-                    <span className="text-slate-400 flex items-center gap-1.5">
-                      <UserPlus className="w-3.5 h-3.5 text-purple-400" />
-                      Acquisition Velocity
-                    </span>
-                    <span className="text-purple-300 font-semibold">
-                      +{customersData.new_customers_last_7d} (7d) / +{customersData.new_customers_last_30d} (30d)
-                    </span>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3.5">
+                    <div className="flex items-center gap-2 text-xs text-slate-400">
+                      <UserPlus className="h-3.5 w-3.5 text-purple-400" />New customers · 7 days
+                    </div>
+                    <p className="mt-1 text-xl font-bold text-white">{customersData.new_customers_last_7d.toLocaleString()}</p>
+                    <p className="text-[11px] text-slate-500">Rolling window</p>
                   </div>
-                  <div className="w-full bg-slate-800 rounded-full h-2 overflow-hidden">
-                    <div
-                      className="bg-purple-500 h-2 rounded-full"
-                      style={{
-                        width: `${Math.min(
-                          customersData.total_customers > 0
-                            ? (customersData.new_customers_last_30d / customersData.total_customers) * 100
-                            : 0,
-                          100
-                        )}%`,
-                      }}
-                    />
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3.5">
+                    <div className="flex items-center gap-2 text-xs text-slate-400">
+                      <UserPlus className="h-3.5 w-3.5 text-purple-400" />New customers · 30 days
+                    </div>
+                    <p className="mt-1 text-xl font-bold text-white">{customersData.new_customers_last_30d.toLocaleString()}</p>
+                    <p className="text-[11px] text-slate-500">Rolling window</p>
                   </div>
-                  <p className="mt-1.5 text-[11px] text-slate-500">
-                    {customersData.total_customers > 0
-                      ? `${(
-                          (customersData.new_customers_last_30d / customersData.total_customers) *
-                          100
-                        ).toFixed(1)}% of total user base acquired in last 30 days`
-                      : "No customer acquisition activity recorded"}
-                  </p>
                 </div>
               </div>
             )}
@@ -767,24 +789,32 @@ export default function AnalyticsPage() {
         </Card>
       </div>
 
-      {/* 4. FINANCIAL METHODOLOGY & ACCOUNTING STANDARDS NOTICE */}
-      <div className="flex items-start gap-3 p-4 border rounded-xl border-slate-800 bg-slate-900/40 text-xs text-slate-400">
-        <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
-        <div className="space-y-1">
-          <p className="font-semibold text-slate-200">
-            Authoritative Financial Reporting Invariant
-          </p>
-          <p>
-            All revenue, profit, and supplier cost metrics are calculated strictly on the
-            backend inside PostgreSQL aggregations. Gross revenue snapshots paid customer amounts
-            across <code className="text-slate-300">FULFILLED</code>,{" "}
-            <code className="text-slate-300">REFUND_PENDING</code>, and{" "}
-            <code className="text-slate-300">REFUNDED</code> states. Profit and COGS calculations
-            strictly isolate <code className="text-slate-300">OrderStatus.FULFILLED</code> orders
-            to protect accounting truth against incomplete or refunded balances.
-          </p>
+      <details className="group rounded-xl border border-slate-800 bg-slate-900/30">
+        <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
+          <span>
+            <span className="block text-sm font-semibold text-slate-200">Supplier balances</span>
+            <span className="mt-0.5 block text-xs text-slate-500">Live wallets and automated purchasing capacity</span>
+          </span>
+          <ChevronDown className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-open:rotate-180" aria-hidden="true" />
+        </summary>
+        <div className="border-t border-slate-800 p-4">
+          <ResourceBotWallets />
         </div>
-      </div>
+      </details>
+
+      <details className="group rounded-xl border border-slate-800 bg-slate-900/30">
+        <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
+          <span>
+            <span className="block text-sm font-semibold text-slate-200">Metric definitions</span>
+            <span className="mt-0.5 block text-xs text-slate-500">What the reporting periods include</span>
+          </span>
+          <ChevronDown className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-open:rotate-180" aria-hidden="true" />
+        </summary>
+        <div className="space-y-2 border-t border-slate-800 p-4 text-sm text-slate-400">
+          <p className="flex items-start gap-2"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" /><span>Sales revenue and paid order totals follow the selected date range. Profit and supplier cost are counted only for fulfilled orders.</span></p>
+          <p>All-time store totals and top product rankings do not change with the date filter. New customer counts use rolling 7-day and 30-day windows.</p>
+        </div>
+      </details>
     </div>
   );
 }

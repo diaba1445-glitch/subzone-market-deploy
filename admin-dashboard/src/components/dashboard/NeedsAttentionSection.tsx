@@ -17,42 +17,62 @@ export interface AttentionItem {
 
 interface NeedsAttentionSectionProps {
   items: AttentionItem[];
+  isLoading?: boolean;
+  isIncomplete?: boolean;
 }
 
-export function NeedsAttentionSection({ items }: NeedsAttentionSectionProps) {
+export function NeedsAttentionSection({ items, isLoading = false, isIncomplete = false }: NeedsAttentionSectionProps) {
   const activeItems = items.filter((item) => item.count > 0);
 
-  if (activeItems.length === 0) {
+  if (isLoading) {
     return (
-      <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border border-emerald-900/40 bg-emerald-950/20 text-xs text-emerald-300">
+      <div role="status" className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-3 text-sm text-slate-300">
+        <span className="h-2 w-2 animate-pulse rounded-full bg-cyan-400" />
+        Checking orders, approvals, supplier balances, and broadcasts…
+      </div>
+    );
+  }
+
+  if (activeItems.length === 0) {
+    if (isIncomplete) {
+      return (
+        <div role="status" className="flex items-center gap-3 rounded-xl border border-amber-900/50 bg-amber-950/20 px-4 py-3 text-sm text-amber-200">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+          <span className="font-semibold">Some status checks failed</span>
+          <span className="text-slate-400">Refresh the dashboard to confirm all queues are clear.</span>
+        </div>
+      );
+    }
+    return (
+      <div role="status" className="flex items-center gap-3 rounded-xl border border-emerald-900/40 bg-emerald-950/20 px-4 py-3 text-sm text-emerald-300">
         <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-        <span className="font-semibold text-emerald-300">All Systems Operational</span>
-        <span className="text-emerald-500/80 hidden sm:inline">—</span>
-        <span className="text-slate-400 hidden sm:inline">
-          No pending orders, failed deliveries, or provider errors requiring action.
+        <span className="font-semibold text-emerald-300">No urgent work</span>
+        <span className="text-slate-400">
+          Approvals, orders, provider balances, and broadcasts are clear.
         </span>
       </div>
     );
   }
 
   return (
-    <div className="rounded-xl border border-amber-500/25 bg-amber-950/10 p-3 sm:p-3.5 space-y-2.5 shadow-sm">
+    <section aria-labelledby="needs-attention-title" className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 sm:p-4">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-          <h2 className="text-xs font-bold uppercase tracking-wider text-amber-300">
+          <h2 id="needs-attention-title" className="text-sm font-semibold text-white">
             Needs Attention
           </h2>
-          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-            {activeItems.reduce((acc, i) => acc + i.count, 0)} total
+          <span className="rounded-full border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] font-medium text-slate-300">
+            {activeItems.length} {activeItems.length === 1 ? "area" : "areas"}
           </span>
+          {isIncomplete && <span className="text-[11px] font-medium text-amber-300">Some checks failed</span>}
         </div>
-        <span className="text-[11px] text-slate-400 hidden sm:inline">
-          Actionable items requiring operator intervention
+        <span className="hidden text-xs text-slate-400 sm:inline">
+          Open the relevant queue to review each item.
         </span>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
         {activeItems.map((item) => {
           const isDanger = item.severity === "danger";
           const isWarning = item.severity === "warning";
@@ -78,19 +98,17 @@ export function NeedsAttentionSection({ items }: NeedsAttentionSectionProps) {
           return (
             <div
               key={item.id}
-              className={`flex items-center justify-between gap-3 px-3 py-2 rounded-lg border transition-colors ${cardStyles}`}
+              className={`flex min-h-16 items-center justify-between gap-3 rounded-lg border px-3 py-2.5 transition-colors ${cardStyles}`}
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <span
-                  className={`px-2 py-0.5 rounded text-xs font-mono font-bold border shrink-0 ${badgeStyles}`}
-                >
+                <span className={`min-w-9 rounded-md border px-2 py-1 text-center text-sm font-bold tabular-nums ${badgeStyles}`}>
                   {item.count}
                 </span>
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold text-slate-200 truncate">
+                  <p className="truncate text-xs font-semibold text-slate-100">
                     {item.title}
                   </p>
-                  <p className="text-[10px] text-slate-400 truncate">
+                  <p className="mt-0.5 truncate text-[11px] text-slate-400">
                     {item.description}
                   </p>
                 </div>
@@ -100,7 +118,7 @@ export function NeedsAttentionSection({ items }: NeedsAttentionSectionProps) {
                 <button
                   type="button"
                   onClick={item.onClick}
-                  className={`h-7 px-2 rounded-md border text-[11px] font-medium shrink-0 flex items-center gap-1 transition-colors ${btnStyles}`}
+                  className={`inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2.5 text-xs font-medium transition-colors ${btnStyles}`}
                 >
                   <span>{item.actionLabel}</span>
                   <ArrowRight className="w-3 h-3" />
@@ -108,7 +126,7 @@ export function NeedsAttentionSection({ items }: NeedsAttentionSectionProps) {
               ) : (
                 <Link
                   href={item.href}
-                  className={`h-7 px-2 rounded-md border text-[11px] font-medium shrink-0 flex items-center gap-1 transition-colors ${btnStyles}`}
+                  className={`inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2.5 text-xs font-medium transition-colors ${btnStyles}`}
                 >
                   <span>{item.actionLabel}</span>
                   <ArrowRight className="w-3 h-3" />
@@ -118,6 +136,6 @@ export function NeedsAttentionSection({ items }: NeedsAttentionSectionProps) {
           );
         })}
       </div>
-    </div>
+    </section>
   );
 }

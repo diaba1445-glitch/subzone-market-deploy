@@ -111,7 +111,7 @@ export function TopProductsCard({
         )}
 
         <div className="p-2 sm:px-4 border-t border-slate-800/60 bg-slate-950/40 flex items-center justify-between text-[10px] text-slate-500">
-          <span>Fulfilled order volume ranking</span>
+          <span>All-time fulfilled sales ranking</span>
           <Link href="/products" className="text-slate-400 hover:text-white">
             Manage Catalog →
           </Link>
