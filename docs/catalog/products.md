@@ -26,7 +26,7 @@ The `Product` table represents the single source of truth for items displayed an
 | `duration` | `String(120)` | Yes | `NULL` | Validity duration (e.g. "1 Month", "1 Year"). |
 | `delivery_type` | `String(120)` | Yes | `NULL` | Delivery mechanism (e.g. "CDK", "TEAM_INVITE"). |
 | `purchase_mode` | `String(30)` | No | `DIRECT` | `DIRECT` uses checkout and automated delivery; `SUPPORT_ASSISTED` creates a support request. |
-| `support_purchase_status` | `String(24)` | No | `AVAILABLE` | Staff-controlled status for support-assisted products. `SOLD_OUT` remains visible but blocks new requests; independent of supplier inventory. |
+| `support_purchase_status` | `String(24)` | No | `AVAILABLE` | Staff-controlled status for support-assisted products. A request also requires the latest provider catalog sync to report the item available; provider wallet balance is ignored. |
 | `product_metadata` | `JSON` | No | `{}` | Extensible attributes (custom emoji, required inputs). |
 | `is_active` | `Boolean` | No | `True` | Soft deletion status (`False` = archived). |
 | `last_synced_at` | `DateTime(UTC)` | Yes | `NULL` | Timestamp of last supplier resource synchronization. |
@@ -66,6 +66,15 @@ def stock_override(self) -> int | None:
     meta = self.product_metadata or {}
     return meta.get("stock_override")
 ```
+
+### 2.1 Admin Stock Figures
+
+Product cards show two separate quantities for supplier-backed products:
+
+- **Available / Out of Stock** is the quantity currently purchasable after applying provider stock, provider wallet balance, and any admin stock override.
+- **Provider bot stock** is the count most recently reported by the provider catalog, independent of wallet balance. For a master product, it is the sum of finite counts reported by its enabled, active supplier routes.
+
+This keeps a product with provider stock but no wallet-funded capacity visibly out of stock for checkout while still showing the stock that the provider currently reports. If the provider does not report a finite count, no numeric provider-stock badge is shown.
 
 ---
 

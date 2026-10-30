@@ -653,7 +653,7 @@ export function VisualMerchandiserBoard({
                           </div>
 
                           {/* Live Stock Badge */}
-                          <div className="shrink-0">
+                          <div className="shrink-0 flex flex-col items-end gap-1">
                             {(() => {
                               const liveStock = product.stock_override ?? product.purchasable_quantity ?? product.stock ?? 0;
                               if (!product.availability || liveStock <= 0) {
@@ -679,6 +679,14 @@ export function VisualMerchandiserBoard({
                                 </span>
                               );
                             })()}
+                            {product.provider_stock !== null && product.provider_stock !== undefined && (
+                              <span
+                                className="text-[9px] font-mono text-cyan-300"
+                                title="Finite stock count reported by the provider catalog, independent of wallet balance"
+                              >
+                                {product.is_master ? "Provider total" : "Provider bot"}: {product.provider_stock}
+                              </span>
+                            )}
                           </div>
                         </div>
 
@@ -941,7 +949,7 @@ export function VisualMerchandiserBoard({
                           </div>
 
                           {/* Live Available Stock Badge */}
-                          <div className="flex items-center justify-between gap-1 pt-1">
+                          <div className="flex flex-wrap items-center justify-between gap-1 pt-1">
                             {(() => {
                               const liveStock = product.stock_override ?? product.purchasable_quantity ?? product.stock ?? 0;
                               if (!product.availability || liveStock <= 0) {
@@ -971,6 +979,14 @@ export function VisualMerchandiserBoard({
                             {product.balance_capacity !== null && product.balance_capacity !== undefined && (
                               <span className="text-[9px] font-mono text-slate-500" title="Purchasable via source wallet balance">
                                 {product.purchasable_quantity ?? product.balance_capacity} via balance
+                              </span>
+                            )}
+                            {product.provider_stock !== null && product.provider_stock !== undefined && (
+                              <span
+                                className="text-[9px] font-mono text-cyan-300"
+                                title="Finite stock count reported by the provider catalog"
+                              >
+                                Provider: {product.provider_stock}
                               </span>
                             )}
                           </div>

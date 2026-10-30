@@ -216,6 +216,7 @@ class AdminProductListItem(BaseModel):
     currency: str
     availability: bool
     stock: int | None = None
+    provider_stock: int | None = None
     balance_capacity: int | None = None
     purchasable_quantity: int | None = None
     is_purchasable: bool | None = None

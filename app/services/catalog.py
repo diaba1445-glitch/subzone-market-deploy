@@ -762,6 +762,9 @@ class CatalogService:
                 )
                 for resource in missing_resources:
                     resource.availability = False
+                    missing_metadata = dict(resource.raw_metadata) if isinstance(resource.raw_metadata, dict) else {}
+                    missing_metadata["_catalog_sync_missing"] = True
+                    resource.raw_metadata = missing_metadata
 
             # GAP-11: Always stamp the Provider row with the sync time so the admin
             # dashboard shows an accurate "last synced" timestamp even when

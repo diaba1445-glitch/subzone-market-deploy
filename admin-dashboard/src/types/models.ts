@@ -49,6 +49,7 @@ export interface AdminProductListItem {
   currency: string;
   availability: boolean;
   stock?: number | null;
+  provider_stock?: number | null;
   balance_capacity?: number | null;
   purchasable_quantity?: number | null;
   is_purchasable?: boolean | null;
@@ -80,6 +81,7 @@ export interface AdminProductDetail {
   supplier_cost: string;
   currency: string;
   availability: boolean;
+  provider_stock?: number | null;
   store_visible: boolean;
   display_order: number;
   is_active: boolean;

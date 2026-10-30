@@ -38,6 +38,7 @@ from ..services.support_purchase import (
     support_provider_availability_by_product,
     support_purchase_is_available,
 )
+from ..services.provider_inventory import provider_stock_by_product
 
 router = APIRouter(prefix="/api/v1/admin/products", tags=["Admin Products"])
 
@@ -99,6 +100,13 @@ def list_products(
         if p.purchase_mode != "SUPPORT_ASSISTED" and p.fulfillment_source != "OWN_STOCK"
     ]
     active_capacities = capacity_svc.get_category_capacities(supplier_backed_products, allow_hidden=True)
+    live_provider_stock: dict[int, int | None] = {}
+    for product in supplier_backed_products:
+        capacity = active_capacities.get(product.id)
+        if product.is_master or capacity is None:
+            continue
+        if "fail-closed" not in (capacity.reason or "").lower():
+            live_provider_stock[product.id] = capacity.supplier_stock
 
     from ..services.own_stock import available_stock_counts
     own_stock_counts = available_stock_counts(
@@ -291,6 +299,11 @@ def list_products(
         products = list(db.scalars(q.order_by(*order_clauses).offset(offset).limit(page_size)))
     else:
         products = list(db.scalars(q.order_by(order_expr, Product.id.asc()).offset(offset).limit(page_size)))
+    provider_stock = provider_stock_by_product(
+        db,
+        products,
+        source_stock_overrides=live_provider_stock,
+    )
 
     product_ids = [p.id for p in products]
     master_counts: dict[int, int] = {}
@@ -312,6 +325,7 @@ def list_products(
     items = []
     for p in products:
         item = AdminProductListItem.model_validate(p)
+        item.provider_stock = provider_stock.get(p.id)
         if p.purchase_mode == "SUPPORT_ASSISTED":
             item.support_purchase_status = (
                 "AVAILABLE"
@@ -399,6 +413,7 @@ def get_product(
     enriched_changes = [_enrich_change_response(ch) for ch in pending_changes]
 
     resp = AdminProductDetailResponse.model_validate(product)
+    provider_stock = provider_stock_by_product(db, [product]).get(product.id)
     if product.fulfillment_source == "OWN_STOCK":
         from ..services.own_stock import available_stock_count
         own_quantity = available_stock_count(db, product.id)
@@ -412,6 +427,12 @@ def get_product(
         own_quantity = 0
         support_quantity = 0
         cap = SupplierCapacityService(db, settings).get_product_capacity(product, allow_hidden=True)
+        if (
+            cap is not None
+            and not product.is_master
+            and "fail-closed" not in (cap.reason or "").lower()
+        ):
+            provider_stock = cap.supplier_stock
     master_cnt = 0
     m_id: int | None = None
     m_name: str | None = None
@@ -429,6 +450,7 @@ def get_product(
         m_name = child_rule.master_product.name if child_rule.master_product else None
 
     extra_fields = {
+        "provider_stock": provider_stock,
         "pricing_breakdown": breakdown,
         "pending_approvals_count": len(pending_changes),
         "pending_changes": enriched_changes,
