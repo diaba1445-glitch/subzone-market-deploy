@@ -473,6 +473,8 @@ export default function MarketHomePage() {
           {featuredProducts.map((product, index) => {
             const isCurrent = index === activeSlide;
             const inStock = product.in_stock && product.available_quantity > 0;
+            const isSupportAssisted = product.purchase_mode === "SUPPORT_ASSISTED";
+            const isSupportSoldOut = isSupportAssisted && product.support_purchase_status === "SOLD_OUT";
 
             return (
               <div
@@ -515,6 +517,20 @@ export default function MarketHomePage() {
                 <div className="absolute start-3.5 top-3.5 z-20 pointer-events-none">
                   {(() => {
                     const qty = product.available_quantity ?? 0;
+                    if (isSupportAssisted) {
+                      if (isSupportSoldOut) {
+                        return (
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-black/50 backdrop-blur-md px-2.5 py-1 text-2xs font-bold text-rose-300 shadow-sm">
+                            {t("support_purchase_sold_out")}
+                          </span>
+                        );
+                      }
+                      return (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-black/50 backdrop-blur-md px-2.5 py-1 text-2xs font-bold text-sky-200 shadow-sm">
+                          {t("support_purchase_available")}
+                        </span>
+                      );
+                    }
                     if (!inStock || qty <= 0) {
                       return (
                         <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-black/50 backdrop-blur-md px-2.5 py-1 text-2xs font-bold text-rose-300 shadow-sm transition-all">
@@ -688,6 +704,8 @@ export default function MarketHomePage() {
         <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
           {filteredProducts.map((product) => {
             const isInvite = product.is_team_invite;
+            const isSupportAssisted = product.purchase_mode === "SUPPORT_ASSISTED";
+            const isSupportSoldOut = isSupportAssisted && product.support_purchase_status === "SOLD_OUT";
 
             return (
               <button
@@ -715,10 +733,12 @@ export default function MarketHomePage() {
                       </span>
                     )}
                     <span
-                      title={isInvite ? t("team_invite") : t("instant_delivery")}
-                      className="inline-flex items-center gap-0.5 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white shadow-sm"
+                      title={isSupportAssisted ? t("support_purchase_method") : isInvite ? t("team_invite") : t("instant_delivery")}
+                      className={`inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-bold text-white shadow-sm ${isSupportAssisted ? "bg-sky-600" : "bg-emerald-600"}`}
                     >
-                      ✓ {isInvite ? (isRTL ? "دعوة" : "Invite") : isRTL ? "فوري" : "Instant"}
+                      {isSupportAssisted
+                        ? isRTL ? "عبر الدعم" : "Support"
+                        : `✓ ${isInvite ? (isRTL ? "دعوة" : "Invite") : isRTL ? "فوري" : "Instant"}`}
                     </span>
                   </div>
 
@@ -756,6 +776,20 @@ export default function MarketHomePage() {
                     <div className="shrink-0">
                       {(() => {
                         const qty = product.available_quantity ?? 0;
+                        if (isSupportAssisted) {
+                          if (isSupportSoldOut) {
+                            return (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-2xs font-bold text-rose-300">
+                                {t("support_purchase_sold_out")}
+                              </span>
+                            );
+                          }
+                          return (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-2xs font-bold text-sky-200">
+                              {t("support_purchase_available")}
+                            </span>
+                          );
+                        }
                         if (!product.in_stock || qty <= 0) {
                           return (
                             <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-2xs font-bold text-rose-300">

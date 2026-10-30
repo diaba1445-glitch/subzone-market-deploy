@@ -52,6 +52,10 @@ export interface CreateProductPayload {
   description?: string | null;
   duration?: string | null;
   delivery_type?: string | null;
+  purchase_mode?: "DIRECT" | "SUPPORT_ASSISTED";
+  support_purchase_status?: "AVAILABLE" | "SOLD_OUT";
+  fulfillment_source?: "SUPPLIER" | "OWN_STOCK";
+  own_stock_delivery_template?: string | null;
   broadcast_image_url?: string | null;
   is_featured?: boolean;
   stock_override?: number | null;
@@ -73,6 +77,10 @@ export interface UpdateProductPayload {
   is_active?: boolean;
   display_order?: number;
   description?: string | null;
+  purchase_mode?: "DIRECT" | "SUPPORT_ASSISTED";
+  support_purchase_status?: "AVAILABLE" | "SOLD_OUT";
+  fulfillment_source?: "SUPPLIER" | "OWN_STOCK";
+  own_stock_delivery_template?: string | null;
   broadcast_image_url?: string | null;
   is_featured?: boolean;
   stock_override?: number | null;

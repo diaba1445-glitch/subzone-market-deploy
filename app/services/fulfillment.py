@@ -267,6 +267,41 @@ class FulfillmentService:
             if order.payment is None or order.payment.status != "COMPLETED":
                 return order
 
+            if order.fulfillment_source == "OWN_STOCK":
+                from .own_stock import complete_own_stock_delivery
+
+                delivery_result = complete_own_stock_delivery(self.db, order, order.product)
+                if delivery_result is None:
+                    order.failure_reason = "Reserved own stock is unavailable; admin review is required."
+                    if order.status == OrderStatus.FULFILLMENT_PENDING.value:
+                        self._transition(order, OrderStatus.FULFILLMENT_REVIEW, "own-stock", "OWN_STOCK_UNAVAILABLE")
+                    elif order.status == OrderStatus.FULFILLMENT_PROCESSING.value:
+                        self._transition(order, OrderStatus.FULFILLMENT_REVIEW, "own-stock", "OWN_STOCK_UNAVAILABLE")
+                    self.db.commit()
+                    return order
+
+                order.delivery_result = delivery_result
+                order.fulfilled_at = datetime.now(UTC)
+                order.failure_reason = None
+                if order.status == OrderStatus.FULFILLMENT_PENDING.value:
+                    self._transition(order, OrderStatus.FULFILLMENT_PROCESSING, "own-stock", "FULFILLMENT_PROCESSING")
+                if order.status == OrderStatus.FULFILLMENT_PROCESSING.value:
+                    self._transition(order, OrderStatus.FULFILLED, "own-stock", "OWN_STOCK_DELIVERED")
+                self.db.commit()
+                log_event(
+                    logger,
+                    "OWN_STOCK_ORDER_FULFILLED",
+                    order_id=order.internal_order_id,
+                    quantity=order.quantity,
+                )
+                if self.notifications:
+                    self.notifications.notify(
+                        order,
+                        "ORDER_COMPLETED",
+                        _build_delivery_message(delivery_result),
+                    )
+                return order
+
             # Product Grouping: Master product waterfall routing delegation
             if getattr(order.product, "is_master", False):
                 from .product_routing import ProductRoutingService
@@ -824,6 +859,10 @@ class FulfillmentService:
                 actor_id=actor_id,
                 event_type="ADMIN_STATUS_OVERRIDE",
             )
+            if target in {OrderStatus.FAILED, OrderStatus.CANCELLED, OrderStatus.REFUNDED}:
+                from .own_stock import release_order_reservations
+
+                release_order_reservations(self.db, order.id)
             self.db.commit()
             self.db.refresh(order)
             return order

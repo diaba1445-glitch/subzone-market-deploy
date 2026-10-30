@@ -66,6 +66,8 @@
                                            - "View Order" Button
 ```
 
+For a `SUPPORT_ASSISTED` product, the Buy action instead creates a tracked support purchase request, then opens the Support Bot with the request reference. Support confirms availability and the final price, arranges payment, and delivers manually. The automated wallet checkout branch above applies to `DIRECT` products.
+
 ---
 
 ## 2. Customer Self-Service Journeys
@@ -95,6 +97,7 @@
 ### 2.4 Support Journey (`/support`)
 - Sends support instructions and the direct `@username` link to the Support Bot.
 - Prompts customer to open a private conversation for direct agent messaging.
+- Support-assisted products can be requested only while the admin-controlled sale status is `AVAILABLE`; `SOLD_OUT` products remain visible but cannot be requested.
 
 ---
 

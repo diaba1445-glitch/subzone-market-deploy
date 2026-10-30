@@ -43,6 +43,10 @@ class ProductResponse(BaseModel):
     availability: bool
     duration: str | None
     delivery_type: str | None
+    purchase_mode: str = "DIRECT"
+    support_purchase_status: str = "AVAILABLE"
+    fulfillment_source: str = "SUPPLIER"
+    own_stock_delivery_template: str | None = None
     is_active: bool
     last_synced_at: datetime | None
 
@@ -224,6 +228,10 @@ class AdminProductListItem(BaseModel):
     master_product_name: str | None = None
     duration: str | None = None
     delivery_type: str | None = None
+    purchase_mode: str = "DIRECT"
+    support_purchase_status: str = "AVAILABLE"
+    fulfillment_source: str = "SUPPLIER"
+    own_stock_delivery_template: str | None = None
     broadcast_image_url: str | None = None
     is_featured: bool = False
     stock_override: int | None = None
@@ -272,6 +280,10 @@ class AdminProductCreateRequest(BaseModel):
     is_active: bool = True
     duration: str | None = Field(default=None, max_length=120)
     delivery_type: str | None = Field(default=None, max_length=120)
+    purchase_mode: str = Field(default="DIRECT", pattern="^(DIRECT|SUPPORT_ASSISTED)$")
+    support_purchase_status: str = Field(default="AVAILABLE", pattern="^(AVAILABLE|SOLD_OUT)$")
+    fulfillment_source: str = Field(default="SUPPLIER", pattern="^(SUPPLIER|OWN_STOCK)$")
+    own_stock_delivery_template: str | None = Field(default=None, max_length=4000)
     broadcast_image_url: str | None = Field(default=None, max_length=500)
     is_featured: bool = False
     stock_override: int | None = None
@@ -290,6 +302,10 @@ class AdminProductUpdateRequest(BaseModel):
     store_visible: bool | None = None
     is_active: bool | None = None
     display_order: int | None = None
+    purchase_mode: str | None = Field(default=None, pattern="^(DIRECT|SUPPORT_ASSISTED)$")
+    support_purchase_status: str | None = Field(default=None, pattern="^(AVAILABLE|SOLD_OUT)$")
+    fulfillment_source: str | None = Field(default=None, pattern="^(SUPPLIER|OWN_STOCK)$")
+    own_stock_delivery_template: str | None = Field(default=None, max_length=4000)
     broadcast_image_url: str | None = Field(default=None, max_length=500)
     is_featured: bool | None = None
     stock_override: int | None = None

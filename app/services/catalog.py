@@ -110,16 +110,25 @@ def reorder_by_availability(
     Availability resolution:
       - If `capacities` dict is supplied:
         - If `product.id in capacities`: available iff `capacities[product.id].available_quantity > 0`
-          and `product.store_visible` and `product.is_active` and `product.availability`.
+          and `product.store_visible` and `product.is_active` and (for direct purchases) `product.availability`.
         - If `product.id not in capacities`: fails closed (treated as unavailable).
       - If `capacities` is None:
-        - available iff `product.store_visible and product.is_active and product.availability`.
+        - Direct purchases require `product.store_visible`, `product.is_active`, and `product.availability`.
+        - `SUPPORT_ASSISTED` products use staff-controlled `support_purchase_status` instead of supplier availability.
     """
     if not products:
         return []
 
     def _is_available(product: Product) -> bool:
-        if not product.store_visible or not product.is_active or not product.availability:
+        if not product.store_visible or not product.is_active:
+            return False
+        if getattr(product, "purchase_mode", "DIRECT") == "SUPPORT_ASSISTED":
+            manually_available = getattr(product, "support_purchase_status", "AVAILABLE") == "AVAILABLE"
+            if capacities is not None:
+                cap = capacities.get(product.id)
+                return manually_available and cap is not None and cap.available_quantity > 0
+            return manually_available
+        if not product.availability:
             return False
         if capacities is not None:
             cap = capacities.get(product.id)
@@ -410,6 +419,7 @@ class CatalogService:
             updated_count = 0
             saleable_count = 0
             unavailable_count = 0
+            seen_supplier_ids: set[str] = set()
 
             for raw in raw_products:
                 supplier_id = raw.get("supplier_product_id") or raw.get("id") or raw.get("product_id")
@@ -420,6 +430,7 @@ class CatalogService:
                 if supplier_id is None or not name or cost_value is None:
                     raise ProviderContractError(f"[{prov.slug}] product needs id, name, and supplier cost fields")
                 supplier_id = str(supplier_id)
+                seen_supplier_ids.add(supplier_id)
                 source_currency = str(raw.get("currency") or self.settings.default_currency).upper()
                 source_cost = money(cost_value)
 
@@ -737,6 +748,20 @@ class CatalogService:
                     saleable_count += 1
                 else:
                     unavailable_count += 1
+
+            # Products omitted from a successfully fetched non-empty catalog are no
+            # longer available from this provider. Keep the resource row so a later
+            # sync can restore availability if the provider lists the product again.
+            if seen_supplier_ids:
+                missing_resources = db.scalars(
+                    select(ResourceProduct).where(
+                        ResourceProduct.provider_id == prov.id,
+                        ResourceProduct.availability.is_(True),
+                        ResourceProduct.supplier_product_id.not_in(seen_supplier_ids),
+                    )
+                )
+                for resource in missing_resources:
+                    resource.availability = False
 
             # GAP-11: Always stamp the Provider row with the sync time so the admin
             # dashboard shows an accurate "last synced" timestamp even when

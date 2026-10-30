@@ -25,6 +25,8 @@ The `Product` table represents the single source of truth for items displayed an
 | `display_order` | `Integer` | No | `0` | Sort sequence within catalog (e.g. 10, 20, 30). |
 | `duration` | `String(120)` | Yes | `NULL` | Validity duration (e.g. "1 Month", "1 Year"). |
 | `delivery_type` | `String(120)` | Yes | `NULL` | Delivery mechanism (e.g. "CDK", "TEAM_INVITE"). |
+| `purchase_mode` | `String(30)` | No | `DIRECT` | `DIRECT` uses checkout and automated delivery; `SUPPORT_ASSISTED` creates a support request. |
+| `support_purchase_status` | `String(24)` | No | `AVAILABLE` | Staff-controlled status for support-assisted products. `SOLD_OUT` remains visible but blocks new requests; independent of supplier inventory. |
 | `product_metadata` | `JSON` | No | `{}` | Extensible attributes (custom emoji, required inputs). |
 | `is_active` | `Boolean` | No | `True` | Soft deletion status (`False` = archived). |
 | `last_synced_at` | `DateTime(UTC)` | Yes | `NULL` | Timestamp of last supplier resource synchronization. |

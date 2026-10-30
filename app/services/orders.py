@@ -28,6 +28,14 @@ from ..providers.base import PaymentProvider, ProviderError
 from ..services.catalog import resolve_final_price
 from ..services.pricing_settings_service import PricingSettingsService
 from ..state_machine import OrderStatus, validate_transition
+from .own_stock import (
+    OwnStockError,
+    checkout_reservation_count,
+    release_checkout_reservations,
+    release_order_reservations,
+    reserve_stock_for_checkout,
+    transfer_checkout_reservations_to_order,
+)
 
 
 class CheckoutError(ValueError):
@@ -374,18 +382,32 @@ class OrderService:
         if quantity < 1 or quantity > max_qty:
             raise CheckoutError(f"Quantity must be between 1 and {max_qty}")
         product = self.db.get(Product, product_id)
-        if product is None or not product.is_active or not product.availability or not product.store_visible:
+        if product is None or not product.is_active or not product.store_visible:
+            raise CheckoutError("This product is currently unavailable")
+        if product.purchase_mode == "SUPPORT_ASSISTED":
+            raise CheckoutError("This product must be purchased through support.")
+        own_stock = product.fulfillment_source == "OWN_STOCK"
+        if not own_stock and not product.availability:
             raise CheckoutError("This product is currently unavailable")
         # Profitability gate — fail closed on unconfigured gateway fee
         self._assert_gateway_fee_configured()
         self._assert_product_profitable(product, quantity)
-        # Pre-flight supplier balance check
-        self._assert_supplier_balance_available(product, quantity, supplier_provider)
+        # Pre-flight supplier balance check applies only to supplier fulfillment.
+        if not own_stock:
+            self._assert_supplier_balance_available(product, quantity, supplier_provider)
         active = list(self.db.scalars(select(CheckoutSession).where(CheckoutSession.telegram_user_id == telegram_user_id, CheckoutSession.state == "ACTIVE")))
         for session in active:
             session.state = "ABANDONED"
+        release_checkout_reservations(self.db, [session.id for session in active])
         session = CheckoutSession(id=uuid.uuid4().hex, telegram_user_id=telegram_user_id, product_id=product_id, quantity=quantity, expires_at=datetime.now(UTC) + timedelta(minutes=20))
         self.db.add(session)
+        self.db.flush()
+        if own_stock:
+            try:
+                reserve_stock_for_checkout(self.db, product.id, quantity, session.id)
+            except OwnStockError as exc:
+                self.db.rollback()
+                raise CheckoutError(str(exc)) from exc
         self.db.commit()
         return session
 
@@ -397,6 +419,9 @@ class OrderService:
         session = self.db.get(CheckoutSession, session_id)
         if session is None or session.state != "ACTIVE" or _is_expired(session.expires_at):
             raise CheckoutError("Checkout session expired; please start again")
+        product = self.db.get(Product, session.product_id)
+        if product is None or not product.is_active or product.purchase_mode == "SUPPORT_ASSISTED":
+            raise CheckoutError("This product must be purchased through support.")
         session.wallet_method = method
         self.db.commit()
         return session
@@ -445,7 +470,15 @@ class OrderService:
                 raise CheckoutError("Checkout session is not configured for subzone_wallet")
 
             product = self.db.get(Product, session.product_id)
-            if product is None or not product.is_active or not product.availability:
+            if product is None or not product.is_active:
+                raise CheckoutError("This product is currently unavailable")
+            if product.purchase_mode == "SUPPORT_ASSISTED":
+                raise CheckoutError("This product must be purchased through support.")
+            own_stock = (
+                product.fulfillment_source == "OWN_STOCK"
+                or checkout_reservation_count(self.db, session.id) > 0
+            )
+            if not own_stock and not product.availability:
                 raise CheckoutError("This product is currently unavailable")
 
             user = self.db.scalar(select(User).where(User.telegram_user_id == session.telegram_user_id))
@@ -459,7 +492,8 @@ class OrderService:
             # Re-validate profitability and supplier capacity
             self._assert_gateway_fee_configured()
             self._assert_product_profitable(product, session.quantity)
-            self._assert_supplier_balance_available(product, session.quantity, supplier_provider)
+            if not own_stock:
+                self._assert_supplier_balance_available(product, session.quantity, supplier_provider)
 
             # Compute price snapshots
             effective = PricingSettingsService(self.db).get_effective(self.settings)
@@ -526,6 +560,7 @@ class OrderService:
                 checkout_session_id=session.id,
                 quantity=session.quantity,
                 status=OrderStatus.PAYMENT_CONFIRMED.value,
+                fulfillment_source="OWN_STOCK" if own_stock else product.fulfillment_source,
                 customer_price=final_price,
                 customer_amount=final_customer_amount,
                 supplier_cost=supplier_cost,
@@ -548,6 +583,11 @@ class OrderService:
             )
             self.db.add(order)
             self.db.flush()  # Allocates order.id (Rank 5 business entity established)
+            if own_stock:
+                try:
+                    transfer_checkout_reservations_to_order(self.db, session.id, order.id, session.quantity)
+                except OwnStockError as exc:
+                    raise CheckoutError(str(exc)) from exc
 
             # Step 5: Lock UserWallet (Rank 9 FOR UPDATE)
             from .wallet_service import WalletService, InsufficientFundsError, WalletError, WalletFrozenError
@@ -656,7 +696,15 @@ class OrderService:
             if not wallet_number or not re.fullmatch(r"\d{11}", wallet_number):
                 raise CheckoutError("Wallet number must be 11 digits")
         product = self.db.get(Product, session.product_id)
-        if product is None or not product.is_active or not product.availability:
+        if product is None or not product.is_active:
+            raise CheckoutError("This product is currently unavailable")
+        if product.purchase_mode == "SUPPORT_ASSISTED":
+            raise CheckoutError("This product must be purchased through support.")
+        own_stock = (
+            product.fulfillment_source == "OWN_STOCK"
+            or checkout_reservation_count(self.db, session.id) > 0
+        )
+        if not own_stock and not product.availability:
             raise CheckoutError("This product is currently unavailable")
         user = self.db.scalar(select(User).where(User.telegram_user_id == session.telegram_user_id))
         if user is None:
@@ -665,8 +713,9 @@ class OrderService:
         # Re-validate profitability at order creation time (detects drift between start_checkout and here)
         self._assert_gateway_fee_configured()
         self._assert_product_profitable(product, session.quantity)
-        # Re-validate supplier balance at order creation time
-        self._assert_supplier_balance_available(product, session.quantity, supplier_provider)
+        # Re-validate supplier balance at order creation time only for supplier-backed items.
+        if not own_stock:
+            self._assert_supplier_balance_available(product, session.quantity, supplier_provider)
 
         # --- Compute and snapshot all financial values ---
         # Use resolve_final_price() so admin overrides are captured correctly.
@@ -731,6 +780,7 @@ class OrderService:
             checkout_session_id=session.id,
             quantity=session.quantity,
             status=OrderStatus.PENDING_PAYMENT.value,
+            fulfillment_source="OWN_STOCK" if own_stock else product.fulfillment_source,
             customer_price=final_price,
             customer_amount=final_customer_amount,
             supplier_cost=supplier_cost,
@@ -757,6 +807,12 @@ class OrderService:
         )
         self.db.add(order)
         self.db.flush()
+        if own_stock:
+            try:
+                transfer_checkout_reservations_to_order(self.db, session.id, order.id, session.quantity)
+            except OwnStockError as exc:
+                self.db.rollback()
+                raise CheckoutError(str(exc)) from exc
         last4 = wallet_number[-4:] if wallet_number and len(wallet_number) >= 4 else None
         self.db.add(Payment(
             order_id=order.id,
@@ -827,6 +883,8 @@ class OrderService:
             target = OrderStatus.PAYMENT_PENDING if result.status != "completed" else OrderStatus.PAYMENT_CONFIRMED
             if order.status != target.value:
                 self._transition(order, target, "system", "PAYMENT_CREATED")
+            if order.fulfillment_source == "OWN_STOCK" and target == OrderStatus.PAYMENT_CONFIRMED:
+                self._transition(order, OrderStatus.FULFILLMENT_PENDING, "system", "FULFILLMENT_PENDING")
             self.db.commit()
             return order, payment, result.message
         except Exception as exc:
@@ -839,6 +897,7 @@ class OrderService:
             order.failure_reason = "Payment initiation failed. Please try again or contact support."
             if order.status in {OrderStatus.PAYMENT_CREATED.value, OrderStatus.PENDING_PAYMENT.value}:
                 self._transition(order, OrderStatus.FAILED, "system", "PAYMENT_CREATED")
+                release_order_reservations(self.db, order.id)
             self.db.commit()
             raise
 
@@ -927,6 +986,7 @@ class OrderService:
             order.failure_reason = "Payment initiation failed. Please try again or contact support."
             if order.status in {OrderStatus.PAYMENT_CREATED.value, OrderStatus.PENDING_PAYMENT.value}:
                 self._transition(order, OrderStatus.FAILED, "system", "PAYMENT_CREATED")
+                release_order_reservations(self.db, order.id)
             self.db.commit()
             raise
 
@@ -958,6 +1018,7 @@ class OrderService:
             session = self.db.get(CheckoutSession, order.checkout_session_id)
             if session:
                 session.state = "CANCELLED"
+        release_order_reservations(self.db, order.id)
         self.db.commit()
         log_event(__import__("logging").getLogger(__name__), "PAYMENT_CANCELLED", order_id=order.internal_order_id, telegram_user_id=telegram_user_id)
         return order, "Payment request cancelled successfully."
@@ -1028,6 +1089,7 @@ class OrderService:
                 checkout_session_id=None,
                 quantity=1,
                 status=OrderStatus.FULFILLMENT_PENDING.value,
+                fulfillment_source=product.fulfillment_source,
                 customer_price=Decimal("0.00"),
                 customer_amount=Decimal("0.00"),
                 supplier_cost=supplier_cost,
@@ -1121,6 +1183,7 @@ class OrderService:
             checkout_session_id=None,
             quantity=1,
             status=OrderStatus.FULFILLMENT_PENDING.value,
+            fulfillment_source=product.fulfillment_source,
             customer_price=Decimal("0.00"),
             customer_amount=Decimal("0.00"),
             supplier_cost=supplier_cost,
@@ -1212,6 +1275,7 @@ class OrderService:
             checkout_session_id=None,
             quantity=1,
             status=OrderStatus.FULFILLMENT_PENDING.value,
+            fulfillment_source=product.fulfillment_source,
             customer_price=Decimal("0.00"),
             customer_amount=Decimal("0.00"),
             supplier_cost=supplier_cost,

@@ -303,6 +303,15 @@ def _process_cryptobot_order(
     notifications = NotificationService(db, sender)
     notifications.notify(order, "PAYMENT_CONFIRMED", f"Payment confirmed via CryptoBot (USDT)\n\nOrder: {order.internal_order_id}\nPreparing your product...")
 
+    if order.fulfillment_source == "OWN_STOCK":
+        from .services.fulfillment import FulfillmentService
+
+        try:
+            FulfillmentService(db, settings=settings, notifications=notifications).fulfill_order(order.id)
+        except Exception:
+            logger.exception("own_stock_cryptobot_fulfillment_deferred order_id=%s", order.internal_order_id)
+            db.rollback()
+
     enqueue_purchase_notification(db, order.id, settings)
 
     try:

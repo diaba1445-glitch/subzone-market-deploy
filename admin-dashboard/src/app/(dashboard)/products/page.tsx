@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   getProducts,
@@ -66,6 +67,7 @@ import {
 } from "lucide-react";
 
 export default function ProductsPage() {
+  const router = useRouter();
   const queryClient = useQueryClient();
 
   // View mode: Visual Cards (Interactive Merchandiser) vs Table (Storefront / Inventory)
@@ -119,6 +121,8 @@ export default function ProductsPage() {
   const [createBroadcastImageUrl, setCreateBroadcastImageUrl] = useState("");
   const [createStoreVisible, setCreateStoreVisible] = useState(true);
   const [createIsActive, setCreateIsActive] = useState(true);
+  const [createFulfillmentSource, setCreateFulfillmentSource] = useState<"SUPPLIER" | "OWN_STOCK">("SUPPLIER");
+  const [createOwnStockDeliveryTemplate, setCreateOwnStockDeliveryTemplate] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
@@ -179,10 +183,14 @@ export default function ProductsPage() {
   // 4. Create Product Mutation
   const createMutation = useMutation({
     mutationFn: (payload: CreateProductPayload) => createProduct(payload),
-    onSuccess: () => {
+    onSuccess: (created) => {
       queryClient.invalidateQueries({ queryKey: ["products"] });
       setIsCreateOpen(false);
       resetCreateForm();
+      if (created.fulfillment_source === "OWN_STOCK") {
+        router.push(`/products/${created.id}`);
+        return;
+      }
       setSuccessMessage("Product created successfully.");
       setTimeout(() => setSuccessMessage(null), 4000);
     },
@@ -307,6 +315,8 @@ export default function ProductsPage() {
     setCreateBroadcastImageUrl("");
     setCreateStoreVisible(true);
     setCreateIsActive(true);
+    setCreateFulfillmentSource("SUPPLIER");
+    setCreateOwnStockDeliveryTemplate("");
     setFormError(null);
   };
 
@@ -346,6 +356,8 @@ export default function ProductsPage() {
       broadcast_image_url: createBroadcastImageUrl.trim() ? normalizeUploadUrl(createBroadcastImageUrl.trim()) : undefined,
       store_visible: createStoreVisible,
       is_active: createIsActive,
+      fulfillment_source: createFulfillmentSource,
+      own_stock_delivery_template: createOwnStockDeliveryTemplate.trim() || undefined,
       currency: "EGP",
     });
   };
@@ -1186,7 +1198,24 @@ export default function ProductsPage() {
 
                         {/* Stock Status Column */}
                         <td className="px-4 py-4">
-                          {p.availability ? (
+                          {p.purchase_mode === "SUPPORT_ASSISTED" ? (
+                            <div className="space-y-0.5">
+                              {p.support_purchase_status === "SOLD_OUT" ? (
+                                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-rose-950/60 text-rose-400 border border-rose-800/60">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
+                                  <span>Sold Out · Support</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-sky-950/60 text-sky-300 border border-sky-800/60">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
+                                  <span>Available · Support</span>
+                                </span>
+                              )}
+                              <span className="text-[10px] text-slate-500 block">
+                                Requires admin availability and provider availability; wallet ignored
+                              </span>
+                            </div>
+                          ) : p.availability ? (
                             <div className="space-y-1">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-950/60 text-emerald-400 border border-emerald-800/60">
@@ -1635,6 +1664,42 @@ export default function ProductsPage() {
               </select>
             </div>
           </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Delivery Source
+            </label>
+            <select
+              value={createFulfillmentSource}
+              onChange={(e) => setCreateFulfillmentSource(e.target.value as "SUPPLIER" | "OWN_STOCK")}
+              className="w-full px-3 py-2 bg-[#0b0e17] border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-indigo-500 transition-colors"
+            >
+              <option value="SUPPLIER">Supplier fulfillment</option>
+              <option value="OWN_STOCK">My own stock (codes or links)</option>
+            </select>
+            <p className="mt-1 text-[11px] text-slate-400">
+              Own-stock products are sold only while an unused item is in inventory.
+            </p>
+          </div>
+
+          {createFulfillmentSource === "OWN_STOCK" && (
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Default Delivery Message (Optional)
+              </label>
+              <textarea
+                rows={3}
+                maxLength={4000}
+                value={createOwnStockDeliveryTemplate}
+                onChange={(e) => setCreateOwnStockDeliveryTemplate(e.target.value)}
+                placeholder="Thanks for your purchase. Your code or link is below."
+                className="w-full px-3 py-2 bg-[#0b0e17] border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 transition-colors"
+              />
+              <p className="mt-1 text-[11px] text-slate-400">
+                Sent with each code or link. You can set a different message for individual stock items later.
+              </p>
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1.5">

@@ -18,6 +18,8 @@ from .admin.categories import router as admin_categories_router
 from .admin.customers import router as admin_customers_router
 from .admin.giveaways import router as admin_giveaways_router
 from .admin.orders import router as admin_orders_router
+from .admin.own_stock import router as admin_own_stock_router
+from .admin.support_purchases import router as admin_support_purchases_router
 from .admin.pricing import router as admin_pricing_router
 from .admin.products import router as admin_products_router
 from .admin.promotions import router as admin_promotions_router
@@ -158,6 +160,8 @@ app.include_router(admin_products_router)
 app.include_router(admin_categories_router)
 app.include_router(admin_pricing_router)
 app.include_router(admin_orders_router)
+app.include_router(admin_own_stock_router)
+app.include_router(admin_support_purchases_router)
 app.include_router(admin_customers_router)
 app.include_router(admin_promotions_router)
 app.include_router(admin_promocodes_router)

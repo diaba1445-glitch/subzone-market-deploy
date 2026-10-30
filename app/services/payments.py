@@ -333,6 +333,8 @@ class PaymentService:
                 if order.status in {OrderStatus.PAYMENT_CREATED.value, OrderStatus.PAYMENT_PENDING.value}:
                     self._transition(order, OrderStatus.FAILED, "payment-webhook", "PAYMENT_FAILED")
                     order.failure_reason = "Payment was rejected by the gateway"
+                    from .own_stock import release_order_reservations
+                    release_order_reservations(self.db, order.id)
                 event.status = "PROCESSED_FAILED"
                 if self.notifications:
                     self.notifications.notify(order, "PAYMENT_FAILED", f"Payment failed\n\nOrder: {order.internal_order_id}\nPlease try again from the Store.")

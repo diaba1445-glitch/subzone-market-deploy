@@ -34,6 +34,10 @@ from ..services.capacity import SupplierCapacityService, ProductCapacity
 from ..services.catalog import CatalogService
 from ..services.product_group_admin import ProductGroupAdminService
 from ..services.product_group_monitoring import ProductGroupMonitoringService
+from ..services.support_purchase import (
+    support_provider_availability_by_product,
+    support_purchase_is_available,
+)
 
 router = APIRouter(prefix="/api/v1/admin/products", tags=["Admin Products"])
 
@@ -90,9 +94,57 @@ def list_products(
     settings = get_settings()
     capacity_svc = SupplierCapacityService(db, settings)
     all_active_products = list(db.scalars(select(Product).where(Product.is_active.is_(True))))
-    active_capacities = capacity_svc.get_category_capacities(all_active_products, allow_hidden=True)
+    supplier_backed_products = [
+        p for p in all_active_products
+        if p.purchase_mode != "SUPPORT_ASSISTED" and p.fulfillment_source != "OWN_STOCK"
+    ]
+    active_capacities = capacity_svc.get_category_capacities(supplier_backed_products, allow_hidden=True)
+
+    from ..services.own_stock import available_stock_counts
+    own_stock_counts = available_stock_counts(
+        db,
+        [p.id for p in all_active_products if p.fulfillment_source == "OWN_STOCK"],
+    )
+    support_products = [p for p in all_active_products if p.purchase_mode == "SUPPORT_ASSISTED"]
+    support_provider_availability = support_provider_availability_by_product(db, support_products)
 
     for p in all_active_products:
+        if p.fulfillment_source == "OWN_STOCK":
+            quantity = own_stock_counts.get(p.id, 0)
+            active_capacities[p.id] = ProductCapacity(
+                product_id=p.id,
+                product_name=p.name,
+                supplier_product_id=p.supplier_product_id,
+                supplier_cost_usdt=None,
+                supplier_stock=quantity,
+                supplier_available=quantity > 0,
+                balance_usdt=Decimal("0"),
+                balance_capacity=quantity,
+                available_quantity=quantity,
+                is_purchasable=quantity > 0,
+                reason=None if quantity > 0 else "OWN_STOCK_EMPTY",
+            )
+            continue
+        if p.purchase_mode == "SUPPORT_ASSISTED":
+            support_available = (
+                p.support_purchase_status == "AVAILABLE"
+                and support_provider_availability.get(p.id, bool(p.availability))
+            )
+            quantity = 10 if support_available else 0
+            active_capacities[p.id] = ProductCapacity(
+                product_id=p.id,
+                product_name=p.name,
+                supplier_product_id=p.supplier_product_id,
+                supplier_cost_usdt=None,
+                supplier_stock=quantity,
+                supplier_available=quantity > 0,
+                balance_usdt=Decimal("0"),
+                balance_capacity=quantity,
+                available_quantity=quantity,
+                is_purchasable=quantity > 0,
+                reason=None if quantity > 0 else "SUPPORT_SOLD_OUT",
+            )
+            continue
         if p.stock_override is not None:
             override_val = max(0, p.stock_override)
             cap = active_capacities.get(p.id)
@@ -137,7 +189,11 @@ def list_products(
     out_of_stock_count = len(oos_ids) if active_capacities else (
         db.scalar(select(func.count()).select_from(Product).where(Product.is_active.is_(True), Product.availability.is_(False))) or 0
     )
-    balance_purchasable_count = len(purchasable_ids)
+    balance_purchasable_count = sum(
+        1
+        for product in supplier_backed_products
+        if active_capacities.get(product.id) and active_capacities[product.id].is_purchasable
+    )
 
     # Pre-compute Today's Pick / featured products
     featured_ids = [p.id for p in all_active_products if p.is_featured]
@@ -256,6 +312,15 @@ def list_products(
     items = []
     for p in products:
         item = AdminProductListItem.model_validate(p)
+        if p.purchase_mode == "SUPPORT_ASSISTED":
+            item.support_purchase_status = (
+                "AVAILABLE"
+                if p.support_purchase_status == "AVAILABLE"
+                and support_provider_availability.get(p.id, bool(p.availability))
+                else "SOLD_OUT"
+            )
+        if p.fulfillment_source == "OWN_STOCK":
+            item.stock_override = None
         item.is_master = bool(p.is_master)
         item.routing_sources_count = master_counts.get(p.id, 0)
         if p.id in child_parent_map:
@@ -272,12 +337,18 @@ def list_products(
             item.is_purchasable = cap.is_purchasable
         else:
             item.stock = _extract_stock(p)
-        if p.stock_override is not None:
+        if (
+            p.stock_override is not None
+            and p.fulfillment_source != "OWN_STOCK"
+            and p.purchase_mode != "SUPPORT_ASSISTED"
+        ):
             override_val = max(0, p.stock_override)
             item.stock = override_val
             item.purchasable_quantity = override_val
             item.availability = override_val > 0
             item.is_purchasable = override_val > 0
+        if p.fulfillment_source == "OWN_STOCK" or p.purchase_mode == "SUPPORT_ASSISTED":
+            item.balance_capacity = None
         items.append(item)
 
     return AdminProductListResponse(
@@ -328,7 +399,19 @@ def get_product(
     enriched_changes = [_enrich_change_response(ch) for ch in pending_changes]
 
     resp = AdminProductDetailResponse.model_validate(product)
-    cap = SupplierCapacityService(db, settings).get_product_capacity(product, allow_hidden=True)
+    if product.fulfillment_source == "OWN_STOCK":
+        from ..services.own_stock import available_stock_count
+        own_quantity = available_stock_count(db, product.id)
+        support_quantity = 0
+        cap = None
+    elif product.purchase_mode == "SUPPORT_ASSISTED":
+        own_quantity = 0
+        support_quantity = 10 if support_purchase_is_available(db, product) else 0
+        cap = None
+    else:
+        own_quantity = 0
+        support_quantity = 0
+        cap = SupplierCapacityService(db, settings).get_product_capacity(product, allow_hidden=True)
     master_cnt = 0
     m_id: int | None = None
     m_name: str | None = None
@@ -354,7 +437,25 @@ def get_product(
         "master_product_id": m_id,
         "master_product_name": m_name,
     }
-    if cap:
+    if product.fulfillment_source == "OWN_STOCK":
+        extra_fields.update({
+            "availability": own_quantity > 0,
+            "stock": own_quantity,
+            "balance_capacity": None,
+            "purchasable_quantity": own_quantity,
+            "is_purchasable": own_quantity > 0,
+            "stock_override": None,
+        })
+    elif product.purchase_mode == "SUPPORT_ASSISTED":
+        extra_fields.update({
+            "availability": support_quantity > 0,
+            "stock": support_quantity,
+            "balance_capacity": None,
+            "purchasable_quantity": support_quantity,
+            "is_purchasable": support_quantity > 0,
+            "stock_override": None,
+        })
+    elif cap:
         is_in_stock = cap.supplier_available and (cap.supplier_stock is None or cap.supplier_stock > 0)
         extra_fields.update({
             "availability": is_in_stock,
@@ -363,7 +464,11 @@ def get_product(
             "purchasable_quantity": cap.available_quantity,
             "is_purchasable": cap.is_purchasable,
         })
-    if product.stock_override is not None:
+    if (
+        product.stock_override is not None
+        and product.fulfillment_source != "OWN_STOCK"
+        and product.purchase_mode != "SUPPORT_ASSISTED"
+    ):
         override_val = max(0, product.stock_override)
         extra_fields.update({
             "availability": override_val > 0,
@@ -390,6 +495,11 @@ def create_product(
       this (provider_id, supplier_product_id) pair. This prevents bypassing the
       supplier approval workflow.
     """
+    if body.purchase_mode == "SUPPORT_ASSISTED" and body.fulfillment_source == "OWN_STOCK":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Own stock can only be used with direct checkout products.",
+        )
     # Validate category
     if body.category_id is not None:
         if db.get(Category, body.category_id) is None:
@@ -502,6 +612,10 @@ def create_product(
         display_order=max_order + 10,
         is_active=body.is_active,
         duration=body.duration,
+        purchase_mode=body.purchase_mode,
+        support_purchase_status=body.support_purchase_status,
+        fulfillment_source=body.fulfillment_source,
+        own_stock_delivery_template=(body.own_stock_delivery_template or "").strip() or None,
         product_metadata={
             **({"broadcast_image_url": body.broadcast_image_url.strip()} if body.broadcast_image_url and body.broadcast_image_url.strip() else {}),
             **({"is_featured": True} if body.is_featured else {}),
@@ -672,6 +786,19 @@ def update_product(
     if product is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
 
+    next_purchase_mode = body.purchase_mode or product.purchase_mode
+    next_fulfillment_source = body.fulfillment_source or product.fulfillment_source
+    if next_fulfillment_source == "OWN_STOCK" and product.is_master:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Master products use routed supplier fulfillment and cannot use own stock.",
+        )
+    if next_purchase_mode == "SUPPORT_ASSISTED" and next_fulfillment_source == "OWN_STOCK":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Own stock can only be used with direct checkout products.",
+        )
+
     catalog_svc = CatalogService(db, settings=settings)
     changes: dict = {}
 
@@ -724,6 +851,33 @@ def update_product(
     if body.description is not None:
         product.description = body.description
         changes["description_updated"] = True
+
+    # Purchase path
+    if body.purchase_mode is not None and body.purchase_mode != product.purchase_mode:
+        old_mode = product.purchase_mode
+        product.purchase_mode = body.purchase_mode
+        changes["purchase_mode"] = {"from": old_mode, "to": body.purchase_mode}
+
+    if (
+        body.support_purchase_status is not None
+        and body.support_purchase_status != product.support_purchase_status
+    ):
+        old_status = product.support_purchase_status
+        product.support_purchase_status = body.support_purchase_status
+        changes["support_purchase_status"] = {"from": old_status, "to": body.support_purchase_status}
+
+    if body.fulfillment_source is not None and body.fulfillment_source != product.fulfillment_source:
+        old_source = product.fulfillment_source
+        product.fulfillment_source = body.fulfillment_source
+        changes["fulfillment_source"] = {"from": old_source, "to": body.fulfillment_source}
+
+    if (
+        body.own_stock_delivery_template is not None
+        and body.own_stock_delivery_template != product.own_stock_delivery_template
+    ):
+        old_template = product.own_stock_delivery_template
+        product.own_stock_delivery_template = body.own_stock_delivery_template.strip() or None
+        changes["own_stock_delivery_template_changed"] = old_template != product.own_stock_delivery_template
 
     # Display order
     if body.display_order is not None and body.display_order != product.display_order:

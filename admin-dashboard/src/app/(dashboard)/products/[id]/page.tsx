@@ -20,6 +20,7 @@ import { PendingApprovalsBanner } from "@/components/products/PendingApprovalsBa
 import { ConditionedApprovalModal } from "@/components/approvals/ConditionedApprovalModal";
 import { ImageUploadInput } from "@/components/ui/ImageUploadInput";
 import { MasterRoutingManager } from "@/components/products/MasterRoutingManager";
+import { OwnStockInventory } from "@/components/products/OwnStockInventory";
 import { normalizeUploadUrl } from "@/lib/marketImages";
 import {
   ArrowLeft,
@@ -56,6 +57,18 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
     rawBroadcastUrl ? normalizeUploadUrl(rawBroadcastUrl) : ""
   );
   const [storeVisible, setStoreVisible] = useState(product.store_visible);
+  const [purchaseMode, setPurchaseMode] = useState<"DIRECT" | "SUPPORT_ASSISTED">(
+    product.purchase_mode === "SUPPORT_ASSISTED" ? "SUPPORT_ASSISTED" : "DIRECT"
+  );
+  const [supportPurchaseStatus, setSupportPurchaseStatus] = useState<"AVAILABLE" | "SOLD_OUT">(
+    product.support_purchase_status === "SOLD_OUT" ? "SOLD_OUT" : "AVAILABLE"
+  );
+  const [fulfillmentSource, setFulfillmentSource] = useState<"SUPPLIER" | "OWN_STOCK">(
+    product.fulfillment_source === "OWN_STOCK" ? "OWN_STOCK" : "SUPPLIER"
+  );
+  const [ownStockDeliveryTemplate, setOwnStockDeliveryTemplate] = useState(
+    product.own_stock_delivery_template || ""
+  );
   const [isActive, setIsActive] = useState(product.is_active);
   const [isFeatured, setIsFeatured] = useState<boolean>(
     Boolean(product.is_featured || (product.product_metadata as any)?.is_featured || (product.product_metadata as any)?.todays_pick)
@@ -89,6 +102,10 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
       if (updated.original_price !== undefined) {
         setOriginalPrice(updated.original_price ? String(updated.original_price) : "");
       }
+      setPurchaseMode(updated.purchase_mode === "SUPPORT_ASSISTED" ? "SUPPORT_ASSISTED" : "DIRECT");
+      setSupportPurchaseStatus(updated.support_purchase_status === "SOLD_OUT" ? "SOLD_OUT" : "AVAILABLE");
+      setFulfillmentSource(updated.fulfillment_source === "OWN_STOCK" ? "OWN_STOCK" : "SUPPLIER");
+      setOwnStockDeliveryTemplate(updated.own_stock_delivery_template || "");
       setTimeout(() => setSuccessMessage(null), 4000);
     },
     onError: (err: ApiError) => {
@@ -111,6 +128,10 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
       display_order: displayOrder,
       broadcast_image_url: cleanBroadcastUrl,
       store_visible: storeVisible,
+      purchase_mode: purchaseMode,
+      support_purchase_status: supportPurchaseStatus,
+      fulfillment_source: fulfillmentSource,
+      own_stock_delivery_template: ownStockDeliveryTemplate,
       is_active: isActive,
       is_featured: isFeatured,
       stock_override: isNaN(parsedStock) ? undefined : parsedStock,
@@ -258,6 +279,88 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
               </button>
             </div>
 
+            <div className="space-y-1 sm:col-span-2">
+              <label htmlFor="purchase-mode" className="block text-xs font-medium text-slate-200">
+                Purchase Process
+              </label>
+              <select
+                id="purchase-mode"
+                value={purchaseMode}
+                onChange={(event) => {
+                  const mode = event.target.value as "DIRECT" | "SUPPORT_ASSISTED";
+                  setPurchaseMode(mode);
+                  if (mode === "SUPPORT_ASSISTED") setFulfillmentSource("SUPPLIER");
+                }}
+                className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+              >
+                <option value="DIRECT">Direct checkout and automatic delivery</option>
+                <option value="SUPPORT_ASSISTED">Contact support and manual delivery</option>
+              </select>
+              <p className="text-[11px] text-slate-400">
+                Support-assisted products create a tracked request. Support confirms availability and price, then delivers manually.
+              </p>
+            </div>
+
+            {purchaseMode === "SUPPORT_ASSISTED" && (
+              <div className="space-y-1 sm:col-span-2">
+                <label htmlFor="support-purchase-status" className="block text-xs font-medium text-slate-200">
+                  Support Sale Status
+                </label>
+                <select
+                  id="support-purchase-status"
+                  value={supportPurchaseStatus}
+                  onChange={(event) => setSupportPurchaseStatus(event.target.value as "AVAILABLE" | "SOLD_OUT")}
+                  className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                >
+                  <option value="AVAILABLE">Available</option>
+                  <option value="SOLD_OUT">Sold out</option>
+                </select>
+                <p className="text-[11px] text-slate-400">
+                  Customers can request it only when this is Available and the latest provider catalog sync reports it available. Provider wallet balance is ignored.
+                </p>
+              </div>
+            )}
+
+            {purchaseMode === "DIRECT" && (
+              <div className="space-y-1 sm:col-span-2">
+                <label htmlFor="fulfillment-source" className="block text-xs font-medium text-slate-200">
+                  Delivery Source
+                </label>
+                <select
+                  id="fulfillment-source"
+                  value={fulfillmentSource}
+                  onChange={(event) => setFulfillmentSource(event.target.value as "SUPPLIER" | "OWN_STOCK")}
+                  className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                >
+                  <option value="SUPPLIER">Supplier fulfillment</option>
+                  <option value="OWN_STOCK">My own stock (codes or links)</option>
+                </select>
+                <p className="text-[11px] text-slate-400">
+                  Own-stock checkout reserves an unused item and delivers it after payment is confirmed.
+                </p>
+              </div>
+            )}
+
+            {purchaseMode === "DIRECT" && fulfillmentSource === "OWN_STOCK" && (
+              <div className="space-y-1 sm:col-span-2">
+                <label htmlFor="own-stock-delivery-template" className="block text-xs font-medium text-slate-200">
+                  Default Delivery Message
+                </label>
+                <textarea
+                  id="own-stock-delivery-template"
+                  rows={3}
+                  maxLength={4000}
+                  value={ownStockDeliveryTemplate}
+                  onChange={(event) => setOwnStockDeliveryTemplate(event.target.value)}
+                  placeholder="Thanks for your purchase. Your code or link is below."
+                  className="w-full resize-y rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-indigo-500 focus:outline-none"
+                />
+                <p className="text-[11px] text-slate-400">
+                  This message is sent with each code or link. A stock item can have its own message to override this default.
+                </p>
+              </div>
+            )}
+
             <div className="flex items-center justify-between p-3 rounded-xl bg-slate-950/50 border border-slate-800">
               <div>
                 <span className="text-xs font-medium text-slate-200 block">Active Status</span>
@@ -281,7 +384,7 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
               </button>
             </div>
 
-            <div className="space-y-1 sm:col-span-2">
+            {fulfillmentSource === "SUPPLIER" && purchaseMode === "DIRECT" && <div className="space-y-1 sm:col-span-2">
               <Input
                 label="Manual Stock Count Override (Leave blank for automatic)"
                 type="number"
@@ -291,7 +394,7 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
                 onChange={(e) => setStockOverride(e.target.value)}
                 helperText="Overrides the displayed inventory count in the Mini App (e.g. set to 5 to show '● 5 left'). If blank, uses automated supplier capacity."
               />
-            </div>
+            </div>}
 
             <div className="space-y-1 sm:col-span-2">
               <Input
@@ -347,6 +450,11 @@ function ProductEditForm({ product, categories }: ProductEditFormProps) {
           </div>
         </form>
       </CardContent>
+      {product.fulfillment_source === "OWN_STOCK" && (
+        <div className="border-t border-slate-800 p-5">
+          <OwnStockInventory productId={product.id} />
+        </div>
+      )}
     </Card>
   );
 }

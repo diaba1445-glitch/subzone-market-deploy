@@ -2,7 +2,12 @@
 
 import React, { useEffect, useId, useRef, useState } from "react";
 import { MarketProduct, MarketProductDetail } from "@/types/market";
-import { getMarketProductDetails, validatePromocode } from "@/lib/api/market";
+import {
+  createSupportPurchaseInquiry,
+  getMarketProductDetails,
+  SupportPurchaseInquiryResult,
+  validatePromocode,
+} from "@/lib/api/market";
 import { useTelegram } from "@/context/TelegramContext";
 import { ProductDescription } from "./ProductDescription";
 import { ProductCoverImage } from "./ProductCoverImage";
@@ -58,6 +63,9 @@ export function ProductDrawer({
   const [promoError, setPromoError] = useState<string | null>(null);
   const [inputs, setInputs] = useState<Record<string, string>>({});
   const [inputErrors, setInputErrors] = useState<Record<string, string>>({});
+  const [supportInquiry, setSupportInquiry] = useState<SupportPurchaseInquiryResult | null>(null);
+  const [creatingSupportInquiry, setCreatingSupportInquiry] = useState(false);
+  const [supportInquiryError, setSupportInquiryError] = useState<string | null>(null);
 
   const [isRendered, setIsRendered] = useState(isOpen);
   const [isClosing, setIsClosing] = useState(false);
@@ -108,6 +116,9 @@ export function ProductDrawer({
     setPromoError(null);
     setInputs({});
     setInputErrors({});
+    setSupportInquiry(null);
+    setCreatingSupportInquiry(false);
+    setSupportInquiryError(null);
     setDetails(null);
     setLoadingDetails(true);
   }
@@ -144,9 +155,19 @@ export function ProductDrawer({
       (subtotal > 0 ? (discount / subtotal) * (Number(product.price_usdt) * quantity) : 0)
     : null;
 
-  const maxQuantity = Math.min(10, Math.max(1, product.available_quantity || 1));
-  const inStock = Boolean(product.in_stock && product.available_quantity > 0);
+  const configuredMaxQuantity = marketConfig?.max_product_quantity ?? 10;
+  const maxQuantity = Math.min(
+    10,
+    Math.max(1, product.available_quantity || 1),
+    Math.max(1, configuredMaxQuantity),
+  );
   const isInvite = product.is_team_invite || details?.is_team_invite;
+  const isSupportAssisted = product.purchase_mode === "SUPPORT_ASSISTED";
+  const supportPurchaseStatus = details?.support_purchase_status ?? product.support_purchase_status;
+  const isSupportSoldOut = isSupportAssisted && supportPurchaseStatus === "SOLD_OUT";
+  const inStock = isSupportAssisted
+    ? !isSupportSoldOut
+    : Boolean(product.in_stock && product.available_quantity > 0);
   const NextArrow = isRTL ? ArrowLeft : ArrowRight;
   const supportUrl = marketConfig?.support_url || marketConfig?.support_username;
 
@@ -208,6 +229,28 @@ export function ProductDrawer({
       finalAmount: total,
       collectedInputs: inputs,
     });
+  };
+
+  const handleSupportPurchase = async () => {
+    if (supportInquiry) {
+      const target = supportInquiry.support_url || supportUrl;
+      if (target) openTelegramLink(target);
+      return;
+    }
+
+    setCreatingSupportInquiry(true);
+    setSupportInquiryError(null);
+    try {
+      const inquiry = await createSupportPurchaseInquiry(product.id, quantity);
+      setSupportInquiry(inquiry);
+      haptic.notification("success");
+      if (inquiry.support_url) openTelegramLink(inquiry.support_url);
+    } catch {
+      haptic.notification("error");
+      setSupportInquiryError(t("support_purchase_error"));
+    } finally {
+      setCreatingSupportInquiry(false);
+    }
   };
 
   return (
@@ -286,15 +329,31 @@ export function ProductDrawer({
             <span
               className={clsx(
                 "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-2xs font-semibold backdrop-blur-md",
-                isInvite
+                isSupportAssisted
+                  ? "border-sky-500/30 bg-sky-500/15 text-sky-300"
+                  : isInvite
                   ? "border-amber-500/30 bg-amber-500/15 text-amber-300"
                   : "border-primary/30 bg-primary/15 text-indigo-300"
               )}
             >
-              {isInvite ? <Users className="h-3.5 w-3.5" /> : <Zap className="h-3.5 w-3.5" />}
-              {isInvite ? t("team_invite") : t("instant_delivery")}
+              {isSupportAssisted ? <Users className="h-3.5 w-3.5" /> : isInvite ? <Users className="h-3.5 w-3.5" /> : <Zap className="h-3.5 w-3.5" />}
+              {isSupportAssisted ? t("support_purchase_method") : isInvite ? t("team_invite") : t("instant_delivery")}
             </span>
             {(() => {
+              if (isSupportAssisted) {
+                if (isSupportSoldOut) {
+                  return (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/15 px-2.5 py-1 text-2xs font-semibold text-rose-300 backdrop-blur-md">
+                      {t("support_purchase_sold_out")}
+                    </span>
+                  );
+                }
+                return (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/15 px-2.5 py-1 text-2xs font-semibold text-sky-300 backdrop-blur-md">
+                    {t("support_purchase_available")}
+                  </span>
+                );
+              }
               const qty = product.available_quantity ?? 0;
               if (!inStock || qty <= 0) {
                 return (
@@ -338,7 +397,13 @@ export function ProductDrawer({
 
           {product.description && <ProductDescription rawDescription={product.description} />}
 
-          {details?.required_inputs && details.required_inputs.length > 0 && (
+          {isSupportAssisted && (
+            <div className="rounded-xl border border-sky-500/25 bg-sky-500/[0.08] p-3 text-xs leading-relaxed text-sky-100">
+              {t("support_purchase_confirm")}
+            </div>
+          )}
+
+          {!isSupportAssisted && details?.required_inputs && details.required_inputs.length > 0 && (
             <section className="space-y-3 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-3.5 backdrop-blur-md">
               {details.required_inputs.map((req) => {
                 const fieldId = `required-${req.field}`;
@@ -434,7 +499,7 @@ export function ProductDrawer({
               </div>
             </div>
 
-            <div className="space-y-2 border-t border-white/[0.06] p-3.5">
+            {!isSupportAssisted && <div className="space-y-2 border-t border-white/[0.06] p-3.5">
               <label htmlFor="drawer-promo" className="block text-xs font-semibold text-slate-300">
                 {t("promocode_label")}
               </label>
@@ -485,9 +550,9 @@ export function ProductDrawer({
                   <span>{promoError}</span>
                 </div>
               )}
-            </div>
+            </div>}
 
-            <div className="space-y-1.5 border-t border-white/[0.06] p-3.5 text-xs text-slate-400">
+            {!isSupportAssisted && <div className="space-y-1.5 border-t border-white/[0.06] p-3.5 text-xs text-slate-400">
               {product.original_price && parseFloat(product.original_price) > 0 && (
                 <div className="flex justify-between gap-3">
                   <span>{t("original_price")}</span>
@@ -511,15 +576,35 @@ export function ProductDrawer({
                   <span>-{formatPrice(discount)}</span>
                 </div>
               )}
-            </div>
+            </div>}
           </section>
         </div>
 
         <footer className="safe-area-bottom border-t border-white/[0.08] bg-[#070a12]/95 backdrop-blur-xl p-4">
-          <div className="mb-3 flex items-center justify-between gap-3">
+          {!isSupportAssisted && <div className="mb-3 flex items-center justify-between gap-3">
             <span className="text-xs font-semibold text-slate-400">{t("total_amount")}</span>
             <span className="text-xl font-extrabold text-white tabular-nums">{formatPrice(total, totalUsdt)}</span>
-          </div>
+          </div>}
+          {isSupportAssisted ? (
+            <>
+              {supportInquiry && (
+                <p role="status" className="mb-2 text-center text-xs font-medium text-emerald-300">
+                  {t("support_purchase_created")} · {t("support_purchase_reference")}: {supportInquiry.reference}
+                </p>
+              )}
+              {supportInquiryError && <p role="alert" className="mb-2 text-center text-xs text-rose-300">{supportInquiryError}</p>}
+              <button
+                type="button"
+                disabled={creatingSupportInquiry || (!supportInquiry && !inStock)}
+                onClick={handleSupportPurchase}
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-sky-500 via-sky-600 to-indigo-600 px-4 text-sm font-extrabold text-white shadow-[0_8px_24px_rgba(56,189,248,0.25)] transition-all active:scale-[0.98] disabled:cursor-wait disabled:opacity-50"
+              >
+                {creatingSupportInquiry ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
+                <span>{isSupportSoldOut ? t("support_purchase_sold_out") : supportInquiry ? t("support_purchase_continue") : t("support_purchase_action")}</span>
+                {!creatingSupportInquiry && !isSupportSoldOut && <NextArrow className="h-4 w-4" aria-hidden="true" />}
+              </button>
+            </>
+          ) : (
           <button
             type="button"
             disabled={!inStock}
@@ -529,7 +614,8 @@ export function ProductDrawer({
             <span>{!inStock ? t("out_of_stock") : t("proceed_to_payment")}</span>
             {inStock && <NextArrow className="h-4 w-4" aria-hidden="true" />}
           </button>
-          {supportUrl && (
+          )}
+          {!isSupportAssisted && supportUrl && (
             <button
               type="button"
               onClick={() => openTelegramLink(supportUrl)}

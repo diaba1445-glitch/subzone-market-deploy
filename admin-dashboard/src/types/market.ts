@@ -17,6 +17,9 @@ export interface MarketProduct {
   category_name: string | null;
   duration: string | null;
   delivery_type: string | null;
+  purchase_mode?: "DIRECT" | "SUPPORT_ASSISTED" | string;
+  support_purchase_status?: "AVAILABLE" | "SOLD_OUT" | string;
+  fulfillment_source?: "SUPPLIER" | "OWN_STOCK" | string;
   image_url: string | null;
   in_stock: boolean;
   available_quantity: number;
@@ -199,6 +202,7 @@ export interface MarketConfig {
   effective_usd_to_egp_rate?: string | number | null;
   rate_mode?: string;
   cryptobot_enabled?: boolean;
+  max_product_quantity?: number;
 }
 
 export interface MarketGiveaway {

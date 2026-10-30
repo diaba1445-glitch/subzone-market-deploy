@@ -25,6 +25,7 @@ Security:
 
 import asyncio
 import logging
+import re
 from typing import Any
 
 import httpx
@@ -34,8 +35,9 @@ from sqlalchemy.exc import DBAPIError  # exposes orig for pgcode
 
 from .config import Settings
 from .db import SessionLocal
-from .models import SupportConversation, SupportMessage
+from .models import SupportConversation, SupportMessage, SupportPurchaseInquiry
 from .services.support import SupportService
+from .services.support_purchase import purchase_inquiry_reference
 
 logger = logging.getLogger(__name__)
 
@@ -378,7 +380,17 @@ class SupportBot:
         text = str(message.get("text") or "").strip()
         message_id: int = message.get("message_id", 0)
 
-        if text.lower() in ("/start", "/help"):
+        start_match = re.fullmatch(r"/start(?:@\w+)?\s+purchase_(\d+)", text, flags=re.IGNORECASE)
+        if start_match:
+            self._handle_support_purchase_start(
+                chat_id=chat_id,
+                user=user,
+                customer_message_id=message.get("message_id"),
+                inquiry_id=int(start_match.group(1)),
+            )
+            return
+
+        if re.match(r"^/(?:start|help)(?:@\w+)?(?:\s|$)", text, flags=re.IGNORECASE):
             self._send_welcome(chat_id)
             return
 
@@ -491,6 +503,104 @@ class SupportBot:
             )
             db.rollback()
             self._send_safe(chat_id, "\u26a0\ufe0f Something went wrong. Please try again later.")
+        finally:
+            if should_close:
+                db.close()
+
+    def _handle_support_purchase_start(
+        self,
+        chat_id: int,
+        user: dict[str, Any],
+        customer_message_id: int | None,
+        inquiry_id: int,
+    ) -> None:
+        """Attach a support-first purchase request to the normal reply relay."""
+        customer_telegram_id = int(user["id"])
+        support_chat_id = self.settings.support_chat_id
+        db = self.db_factory()
+        should_close = self.db_factory is SessionLocal
+        try:
+            inquiry = db.get(SupportPurchaseInquiry, inquiry_id)
+            if inquiry is None or inquiry.telegram_user_id != customer_telegram_id:
+                self._send_safe(chat_id, "⚠️ Purchase request not found. Please return to the store and try again.")
+                return
+            if not support_chat_id:
+                self._send_safe(
+                    chat_id,
+                    f"Your request {purchase_inquiry_reference(inquiry.id)} is registered. Support chat is temporarily unavailable; please share this reference with support.",
+                )
+                return
+            if inquiry.support_message_id and inquiry.support_chat_id == support_chat_id:
+                self._send_safe(
+                    chat_id,
+                    f"Your request {purchase_inquiry_reference(inquiry.id)} is already connected to support. Send your message here and the team will reply.",
+                )
+                return
+
+            service = SupportService(db)
+            conversation, is_new_conversation = service.get_or_create_conversation(customer_telegram_id)
+            context = service.get_customer_context(customer_telegram_id)
+            topic_id = conversation.support_topic_id
+            if topic_id is None:
+                display_name = context.get("username") or context.get("first_name") or str(customer_telegram_id)
+                topic_name = f"🛍 @{display_name} — {purchase_inquiry_reference(inquiry.id)}"
+                topic_id = self._create_topic_safe(support_chat_id, topic_name)
+                if topic_id is not None:
+                    service.set_topic_id(conversation.id, topic_id)
+
+            request_text = (
+                "🛍 SUPPORT PURCHASE REQUEST\n"
+                f"Reference: {purchase_inquiry_reference(inquiry.id)}\n"
+                f"Customer: @{context.get('username') or 'no_username'} (Telegram ID {customer_telegram_id})\n"
+                f"Product: {inquiry.product_name}\n"
+                f"Quantity: {inquiry.quantity}\n"
+                "Payment: confirm with customer\n"
+                "Delivery: manual by support"
+            )
+            try:
+                sent = self.client.send_message(
+                    chat_id=support_chat_id,
+                    text=request_text,
+                    message_thread_id=topic_id,
+                )
+            except SupportApiError as exc:
+                logger.warning("support_purchase_forward_failed: inquiry_id=%s exc=%s", inquiry.id, exc)
+                self._send_safe(
+                    chat_id,
+                    f"Your request {purchase_inquiry_reference(inquiry.id)} is saved, but we could not open the support thread. Please send this reference to support.",
+                )
+                return
+
+            support_message_id = int(sent["message_id"])
+            service.record_inbound_message(
+                conversation_id=conversation.id,
+                customer_telegram_id=customer_telegram_id,
+                customer_message_id=int(customer_message_id) if customer_message_id else None,
+                support_chat_id=support_chat_id,
+                support_message_id=support_message_id,
+            )
+            inquiry.support_conversation_id = conversation.id
+            inquiry.support_chat_id = support_chat_id
+            inquiry.support_message_id = support_message_id
+            if inquiry.status == "NEW":
+                inquiry.status = "IN_PROGRESS"
+            if is_new_conversation:
+                header = self._build_context_header(context, conversation, is_new_conversation)
+                self._send_safe(
+                    support_chat_id,
+                    header,
+                    reply_to_message_id=support_message_id,
+                    message_thread_id=topic_id,
+                )
+            db.commit()
+            self._send_safe(
+                chat_id,
+                f"Your request {purchase_inquiry_reference(inquiry.id)} is connected to support. Send your message here and the team will reply.",
+            )
+        except Exception:
+            db.rollback()
+            logger.exception("support_purchase_start_failed: inquiry_id=%s customer_id=%s", inquiry_id, customer_telegram_id)
+            self._send_safe(chat_id, "⚠️ We could not connect this request to support. Please try again or send support your request reference.")
         finally:
             if should_close:
                 db.close()

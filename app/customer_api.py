@@ -80,6 +80,13 @@ from .services.wallet_service import (
     WalletFrozenError,
     WalletService,
 )
+from .services.support_purchase import (
+    create_support_purchase_inquiry,
+    purchase_inquiry_reference,
+    support_provider_availability_by_product,
+    support_purchase_is_available,
+    support_purchase_url,
+)
 from .telegram import get_bot_username
 from .services.withdrawal_service import (
     ActiveWithdrawalExistsError,
@@ -172,6 +179,9 @@ class MarketProductItemResponse(BaseModel):
     category_name: str | None = None
     duration: str | None = None
     delivery_type: str | None = None
+    purchase_mode: str = "DIRECT"
+    support_purchase_status: str = "AVAILABLE"
+    fulfillment_source: str = "SUPPLIER"
     image_url: str | None = None
     in_stock: bool = True
     available_quantity: int = 99
@@ -185,6 +195,19 @@ class MarketProductItemResponse(BaseModel):
 class MarketProductDetailResponse(MarketProductItemResponse):
     instructions: str | None = None
     required_inputs: list[dict[str, Any]] = []
+
+
+class SupportPurchaseInquiryRequest(BaseModel):
+    product_id: int
+    quantity: int = Field(default=1, ge=1, le=100)
+
+
+class SupportPurchaseInquiryResponse(BaseModel):
+    id: int
+    reference: str
+    status: str
+    support_url: str = ""
+    created_at: datetime
 
 
 class PromoValidateRequest(BaseModel):
@@ -316,6 +339,7 @@ class MarketConfigResponse(BaseModel):
     effective_usd_to_egp_rate: Decimal | None = None
     rate_mode: str = "MANUAL"
     cryptobot_enabled: bool = False
+    max_product_quantity: int = 10
 
 
 class MarketGiveawaySummary(BaseModel):
@@ -531,6 +555,7 @@ def get_market_config(
         effective_usd_to_egp_rate=display_fx,
         rate_mode=rate_mode,
         cryptobot_enabled=cb_enabled,
+        max_product_quantity=settings.max_product_quantity,
     )
 
 
@@ -611,7 +636,12 @@ def get_market_products(
         ]
 
     # Pre-fetch effective capacity (supplier + financial) for all products
-    capacities = effective_svc.get_effective_capacities(products) if products else {}
+    direct_products = [p for p in products if p.purchase_mode != "SUPPORT_ASSISTED"]
+    capacities = effective_svc.get_effective_capacities(direct_products) if direct_products else {}
+    support_provider_availability = support_provider_availability_by_product(
+        db,
+        [p for p in products if p.purchase_mode == "SUPPORT_ASSISTED"],
+    )
     display_fx, _ = _resolve_market_display_fx(db, settings)
 
     results = []
@@ -630,12 +660,23 @@ def get_market_products(
 
         meta = p.product_metadata or {}
         supplier_raw = meta.get("supplier_raw") or {}
-        if meta.get("stock_override") is not None:
+        if p.fulfillment_source != "OWN_STOCK" and meta.get("stock_override") is not None:
             try:
                 avail_qty = int(meta["stock_override"])
                 in_stock = avail_qty > 0
             except (ValueError, TypeError):
                 pass
+
+        support_available: bool | None = None
+        if p.purchase_mode == "SUPPORT_ASSISTED":
+            # The admin toggle is additionally gated by the latest provider catalog
+            # availability, but never by provider wallet balance.
+            support_available = (
+                p.support_purchase_status == "AVAILABLE"
+                and support_provider_availability.get(p.id, bool(p.availability))
+            )
+            in_stock = support_available
+            avail_qty = 10 if in_stock else 0
 
         is_team_invite = (
             str(supplier_raw.get("reseller_product_type") or "").lower() == "team_invite"
@@ -661,6 +702,13 @@ def get_market_products(
                 category_name=p.category.name if p.category else None,
                 duration=p.duration,
                 delivery_type=p.delivery_type,
+                purchase_mode=p.purchase_mode,
+                support_purchase_status=(
+                    ("AVAILABLE" if support_available else "SOLD_OUT")
+                    if support_available is not None
+                    else p.support_purchase_status
+                ),
+                fulfillment_source=p.fulfillment_source,
                 image_url=image_url,
                 in_stock=in_stock,
                 available_quantity=avail_qty,
@@ -693,20 +741,27 @@ def get_market_product_details(
         raise HTTPException(status_code=404, detail="Product not found or unavailable")
 
     # Phase 3: use EffectiveCapacityService for consistent effective inventory.
-    effective_svc = EffectiveCapacityService(db, settings)
-    cap = effective_svc.get_effective_capacity(product, live=False)
-    in_stock = cap.is_purchasable if cap else product.availability
-    avail_qty = cap.effective_quantity if cap else (99 if in_stock else 0)
+    if product.purchase_mode == "SUPPORT_ASSISTED":
+        in_stock = support_purchase_is_available(db, product)
+        avail_qty = 10 if in_stock else 0
+    else:
+        effective_svc = EffectiveCapacityService(db, settings)
+        cap = effective_svc.get_effective_capacity(product, live=False)
+        in_stock = cap.is_purchasable if cap else product.availability
+        avail_qty = cap.effective_quantity if cap else (99 if in_stock else 0)
     effective_price = resolve_final_price(product)
 
     meta = product.product_metadata or {}
     supplier_raw = meta.get("supplier_raw") or {}
-    if meta.get("stock_override") is not None:
+    if product.fulfillment_source != "OWN_STOCK" and meta.get("stock_override") is not None:
         try:
             avail_qty = int(meta["stock_override"])
             in_stock = avail_qty > 0
         except (ValueError, TypeError):
             pass
+    if product.purchase_mode == "SUPPORT_ASSISTED":
+        in_stock = support_purchase_is_available(db, product)
+        avail_qty = 10 if in_stock else 0
 
     is_team_invite = (
         str(supplier_raw.get("reseller_product_type") or "").lower() == "team_invite"
@@ -715,7 +770,7 @@ def get_market_product_details(
 
     # Collect required inputs schema (e.g. Email for team invite)
     required_inputs: list[dict[str, Any]] = []
-    if is_team_invite:
+    if is_team_invite and product.purchase_mode != "SUPPORT_ASSISTED":
         required_inputs.append(
             {
                 "field": "email",
@@ -751,6 +806,13 @@ def get_market_product_details(
         category_name=product.category.name if product.category else None,
         duration=product.duration,
         delivery_type=product.delivery_type,
+        purchase_mode=product.purchase_mode,
+        support_purchase_status=(
+            ("AVAILABLE" if in_stock else "SOLD_OUT")
+            if product.purchase_mode == "SUPPORT_ASSISTED"
+            else product.support_purchase_status
+        ),
+        fulfillment_source=product.fulfillment_source,
         image_url=product.broadcast_image_url or meta.get("image_url"),
         in_stock=in_stock,
         available_quantity=avail_qty,
@@ -761,6 +823,50 @@ def get_market_product_details(
         original_price=product.original_price,
         instructions=instructions,
         required_inputs=required_inputs,
+    )
+
+
+@router.post("/purchase-inquiries", response_model=SupportPurchaseInquiryResponse, status_code=status.HTTP_201_CREATED)
+def create_market_purchase_inquiry(
+    body: SupportPurchaseInquiryRequest,
+    customer: User = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> SupportPurchaseInquiryResponse:
+    """Record a support-assisted purchase request without creating a payment or order."""
+    product = db.get(Product, body.product_id)
+    if (
+        product is None
+        or not product.is_active
+        or not product.store_visible
+        or product.purchase_mode != "SUPPORT_ASSISTED"
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Support purchase is not available")
+    if body.quantity > settings.max_product_quantity:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Quantity must be between 1 and {settings.max_product_quantity}.",
+        )
+    if not support_purchase_is_available(db, product):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This product is currently sold out.",
+        )
+    if not (settings.support_username or "").strip().lstrip("@"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Support contact is currently unavailable.",
+        )
+
+    inquiry = create_support_purchase_inquiry(db, customer, product, body.quantity)
+    db.commit()
+    db.refresh(inquiry)
+    return SupportPurchaseInquiryResponse(
+        id=inquiry.id,
+        reference=purchase_inquiry_reference(inquiry.id),
+        status=inquiry.status,
+        support_url=support_purchase_url(settings.support_username, inquiry.id),
+        created_at=inquiry.created_at,
     )
 
 
@@ -777,6 +883,15 @@ def validate_promocode(
         return PromoValidateResponse(
             valid=False,
             message="Product is not available",
+            discount_amount=Decimal("0.00"),
+            original_amount=Decimal("0.00"),
+            final_amount=Decimal("0.00"),
+        )
+
+    if product.purchase_mode == "SUPPORT_ASSISTED":
+        return PromoValidateResponse(
+            valid=False,
+            message="Support will confirm the final price and any applicable discounts.",
             discount_amount=Decimal("0.00"),
             original_amount=Decimal("0.00"),
             final_amount=Decimal("0.00"),
@@ -818,6 +933,13 @@ def customer_checkout(
     """
     order_svc = OrderService(db, settings)
 
+    product = db.get(Product, body.product_id)
+    if product is not None and product.purchase_mode == "SUPPORT_ASSISTED":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This product must be purchased through support.",
+        )
+
     try:
         # 1. Start checkout session (enforces profitability + capacity guards)
         session = order_svc.start_checkout(
@@ -844,6 +966,15 @@ def customer_checkout(
         if body.wallet_method == "subzone_wallet":
             # Direct Wallet Checkout Path (One atomic DB transaction, Rank 1 -> 2 -> 5 -> 9)
             order, payment = order_svc.checkout_with_wallet(session.id)
+            if order.fulfillment_source == "OWN_STOCK":
+                from .services.fulfillment import FulfillmentService
+
+                try:
+                    order = FulfillmentService(db, settings=settings).fulfill_order(order.id)
+                except Exception:
+                    logger.exception("own_stock_wallet_fulfillment_deferred order_id=%s", order.internal_order_id)
+                    db.rollback()
+                    order = db.get(Order, order.id) or order
             return MarketCheckoutResponse(
                 order_id=order.id,
                 internal_order_id=order.internal_order_id,
@@ -853,8 +984,16 @@ def customer_checkout(
                 wallet_method=body.wallet_method,
                 wallet_number="SUBZONE_WALLET",
                 gateway_reference=None,
-                message="تم الدفع بنجاح من رصيد محفظتك وطلبك قيد التنفيذ.",
-                instructions="تم خصم قيمة الطلب من محفظتك وتأكيد الدفع فوراً.",
+                message=(
+                    "تم الدفع والتسليم بنجاح من رصيد محفظتك."
+                    if order.status == OrderStatus.FULFILLED.value
+                    else "تم الدفع بنجاح من رصيد محفظتك وطلبك قيد التنفيذ."
+                ),
+                instructions=(
+                    "تم خصم قيمة الطلب وتسليم المنتج. يمكنك عرض تفاصيل التسليم في صفحة الطلب."
+                    if order.status == OrderStatus.FULFILLED.value
+                    else "تم خصم قيمة الطلب من محفظتك وتأكيد الدفع فوراً."
+                ),
                 created_at=order.created_at,
             )
 
@@ -901,6 +1040,15 @@ def customer_checkout(
         # 6. Request payment from payment provider
         payment_provider = Sha7nawyPaymentProvider(settings)
         order, payment, message = order_svc.create_payment_request(order.id, clean_phone, payment_provider)
+        if order.fulfillment_source == "OWN_STOCK" and payment.status == "COMPLETED":
+            from .services.fulfillment import FulfillmentService
+
+            try:
+                order = FulfillmentService(db, settings=settings).fulfill_order(order.id)
+            except Exception:
+                logger.exception("own_stock_gateway_fulfillment_deferred order_id=%s", order.internal_order_id)
+                db.rollback()
+                order = db.get(Order, order.id) or order
 
         wallet_names = {
             "vf_cash": "Vodafone Cash (فودافون كاش)",
@@ -910,8 +1058,12 @@ def customer_checkout(
         w_label = wallet_names.get(body.wallet_method, body.wallet_method)
 
         instructions = (
-            f"يرجى فتح تطبيق المحفظة الخاص بك أو الموافقة على طلب الدفع بقيمة {payment.amount} {payment.currency}.\n"
-            f"Please approve the payment request of {payment.amount} {payment.currency} on your {w_label} wallet."
+            (
+                "تم تأكيد الدفع وتسليم المنتج. يمكنك عرض تفاصيل التسليم في صفحة الطلب."
+                if order.status == OrderStatus.FULFILLED.value
+                else f"يرجى فتح تطبيق المحفظة الخاص بك أو الموافقة على طلب الدفع بقيمة {payment.amount} {payment.currency}.\n"
+                f"Please approve the payment request of {payment.amount} {payment.currency} on your {w_label} wallet."
+            )
         )
 
         return MarketCheckoutResponse(

@@ -178,6 +178,19 @@ class Product(Base):
     display_order: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     duration: Mapped[str | None] = mapped_column(String(120))
     delivery_type: Mapped[str | None] = mapped_column(String(120))
+    # DIRECT uses automated checkout; SUPPORT_ASSISTED starts a tracked support request.
+    purchase_mode: Mapped[str] = mapped_column(
+        String(30), default="DIRECT", server_default="DIRECT", nullable=False
+    )
+    # Supplier fulfillment is the default; OWN_STOCK delivers staff-imported values.
+    fulfillment_source: Mapped[str] = mapped_column(
+        String(24), default="SUPPLIER", server_default="SUPPLIER", nullable=False
+    )
+    own_stock_delivery_template: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Manual availability gate used only when purchase_mode is SUPPORT_ASSISTED.
+    support_purchase_status: Mapped[str] = mapped_column(
+        String(24), default="AVAILABLE", server_default="AVAILABLE", nullable=False
+    )
     product_metadata: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     # is_master: whether this product represents an aggregated master card
@@ -437,6 +450,9 @@ class Order(Base):
     checkout_session_id: Mapped[str | None] = mapped_column(ForeignKey("checkout_sessions.id"), unique=True)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
+    fulfillment_source: Mapped[str] = mapped_column(
+        String(24), default="SUPPLIER", server_default="SUPPLIER", nullable=False
+    )
     customer_price: Mapped[Decimal] = mapped_column(money, nullable=False)
     customer_amount: Mapped[Decimal] = mapped_column(money, nullable=False)
     supplier_cost: Mapped[Decimal] = mapped_column(money, nullable=False)
@@ -511,6 +527,34 @@ class Order(Base):
         cascade="all, delete-orphan",
         order_by="OrderFulfillmentAllocation.id.asc()",
     )
+
+
+class OwnStockItem(Base):
+    """One privately held code or link available for a product's own-stock delivery."""
+
+    __tablename__ = "own_stock_items"
+    __table_args__ = (
+        UniqueConstraint("product_id", "delivery_value", name="uq_own_stock_product_value"),
+        Index("ix_own_stock_product_status", "product_id", "status"),
+        Index("ix_own_stock_reserved_checkout", "reserved_checkout_session_id"),
+        Index("ix_own_stock_reserved_order", "reserved_order_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), nullable=False)
+    delivery_value: Mapped[str] = mapped_column(Text, nullable=False)
+    delivery_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="AVAILABLE", server_default="AVAILABLE", nullable=False)
+    reserved_checkout_session_id: Mapped[str | None] = mapped_column(
+        ForeignKey("checkout_sessions.id", ondelete="SET NULL"), nullable=True
+    )
+    reserved_order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id", ondelete="SET NULL"), nullable=True)
+    reserved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by_admin_id: Mapped[int | None] = mapped_column(
+        ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
 class Payment(Base):
@@ -992,6 +1036,46 @@ class SupportMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     conversation: Mapped["SupportConversation"] = relationship(back_populates="messages")
+
+
+class SupportPurchaseInquiry(Base):
+    """A customer request to purchase an item through support.
+
+    The inquiry is separate from an Order because payment is not collected by
+    store checkout. Support confirms the offer, collects payment, and delivers
+    the product manually.
+    """
+
+    __tablename__ = "support_purchase_inquiries"
+    __table_args__ = (
+        Index("ix_support_purchase_inquiries_status_created", "status", "created_at"),
+        Index("ix_support_purchase_inquiries_customer_created", "telegram_user_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"), nullable=True)
+    product_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="NEW", server_default="NEW")
+    admin_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    support_conversation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("support_conversations.id", ondelete="SET NULL"), nullable=True
+    )
+    support_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    support_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    handled_by_admin_id: Mapped[int | None] = mapped_column(
+        ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    customer: Mapped["User | None"] = relationship()
+    product: Mapped["Product | None"] = relationship()
+    support_conversation: Mapped["SupportConversation | None"] = relationship()
+    handled_by_admin: Mapped["AdminUser | None"] = relationship()
 
 
 class Giveaway(Base):

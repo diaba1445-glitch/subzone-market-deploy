@@ -48,6 +48,13 @@ from .services.input_collector import InputCollectorService, InputSchemaError
 from .services.notifications import NotificationService
 from .services.orders import CheckoutError, OrderService
 from .services.promocode_service import PromoCodeService
+from .services.support_purchase import (
+    create_support_purchase_inquiry,
+    purchase_inquiry_reference,
+    support_provider_availability_by_product,
+    support_purchase_is_available,
+    support_purchase_url,
+)
 from .redis_client import GiveawayPromoCooldownManager, TelegramStateManager, get_redis_client
 
 from .services.giveaway_service import AttemptResultType, GiveawayService, utc_now
@@ -3409,10 +3416,80 @@ class TelegramBot:
                 pid = int(parts[1])
                 page = int(parts[2]) if len(parts) > 2 else 1
                 self._show_product(chat_id, db, pid, message.get("message_id"), catalog_page=page)
+            elif data.startswith("support_purchase:"):
+                parts = data.split(":")
+                pid = int(parts[1])
+                qty = int(parts[2]) if len(parts) > 2 else 1
+                product = db.get(Product, pid)
+                if (
+                    product is None
+                    or not product.is_active
+                    or not product.store_visible
+                    or product.purchase_mode != "SUPPORT_ASSISTED"
+                    or not support_purchase_is_available(db, product)
+                ):
+                    self._send_or_edit(
+                        chat_id,
+                        message.get("message_id"),
+                        "⚠️ This support purchase is no longer available. Please refresh the store.",
+                        keyboard([[('🛍️ Store Menu', 'store')]]),
+                    )
+                    return
+                if not (self.settings.support_username or "").strip().lstrip("@"):
+                    self._send_or_edit(
+                        chat_id,
+                        message.get("message_id"),
+                        "⚠️ Support contact is currently unavailable. Please try again later.",
+                        keyboard([[('🛍️ Store Menu', 'store')]]),
+                    )
+                    return
+                customer = db.scalar(select(User).where(User.telegram_user_id == user["id"]))
+                if customer is None:
+                    customer = OrderService(db, self.settings).upsert_user(
+                        user["id"], user.get("username"), user.get("first_name"),
+                        user.get("last_name"), user.get("language_code"),
+                    )
+                inquiry = create_support_purchase_inquiry(
+                    db,
+                    customer,
+                    product,
+                    max(1, min(self.settings.max_product_quantity, qty)),
+                )
+                db.commit()
+                db.refresh(inquiry)
+                reference = purchase_inquiry_reference(inquiry.id)
+                support_link = support_purchase_url(self.settings.support_username, inquiry.id)
+                rows = [
+                    [
+                        {"text": "💬 Contact Support", "url": support_link}
+                        if support_link
+                        else self._support_button("💬 Contact Support")
+                    ],
+                    [("🛍️ Store Menu", "store")],
+                ]
+                self._send_or_edit(
+                    chat_id,
+                    message.get("message_id"),
+                    f"✅ Purchase request registered: {reference}\n\n"
+                    f"Product: {product.display_name}\nQuantity: {inquiry.quantity}\n\n"
+                    "Support will confirm availability and the final price before payment, then deliver manually. "
+                    "Open Support and send your request reference if the chat does not start automatically.",
+                    keyboard(rows),
+                )
             elif data.startswith("buy:"):
                 parts = data.split(":")
                 pid = int(parts[1])
                 qty = int(parts[2]) if len(parts) > 2 else 1
+                product = db.get(Product, pid)
+                if product and product.purchase_mode == "SUPPORT_ASSISTED":
+                    self._show_product(
+                        chat_id,
+                        db,
+                        pid,
+                        message.get("message_id"),
+                        quantity=qty,
+                    )
+                    return
                 session = OrderService(db, self.settings).start_checkout(user["id"], pid, quantity=qty)
                 # Phase 4: detect team_invite products that require buyer inputs.
                 product = db.get(Product, pid)
@@ -4787,13 +4864,18 @@ class TelegramBot:
         #   via SupplierCapacityService, then read from the freshened cache.
         #   force_refresh=False (initial render): read from existing cache.
         # This preserves the ONE-batch-per-refresh performance guarantee.
-        capacity_svc = SupplierCapacityService(db, self.settings)
-        snapshot = capacity_svc.get_capacity_snapshot(force_refresh=force_refresh)
+        direct_products = [p for p in products if p.purchase_mode != "SUPPORT_ASSISTED"]
+        snapshot = None
+        effective_caps = {}
+        if direct_products:
+            supplier_products = [p for p in direct_products if p.fulfillment_source != "OWN_STOCK"]
+            if supplier_products:
+                capacity_svc = SupplierCapacityService(db, self.settings)
+                snapshot = capacity_svc.get_capacity_snapshot(force_refresh=force_refresh)
 
-        # Now compute effective capacity from the (already-fresh) cache: live=False
-        # so get_effective_capacities reads from the snapshot we just warmed above.
-        effective_svc = EffectiveCapacityService(db, self.settings)
-        effective_caps = effective_svc.get_effective_capacities(products, live=False)
+            # Own-stock availability is read locally; supplier products reuse the warmed snapshot.
+            effective_svc = EffectiveCapacityService(db, self.settings)
+            effective_caps = effective_svc.get_effective_capacities(direct_products, live=False)
 
         # Build a capacities dict compatible with reorder_by_availability.
         # reorder_by_availability uses cap.available_quantity and cap.is_purchasable.
@@ -4804,6 +4886,20 @@ class TelegramBot:
             pid: _CapShim(available_quantity=ec.effective_quantity, is_purchasable=ec.is_purchasable)
             for pid, ec in effective_caps.items()
         }
+        support_provider_availability = support_provider_availability_by_product(
+            db,
+            [p for p in products if p.purchase_mode == "SUPPORT_ASSISTED"],
+        )
+        for product in products:
+            if product.purchase_mode == "SUPPORT_ASSISTED":
+                support_available = (
+                    product.support_purchase_status == "AVAILABLE"
+                    and support_provider_availability.get(product.id, bool(product.availability))
+                )
+                capacities[product.id] = _CapShim(
+                    available_quantity=1 if support_available else 0,
+                    is_purchasable=support_available,
+                )
 
         # Apply stable presentation-level availability reordering (available first, mixed order preserved)
         products = reorder_by_availability(products, capacities)
@@ -4835,7 +4931,17 @@ class TelegramBot:
             cap = capacities.get(product.id)
             avail_qty = cap.available_quantity if cap else 0
 
-            if avail_qty > 0 and product.store_visible and product.is_active and product.availability:
+            if product.purchase_mode == "SUPPORT_ASSISTED":
+                support_available = (
+                    product.support_purchase_status == "AVAILABLE"
+                    and support_provider_availability.get(product.id, bool(product.availability))
+                )
+                button_text = (
+                    f"💬 {product.display_name} — {price} {product.currency}"
+                    if support_available
+                    else f"❌ {product.display_name} — SOLD OUT"
+                )
+            elif avail_qty > 0 and product.store_visible and product.is_active and product.availability:
                 button_text = f"🟢 ({avail_qty}) {product.display_name} — {price} {product.currency}"
             else:
                 button_text = f"❌ {product.display_name} — {price} {product.currency}"
@@ -4890,10 +4996,61 @@ class TelegramBot:
             raise CheckoutError("This product is currently unavailable")
 
         # Phase 3: use EffectiveCapacityService for consistent availability with Mini App.
+        back_target = f"cat_page:{product.category_id}:{catalog_page}" if product.category_id else "store"
+
+        if product.purchase_mode == "SUPPORT_ASSISTED":
+            if not support_purchase_is_available(db, product):
+                self._send_or_edit(
+                    chat_id,
+                    message_id,
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"❌ Product Sold Out\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n\n"
+                    f"{product.display_name} is currently marked sold out. Please check back later.\n"
+                    f"━━━━━━━━━━━━━━━━━━━━",
+                    keyboard([
+                        [('◀️ Back to Catalog', back_target), ('🏠 Store Menu', 'store')],
+                    ]),
+                )
+                return
+
+            max_qty = max(1, self.settings.max_product_quantity)
+            qty = max(1, min(max_qty, quantity))
+            final_price = resolve_final_price(product)
+            duration = f"\n⏱ Duration: {product.duration}" if product.duration else ""
+            delivery = f"\n📦 Delivery: Manual by support"
+            text = (
+                f"━━━━━━━━━━━━━━━━━━━━\n"
+                f"✨ {product.display_name}\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
+                f"💰 Listed price: {final_price} {product.currency}{duration}{delivery}\n"
+                "💬 Contact support to confirm availability and final price before payment.\n\n"
+                f"🔢 Quantity requested: {qty}\n\n"
+                f"📝 Description:\n{product.description or 'Support will confirm the product details.'}\n"
+                "━━━━━━━━━━━━━━━━━━━━"
+            )
+            prev_qty = max(1, qty - 1)
+            next_qty = min(max_qty, qty + 1)
+            qty_row = [
+                ('➖', f'prod_qty:{product.id}:{prev_qty}:{catalog_page}'),
+                (f'📦 {qty}', 'noop'),
+                ('➕', f'prod_qty:{product.id}:{next_qty}:{catalog_page}'),
+            ]
+            self._send_or_edit(
+                chat_id,
+                message_id,
+                text,
+                keyboard([
+                    qty_row,
+                    [('💬 Request through Support', f'support_purchase:{product.id}:{qty}')],
+                    [('◀️ Back to Catalog', back_target), ('🏠 Store Menu', 'store')],
+                ]),
+            )
+            return
+
         effective_svc = EffectiveCapacityService(db, self.settings)
         eff_cap = effective_svc.get_effective_capacity(product)
         avail_qty = eff_cap.effective_quantity
-        back_target = f"cat_page:{product.category_id}:{catalog_page}" if product.category_id else "store"
 
         # If available_quantity == 0: show OUT OF STOCK / UNAVAILABLE card with NO checkout button
         if avail_qty <= 0 or not eff_cap.is_purchasable or not product.availability:

@@ -177,6 +177,30 @@ class EffectiveCapacityService:
             routing_svc = ProductRoutingService(self._db, self._settings)
             return routing_svc.get_master_capacity(product, quantity=quantity, live=live)
 
+        if getattr(product, "fulfillment_source", "SUPPLIER") == "OWN_STOCK":
+            from .own_stock import available_stock_count
+
+            available = available_stock_count(self._db, product.id)
+            enough = available >= max(1, quantity)
+            reason = None if enough else REASON_SUPPLIER_CAPACITY_ZERO
+            return EffectiveCapacity(
+                product_id=product.id,
+                product_name=product.display_name,
+                supplier_product_id=product.supplier_product_id,
+                funding_mode="OWN_STOCK",
+                supplier_stock=available,
+                supplier_available=available > 0,
+                supplier_capacity=available,
+                supplier_cost_usdt=None,
+                financial_capacity=available,
+                financial_trusted=True,
+                effective_quantity=available,
+                is_purchasable=enough,
+                supplier_reason=reason,
+                financial_reason=None,
+                effective_reason=REASON_OK if enough else REASON_SUPPLIER_CAPACITY_ZERO,
+            )
+
         from ..state_machine import FundingMode
         from .capacity import SupplierCapacityService
         from .funding.factory import resolve_funding_service

@@ -254,6 +254,24 @@ export async function checkoutMarket(payload: MarketCheckoutPayload): Promise<Ma
   });
 }
 
+export interface SupportPurchaseInquiryResult {
+  id: number;
+  reference: string;
+  status: string;
+  support_url: string;
+  created_at: string;
+}
+
+export async function createSupportPurchaseInquiry(
+  productId: number,
+  quantity: number,
+): Promise<SupportPurchaseInquiryResult> {
+  return request<SupportPurchaseInquiryResult>("/purchase-inquiries", {
+    method: "POST",
+    body: JSON.stringify({ product_id: productId, quantity }),
+  });
+}
+
 export async function getCustomerOrders(): Promise<MarketOrderSummary[]> {
   return request<MarketOrderSummary[]>("/orders");
 }

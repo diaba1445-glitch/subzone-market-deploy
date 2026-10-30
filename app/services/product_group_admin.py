@@ -181,6 +181,15 @@ class ProductGroupAdminService:
                     detail=f"Child product '{child.name}' (ID: {child.id}) is a Master Product. Nested master groups are not permitted.",
                 )
 
+            # Routed fulfillment invokes supplier providers directly; own-stock
+            # items must remain standalone so they cannot be sold without their
+            # inventory reservation path.
+            if child.fulfillment_source == "OWN_STOCK":
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Own-stock product '{child.name}' (ID: {child.id}) cannot be used as a routed child.",
+                )
+
             # Invariant: Active state & availability
             if not child.is_active or not child.availability:
                 raise HTTPException(

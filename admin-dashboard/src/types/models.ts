@@ -40,6 +40,10 @@ export interface AdminProductListItem {
   category_name?: string | null;
   duration?: string | null;
   delivery_type?: string | null;
+  purchase_mode?: "DIRECT" | "SUPPORT_ASSISTED" | string;
+  support_purchase_status?: "AVAILABLE" | "SOLD_OUT" | string;
+  fulfillment_source?: "SUPPLIER" | "OWN_STOCK" | string;
+  own_stock_delivery_template?: string | null;
   customer_price: string;
   supplier_cost: string;
   currency: string;
@@ -86,6 +90,10 @@ export interface AdminProductDetail {
   description: string | null;
   duration?: string | null;
   delivery_type?: string | null;
+  purchase_mode?: "DIRECT" | "SUPPORT_ASSISTED" | string;
+  support_purchase_status?: "AVAILABLE" | "SOLD_OUT" | string;
+  fulfillment_source?: "SUPPLIER" | "OWN_STOCK" | string;
+  own_stock_delivery_template?: string | null;
   broadcast_image_url?: string | null;
   is_featured?: boolean;
   stock_override?: number | null;

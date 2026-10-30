@@ -5,7 +5,7 @@ import logging
 
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, exists, not_, or_, select
+from sqlalchemy import case, delete, exists, not_, or_, select
 from sqlalchemy.orm import Session
 
 from .config import Settings
@@ -51,6 +51,8 @@ def purge_expired_checkout_sessions(
     if not expired_ids:
         return 0
 
+    from .services.own_stock import release_checkout_reservations
+    release_checkout_reservations(db, expired_ids)
     db.execute(delete(CheckoutSession).where(CheckoutSession.id.in_(expired_ids)))
     db.commit()
     return len(expired_ids)
@@ -303,23 +305,35 @@ async def run_periodic_jobs(settings: Settings, stop_event: asyncio.Event) -> No
 
             if any_synced:
                 last_sync = now
-        if settings.supplier_is_configured() or settings.reseller_is_configured() or settings.prodseller_is_configured():
-            # Phase 3: FulfillmentService resolves the correct provider per order
-            # via SupplierOrder.provider_id -> ProviderRegistry. No hardcoded provider.
+        # Own-stock orders do not depend on supplier credentials, so always poll them.
+        # Supplier orders remain paused when all provider accounts are unconfigured.
+        suppliers_configured = (
+            settings.supplier_is_configured()
+            or settings.reseller_is_configured()
+            or settings.prodseller_is_configured()
+        )
+        db = SessionLocal()
+        try:
+            fulfillment_query = select(Order.id).where(
+                Order.status.in_(["FULFILLMENT_PENDING", "FULFILLMENT_PROCESSING"])
+            ).order_by(
+                case((Order.fulfillment_source == "OWN_STOCK", 0), else_=1),
+                Order.created_at.asc(),
+            )
+            if not suppliers_configured:
+                fulfillment_query = fulfillment_query.where(Order.fulfillment_source == "OWN_STOCK")
+            order_ids = list(db.scalars(fulfillment_query.limit(100)))
+        finally:
+            db.close()
+        for order_id in order_ids:
             db = SessionLocal()
             try:
-                order_ids = list(db.scalars(select(Order.id).where(Order.status.in_(["FULFILLMENT_PENDING", "FULFILLMENT_PROCESSING"])).limit(100)))
+                notifications = NotificationService(db, sender)
+                FulfillmentService(db, settings=settings, notifications=notifications).fulfill_order(order_id)
+            except Exception:
+                logger.exception("fulfillment_poll_failed", extra={"fields": {"order_id": order_id}})
             finally:
                 db.close()
-            for order_id in order_ids:
-                db = SessionLocal()
-                try:
-                    notifications = NotificationService(db, sender)
-                    FulfillmentService(db, settings=settings, notifications=notifications).fulfill_order(order_id)
-                except Exception:
-                    logger.exception("fulfillment_poll_failed", extra={"fields": {"order_id": order_id}})
-                finally:
-                    db.close()
         if settings.payment_is_configured():
             db = SessionLocal()
             try:

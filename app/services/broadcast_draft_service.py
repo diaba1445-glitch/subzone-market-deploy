@@ -211,7 +211,17 @@ class BroadcastDraftService:
 
     def _get_product_available_quantity(self, product: Product) -> int:
         """Calculate effective available stock for broadcast presentation."""
-        if not product.is_active or not product.store_visible or not product.availability:
+        if not product.is_active or not product.store_visible:
+            return 0
+        if product.purchase_mode == "SUPPORT_ASSISTED":
+            from .support_purchase import support_purchase_is_available
+
+            return 10 if support_purchase_is_available(self.db, product) else 0
+        if getattr(product, "fulfillment_source", "SUPPLIER") == "OWN_STOCK":
+            from .own_stock import available_stock_count
+
+            return available_stock_count(self.db, product.id)
+        if not product.availability:
             return 0
         meta = product.product_metadata or {}
         if meta.get("stock_override") is not None:

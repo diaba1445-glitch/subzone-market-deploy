@@ -26,6 +26,7 @@ import {
   Sparkles,
   Banknote,
   ArrowDownToLine,
+  Headset,
 } from "lucide-react";
 
 export const NAV_ITEMS = [
@@ -35,6 +36,7 @@ export const NAV_ITEMS = [
   { label: "Categories", href: "/categories", icon: FolderTree },
   { label: "Pricing", href: "/pricing", icon: DollarSign },
   { label: "Orders", href: "/orders", icon: ShoppingCart },
+  { label: "Purchase Requests", href: "/purchase-inquiries", icon: Headset },
   { label: "Withdrawals", href: "/withdrawals", icon: Banknote },
   { label: "Deposits", href: "/deposits", icon: ArrowDownToLine },
   { label: "Customers", href: "/customers", icon: Users },
