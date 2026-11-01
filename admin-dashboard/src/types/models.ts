@@ -228,7 +228,12 @@ export interface PricingSettings {
   live_rate_source?: string | null;
   cryptobot_enabled?: boolean;
   cryptobot_configured?: boolean;
+    cryptobot_active?: boolean;
+    cryptobot_master_enabled?: boolean;
   cryptobot_network?: string;
+    sha7nawy_enabled?: boolean;
+    sha7nawy_configured?: boolean;
+    sha7nawy_active?: boolean;
 }
 
 export interface ProductPriceBreakdown {

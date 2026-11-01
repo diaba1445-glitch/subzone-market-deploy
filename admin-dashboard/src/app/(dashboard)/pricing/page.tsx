@@ -10,6 +10,7 @@ import {
   resetPricingSettings,
   getProductPricing,
   setProductPriceOverride,
+  updatePaymentMethodSettings,
 } from "@/lib/api/pricing";
 import { getProducts } from "@/lib/api/products";
 import { PricingSettings, ProductPriceBreakdown } from "@/types/models";
@@ -449,14 +450,15 @@ function ExchangeRateCryptoEngine({ settings }: ExchangeRateCryptoEngineProps) {
             <CardHeader className="border-b border-slate-800 pb-4">
               <CardTitle className="text-sm font-semibold text-white flex items-center gap-2">
                 <Coins className="w-4 h-4 text-cyan-400" />
-                <span>CryptoBot Payment Gateway</span>
+                <span>Payment Provider Controls</span>
               </CardTitle>
               <CardDescription className="text-xs text-slate-400">
-                Official Crypto Pay API integration status and verified security parameters.
+                Pause or activate Sha7nawy and CryptoBot for new customer payments.
               </CardDescription>
             </CardHeader>
 
             <CardContent className="pt-6 space-y-4">
+              <PaymentMethodsControls settings={settings} />
               <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800/80 space-y-3">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-400">API Token:</span>
@@ -467,8 +469,8 @@ function ExchangeRateCryptoEngine({ settings }: ExchangeRateCryptoEngineProps) {
 
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-400">Accepting Payments:</span>
-                  <Badge variant={settings.cryptobot_enabled && settings.cryptobot_configured ? "success" : "warning"}>
-                    {settings.cryptobot_enabled && settings.cryptobot_configured ? "Active" : "Disabled"}
+                  <Badge variant={settings.cryptobot_active ? "success" : "warning"}>
+                    {settings.cryptobot_active ? "Active" : "Disabled"}
                   </Badge>
                 </div>
 
@@ -505,6 +507,118 @@ function ExchangeRateCryptoEngine({ settings }: ExchangeRateCryptoEngineProps) {
           </div>
         </Card>
       </div>
+    </div>
+  );
+}
+
+function PaymentMethodsControls({ settings }: { settings: PricingSettings }) {
+  const queryClient = useQueryClient();
+  const [sha7nawyEnabled, setSha7nawyEnabled] = useState(settings.sha7nawy_enabled !== false);
+  const [cryptobotEnabled, setCryptobotEnabled] = useState(settings.cryptobot_enabled !== false);
+  const [error, setError] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    setSha7nawyEnabled(settings.sha7nawy_enabled !== false);
+    setCryptobotEnabled(settings.cryptobot_enabled !== false);
+  }, [settings.sha7nawy_enabled, settings.cryptobot_enabled]);
+
+  const updateMutation = useMutation({
+    mutationFn: updatePaymentMethodSettings,
+    onSuccess: (updated) => {
+      setSha7nawyEnabled(updated.sha7nawy_enabled !== false);
+      setCryptobotEnabled(updated.cryptobot_enabled !== false);
+      setError(null);
+      queryClient.invalidateQueries({ queryKey: ["pricing-settings"] });
+    },
+    onError: (err: ApiError, payload) => {
+      setError(err.message || "Could not update payment availability.");
+      if (payload.sha7nawy_enabled !== undefined) setSha7nawyEnabled(!payload.sha7nawy_enabled);
+      if (payload.cryptobot_enabled !== undefined) setCryptobotEnabled(!payload.cryptobot_enabled);
+      queryClient.invalidateQueries({ queryKey: ["pricing-settings"] });
+    },
+  });
+
+  const toggle = (provider: "sha7nawy" | "cryptobot") => {
+    const enabled = provider === "sha7nawy" ? !sha7nawyEnabled : !cryptobotEnabled;
+    if (provider === "sha7nawy") setSha7nawyEnabled(enabled);
+    else setCryptobotEnabled(enabled);
+    setError(null);
+    updateMutation.mutate(
+      provider === "sha7nawy" ? { sha7nawy_enabled: enabled } : { cryptobot_enabled: enabled }
+    );
+  };
+
+  return (
+    <div className="rounded-xl border border-slate-800/80 bg-slate-950/70 p-3.5 space-y-3">
+      <div>
+        <div className="text-xs font-semibold text-white">Customer Payment Options</div>
+        <p className="mt-1 text-[10px] text-slate-500">Changes apply to new checkouts and deposits.</p>
+      </div>
+      <PaymentMethodToggleRow
+        label="Sha7nawy (Egyptian wallets)"
+        enabled={sha7nawyEnabled}
+        active={settings.sha7nawy_active === true}
+        configured={settings.sha7nawy_configured === true}
+        canEnable={settings.sha7nawy_configured === true}
+        disabled={updateMutation.isPending}
+        onToggle={() => toggle("sha7nawy")}
+      />
+      <PaymentMethodToggleRow
+        label="CryptoBot (USDT)"
+        enabled={cryptobotEnabled}
+        active={settings.cryptobot_active === true}
+        configured={settings.cryptobot_configured === true}
+        canEnable={settings.cryptobot_configured === true && settings.cryptobot_master_enabled !== false}
+        disabled={updateMutation.isPending}
+        onToggle={() => toggle("cryptobot")}
+      />
+      {error && <p role="alert" className="text-[11px] text-rose-300">{error}</p>}
+    </div>
+  );
+}
+
+function PaymentMethodToggleRow({
+  label,
+  enabled,
+  active,
+  configured,
+  canEnable,
+  disabled,
+  onToggle,
+}: {
+  label: string;
+  enabled: boolean;
+  active: boolean;
+  configured: boolean;
+  canEnable: boolean;
+  disabled: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <div className="min-w-0">
+        <div className="text-xs text-slate-200">{label}</div>
+        <div className="mt-0.5 text-[10px] text-slate-500">
+          {active ? "Accepting payments" : configured ? "Disabled" : "Provider credentials not configured"}
+        </div>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={enabled}
+        aria-label={`${label} ${enabled ? "enabled" : "disabled"}`}
+        disabled={disabled || (!enabled && !canEnable)}
+        onClick={onToggle}
+        className={`relative h-6 w-11 shrink-0 rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+          enabled ? "border-emerald-500 bg-emerald-600" : "border-slate-600 bg-slate-700"
+        }`}
+      >
+        <span
+          className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+            enabled ? "translate-x-5" : "translate-x-0.5"
+          }`}
+        />
+      </button>
     </div>
   );
 }
@@ -866,15 +980,15 @@ function PricingPageContent() {
         ) : null}
       </div>
 
-      {/* SECTION 2: EXCHANGE RATE ENGINE & CRYPTOBOT GATEWAY */}
+      {/* SECTION 2: PAYMENT METHODS & EXCHANGE RATE ENGINE */}
       <div className="space-y-4 pt-4 border-t border-slate-800">
         <div>
           <h2 className="text-sm font-semibold text-white flex items-center gap-2">
             <Coins className="w-4 h-4 text-cyan-400" />
-            <span>Exchange Rate Engine & CryptoBot Gateway</span>
+            <span>Payment Methods & Exchange Rate Engine</span>
           </h2>
           <p className="text-xs text-slate-400">
-            Control live and manual USD/EGP rates, profit spread margins, and CryptoBot USDT payment acceptance
+            Enable or pause Sha7nawy and CryptoBot payments, and manage live and manual USD/EGP rates.
           </p>
         </div>
 

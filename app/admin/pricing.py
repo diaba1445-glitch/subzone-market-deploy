@@ -12,6 +12,8 @@ from ..db import get_db
 from ..models import AdminUser, Product
 from ..pricing import money
 from ..schemas import (
+    AdminPaymentMethodsSettingsResponse,
+    AdminPaymentMethodsSettingsUpdateRequest,
     AdminProductPriceBreakdownResponse,
     AdminProductPriceOverrideRequest,
     AdminPricingSettingsResponse,
@@ -20,6 +22,7 @@ from ..schemas import (
 from ..services.admin_audit import log_admin_audit
 from ..services.catalog import CatalogService
 from ..services.pricing_settings_service import PricingSettingsService
+from ..services.payment_methods_settings_service import PaymentMethodsSettingsService
 
 router = APIRouter(prefix="/api/v1/admin/pricing", tags=["Admin Pricing"])
 
@@ -41,6 +44,7 @@ def get_pricing_settings(
     row = svc.get_current()
     effective = svc.get_effective(settings)
     effective_fx = svc.get_effective_fx_rate(settings)
+    payment_methods = PaymentMethodsSettingsService(db).get_effective(settings)
 
     return AdminPricingSettingsResponse(
         default_markup_percent=effective.markup_value,
@@ -57,9 +61,14 @@ def get_pricing_settings(
         effective_usd_to_egp_rate=effective_fx,
         live_rate_updated_at=row.live_rate_updated_at if row else None,
         live_rate_source=row.live_rate_source if row else None,
-        cryptobot_enabled=bool(settings.cryptobot_enabled and settings.cryptobot_api_token),
-        cryptobot_configured=bool(settings.cryptobot_is_configured()),
+        cryptobot_enabled=payment_methods.cryptobot_enabled,
+        cryptobot_configured=payment_methods.cryptobot_configured,
         cryptobot_network=settings.cryptobot_network,
+        sha7nawy_enabled=payment_methods.sha7nawy_enabled,
+        sha7nawy_configured=payment_methods.sha7nawy_configured,
+        sha7nawy_active=payment_methods.sha7nawy_active,
+        cryptobot_active=payment_methods.cryptobot_active,
+        cryptobot_master_enabled=payment_methods.cryptobot_master_enabled,
     )
 
 
@@ -109,6 +118,7 @@ def update_pricing_settings(
 
     new_effective = svc.get_effective(settings)
     effective_fx = svc.get_effective_fx_rate(settings)
+    payment_methods = PaymentMethodsSettingsService(db).get_effective(settings)
 
     # Phase 1 admin audit log (in addition to the legacy AuditLog from PricingSettingsService)
     log_admin_audit(
@@ -149,9 +159,14 @@ def update_pricing_settings(
         effective_usd_to_egp_rate=effective_fx,
         live_rate_updated_at=row.live_rate_updated_at,
         live_rate_source=row.live_rate_source,
-        cryptobot_enabled=bool(settings.cryptobot_enabled and settings.cryptobot_api_token),
-        cryptobot_configured=bool(settings.cryptobot_is_configured()),
+        cryptobot_enabled=payment_methods.cryptobot_enabled,
+        cryptobot_configured=payment_methods.cryptobot_configured,
         cryptobot_network=settings.cryptobot_network,
+        sha7nawy_enabled=payment_methods.sha7nawy_enabled,
+        sha7nawy_configured=payment_methods.sha7nawy_configured,
+        sha7nawy_active=payment_methods.sha7nawy_active,
+        cryptobot_active=payment_methods.cryptobot_active,
+        cryptobot_master_enabled=payment_methods.cryptobot_master_enabled,
     )
 
 
@@ -193,6 +208,7 @@ def reset_pricing_settings(
     svc.reset_to_env_defaults(admin_telegram_id=admin.id if admin.id else 0)
 
     new_effective = svc.get_effective(settings)
+    payment_methods = PaymentMethodsSettingsService(db).get_effective(settings)
 
     log_admin_audit(
         db=db,
@@ -222,9 +238,75 @@ def reset_pricing_settings(
         effective_usd_to_egp_rate=None,
         live_rate_updated_at=None,
         live_rate_source=None,
-        cryptobot_enabled=bool(settings.cryptobot_enabled and settings.cryptobot_api_token),
-        cryptobot_configured=bool(settings.cryptobot_is_configured()),
+        cryptobot_enabled=payment_methods.cryptobot_enabled,
+        cryptobot_configured=payment_methods.cryptobot_configured,
         cryptobot_network=settings.cryptobot_network,
+        sha7nawy_enabled=payment_methods.sha7nawy_enabled,
+        sha7nawy_configured=payment_methods.sha7nawy_configured,
+        sha7nawy_active=payment_methods.sha7nawy_active,
+        cryptobot_active=payment_methods.cryptobot_active,
+        cryptobot_master_enabled=payment_methods.cryptobot_master_enabled,
+    )
+
+
+@router.patch(
+    "/settings/payment-methods",
+    response_model=AdminPaymentMethodsSettingsResponse,
+    summary="Enable or disable customer payment methods",
+)
+def update_payment_method_settings(
+    body: AdminPaymentMethodsSettingsUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> AdminPaymentMethodsSettingsResponse:
+    if body.sha7nawy_enabled is None and body.cryptobot_enabled is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="At least one payment method setting must be provided.",
+        )
+
+    svc = PaymentMethodsSettingsService(db)
+    before = svc.get_effective(settings)
+    row = svc.update(
+        settings=settings,
+        updated_by=str(admin.id if admin.id else "system"),
+        sha7nawy_enabled=body.sha7nawy_enabled,
+        cryptobot_enabled=body.cryptobot_enabled,
+    )
+    after = svc.get_effective(settings)
+
+    log_admin_audit(
+        db=db,
+        action="PAYMENT_METHOD_SETTINGS_UPDATED",
+        admin_user_id=admin.id if admin.id else None,
+        resource_type="payment_methods_settings",
+        resource_id="1",
+        details={
+            "before": {
+                "sha7nawy_enabled": before.sha7nawy_enabled,
+                "cryptobot_enabled": before.cryptobot_enabled,
+            },
+            "after": {
+                "sha7nawy_enabled": after.sha7nawy_enabled,
+                "cryptobot_enabled": after.cryptobot_enabled,
+            },
+        },
+        ip_address=_get_client_ip(request),
+    )
+
+    return AdminPaymentMethodsSettingsResponse(
+        sha7nawy_enabled=after.sha7nawy_enabled,
+        sha7nawy_configured=after.sha7nawy_configured,
+        sha7nawy_active=after.sha7nawy_active,
+        cryptobot_enabled=after.cryptobot_enabled,
+        cryptobot_configured=after.cryptobot_configured,
+        cryptobot_active=after.cryptobot_active,
+        cryptobot_master_enabled=after.cryptobot_master_enabled,
+        cryptobot_network=settings.cryptobot_network,
+        updated_at=row.updated_at,
+        updated_by=row.updated_by,
     )
 
 

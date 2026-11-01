@@ -382,6 +382,29 @@ class AdminPricingSettingsResponse(BaseModel):
     cryptobot_enabled: bool = False
     cryptobot_configured: bool = False
     cryptobot_network: str = "mainnet"
+    sha7nawy_enabled: bool = True
+    sha7nawy_configured: bool = False
+    sha7nawy_active: bool = False
+    cryptobot_active: bool = False
+    cryptobot_master_enabled: bool = True
+
+
+class AdminPaymentMethodsSettingsResponse(BaseModel):
+    sha7nawy_enabled: bool
+    sha7nawy_configured: bool
+    sha7nawy_active: bool
+    cryptobot_enabled: bool
+    cryptobot_configured: bool
+    cryptobot_active: bool
+    cryptobot_master_enabled: bool
+    cryptobot_network: str
+    updated_at: datetime | None = None
+    updated_by: str | None = None
+
+
+class AdminPaymentMethodsSettingsUpdateRequest(BaseModel):
+    sha7nawy_enabled: bool | None = None
+    cryptobot_enabled: bool | None = None
 
 
 class AdminPricingSettingsUpdateRequest(BaseModel):

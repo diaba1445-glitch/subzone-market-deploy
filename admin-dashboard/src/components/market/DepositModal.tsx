@@ -632,7 +632,10 @@ export function DepositModal({
                   {isRTL ? "شبكة المحفظة الإلكترونية" : "Mobile Wallet Network"}
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {WALLET_PROVIDERS.filter((prov) => prov.id !== "cryptobot" || marketConfig?.cryptobot_enabled !== false).map((prov) => {
+                  {WALLET_PROVIDERS.filter((prov) => {
+                    if (prov.id === "cryptobot") return marketConfig?.cryptobot_enabled !== false;
+                    return marketConfig?.sha7nawy_active ?? (marketConfig?.sha7nawy_enabled !== false);
+                  }).map((prov) => {
                     const isSelected = walletMethod === prov.id;
                     return (
                       <button

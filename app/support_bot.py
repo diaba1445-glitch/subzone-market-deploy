@@ -548,14 +548,16 @@ class SupportBot:
                 if topic_id is not None:
                     service.set_topic_id(conversation.id, topic_id)
 
+            checkout_details = f"Checkout details: {inquiry.admin_note}\n" if inquiry.admin_note else ""
             request_text = (
                 "🛍 SUPPORT PURCHASE REQUEST\n"
                 f"Reference: {purchase_inquiry_reference(inquiry.id)}\n"
                 f"Customer: @{context.get('username') or 'no_username'} (Telegram ID {customer_telegram_id})\n"
                 f"Product: {inquiry.product_name}\n"
                 f"Quantity: {inquiry.quantity}\n"
-                "Payment: confirm with customer\n"
-                "Delivery: manual by support"
+                + checkout_details
+                + "Payment: confirm with customer\n"
+                + "Delivery: manual by support"
             )
             try:
                 sent = self.client.send_message(

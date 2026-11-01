@@ -59,6 +59,7 @@ from .redis_client import GiveawayPromoCooldownManager, TelegramStateManager, ge
 
 from .services.giveaway_service import AttemptResultType, GiveawayService, utc_now
 from .services.pricing_settings_service import PricingSettingsService
+from .services.payment_methods_settings_service import PaymentMethodsSettingsService
 from .services.promotions_service import DEFAULT_PROMOTIONS_TEXT, PromotionsService
 from .state_machine import OrderStatus
 from .telegram_icons import get_product_custom_emoji_id
@@ -3615,7 +3616,7 @@ class TelegramBot:
                     raise CheckoutError("Checkout session is no longer available")
 
                 if method == "cryptobot":
-                    if not self.settings.cryptobot_enabled or not self.settings.cryptobot_is_configured():
+                    if not PaymentMethodsSettingsService(db).is_enabled("cryptobot", self.settings):
                         self.client.send_message(
                             chat_id,
                             "⚠️ CryptoBot payments are currently disabled.",
@@ -3668,6 +3669,13 @@ class TelegramBot:
                     )
                     return
 
+                if not PaymentMethodsSettingsService(db).is_enabled(method, self.settings):
+                    self.client.send_message(
+                        chat_id,
+                        "⚠️ Sha7nawy payments are currently disabled.",
+                        keyboard([[('🛍️ Store Menu', 'store')]])
+                    )
+                    return
                 session.wallet_method = method
                 db.commit()
                 self.client.send_message(
@@ -5164,12 +5172,15 @@ class TelegramBot:
                 )
                 promo_row = [('🏷️ Apply Promo Code', f'promo_input:{session_id}')]
 
-            rows = [
-                [('🔴 Vodafone Cash', f'wallet:{session_id}:vf_cash')],
-                [('🟠 Orange Cash', f'wallet:{session_id}:or_cash')],
-                [('🟢 Etisalat Cash', f'wallet:{session_id}:et_cash')],
-            ]
-            if self.settings.cryptobot_enabled and self.settings.cryptobot_api_token:
+            payment_methods = PaymentMethodsSettingsService(db).get_effective(self.settings)
+            rows = []
+            if payment_methods.sha7nawy_active:
+                rows.extend([
+                    [('🔴 Vodafone Cash', f'wallet:{session_id}:vf_cash')],
+                    [('🟠 Orange Cash', f'wallet:{session_id}:or_cash')],
+                    [('🟢 Etisalat Cash', f'wallet:{session_id}:et_cash')],
+                ])
+            if payment_methods.cryptobot_active:
                 try:
                     pricing_svc = PricingSettingsService(db)
                     eff_rate = pricing_svc.get_effective_fx_rate(self.settings)
@@ -5416,6 +5427,8 @@ class TelegramBot:
     def _show_deposit_method_picker(self, chat_id: int, amount: Decimal, message_id: int | None = None, uid: int | None = None, user: Any = None, db: Any = None) -> None:
         """Show payment gateway wallet network options."""
         lang = self._get_user_lang(None, chat_id, user if isinstance(user, dict) else None)
+        close_db = db is None
+        session_db = db or SessionLocal()
         if uid:
             self._user_states[uid] = {
                 "action": "awaiting_deposit_method",
@@ -5423,34 +5436,33 @@ class TelegramBot:
                 "created_at": time.time(),
             }
         text = t_deposit_method_prompt(lang, float(amount))
-        buttons = [
-            [(t_btn("vf_cash", lang), f"wallet:dep_method:vf_cash:{amount}")],
-            [(t_btn("or_cash", lang), f"wallet:dep_method:or_cash:{amount}")],
-            [(t_btn("et_cash", lang), f"wallet:dep_method:et_cash:{amount}")],
-        ]
+        try:
+            payment_methods = PaymentMethodsSettingsService(session_db).get_effective(self.settings)
+            buttons = []
+            if payment_methods.sha7nawy_active:
+                buttons.extend([
+                    [(t_btn("vf_cash", lang), f"wallet:dep_method:vf_cash:{amount}")],
+                    [(t_btn("or_cash", lang), f"wallet:dep_method:or_cash:{amount}")],
+                    [(t_btn("et_cash", lang), f"wallet:dep_method:et_cash:{amount}")],
+                ])
 
-        if self.settings.cryptobot_enabled and self.settings.cryptobot_api_token:
-            close_db = False
-            session_db = db
-            if session_db is None:
-                session_db = SessionLocal()
-                close_db = True
-            try:
-                pricing_svc = PricingSettingsService(session_db)
-                eff_rate = pricing_svc.get_effective_fx_rate(self.settings)
-                if eff_rate and eff_rate > Decimal("0.00"):
-                    from decimal import ROUND_CEILING
-                    crypto_amt = (amount / eff_rate).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
-                    btn_text = f"💎 CryptoBot (USDT) ~{crypto_amt} USDT" if lang != "ar" else f"💎 كريبتوبوت (USDT) ~{crypto_amt} USDT"
-                    buttons.append([(btn_text, f"wallet:dep_method:cryptobot:{amount}")])
-            except Exception:
-                pass
-            finally:
-                if close_db:
-                    session_db.close()
+            if payment_methods.cryptobot_active:
+                try:
+                    pricing_svc = PricingSettingsService(session_db)
+                    eff_rate = pricing_svc.get_effective_fx_rate(self.settings)
+                    if eff_rate and eff_rate > Decimal("0.00"):
+                        from decimal import ROUND_CEILING
+                        crypto_amt = (amount / eff_rate).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
+                        btn_text = f"💎 CryptoBot (USDT) ~{crypto_amt} USDT" if lang != "ar" else f"💎 كريبتوبوت (USDT) ~{crypto_amt} USDT"
+                        buttons.append([(btn_text, f"wallet:dep_method:cryptobot:{amount}")])
+                except Exception:
+                    pass
 
-        buttons.append([(t_btn("cancel", lang), "wallet")])
-        self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+            buttons.append([(t_btn("cancel", lang), "wallet")])
+            self._send_or_edit(chat_id, message_id, text, keyboard(buttons))
+        finally:
+            if close_db:
+                session_db.close()
 
     def _handle_wallet_deposit_method(self, chat_id: int, db: Any, user: Any, data_val: str, message_id: int | None = None) -> None:
         """Save method and prompt for 11-digit phone number, or create CryptoBot invoice directly."""
@@ -5461,7 +5473,7 @@ class TelegramBot:
         uid = user.telegram_user_id if hasattr(user, "telegram_user_id") else (user.get("id") if isinstance(user, dict) else None)
 
         if method == "cryptobot":
-            if not self.settings.cryptobot_enabled or not self.settings.cryptobot_is_configured():
+            if not PaymentMethodsSettingsService(db).is_enabled("cryptobot", self.settings):
                 self.client.send_message(
                     chat_id,
                     "⚠️ CryptoBot deposits are currently disabled.",
@@ -5532,6 +5544,14 @@ class TelegramBot:
                     f"⚠️ {exc}",
                     keyboard([[(t_btn("wallet", lang), "wallet")]])
                 )
+            return
+
+        if not PaymentMethodsSettingsService(db).is_enabled(method, self.settings):
+            self.client.send_message(
+                chat_id,
+                "⚠️ Sha7nawy deposits are currently disabled.",
+                keyboard([[('◀️ Cancel', 'wallet')]])
+            )
             return
 
         if uid:

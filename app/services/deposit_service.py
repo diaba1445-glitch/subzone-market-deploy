@@ -29,6 +29,7 @@ from ..models import PaymentEvent, User, UserWallet, WalletDeposit, WalletTransa
 from ..pricing import money
 from ..providers.base import PaymentProvider, ProviderError, ProviderRateLimitError
 from .notifications import NotificationService
+from .payment_methods_settings_service import PaymentMethodsSettingsService
 from .wallet_service import WalletService, quantize_money
 from ..i18n import resolve_lang, t_deposit_confirmed, t_deposit_failed_notice
 
@@ -136,8 +137,9 @@ class DepositService:
             raise InvalidDepositMethodError(
                 f"Invalid wallet method '{wallet_method}'. Must be one of: {', '.join(sorted(ALLOWED_WALLET_METHODS))}"
             )
-        if norm_method == "cryptobot" and (not self.settings.cryptobot_enabled or not self.settings.cryptobot_is_configured()):
-            raise InvalidDepositMethodError("CryptoBot deposits are currently disabled.")
+        if not PaymentMethodsSettingsService(self.db).is_enabled(norm_method, self.settings):
+            provider_name = "CryptoBot" if norm_method == "cryptobot" else "Sha7nawy"
+            raise InvalidDepositMethodError(f"{provider_name} deposits are currently disabled.")
 
         # 3. Egyptian mobile phone validation (only for mobile wallet methods)
         clean_phone = str(wallet_number or "").strip()

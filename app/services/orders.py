@@ -27,6 +27,7 @@ from ..pricing import (
 from ..providers.base import PaymentProvider, ProviderError
 from ..services.catalog import resolve_final_price
 from ..services.pricing_settings_service import PricingSettingsService
+from ..services.payment_methods_settings_service import PaymentMethodsSettingsService
 from ..state_machine import OrderStatus, validate_transition
 from .own_stock import (
     OwnStockError,
@@ -414,8 +415,9 @@ class OrderService:
     def set_checkout_payment_details(self, session_id: str, method: str) -> CheckoutSession:
         if method not in {"vf_cash", "or_cash", "et_cash", "subzone_wallet", "cryptobot"}:
             raise CheckoutError("Unsupported wallet method")
-        if method == "cryptobot" and (not self.settings.cryptobot_enabled or not self.settings.cryptobot_is_configured()):
-            raise CheckoutError("CryptoBot payments are currently disabled.")
+        if not PaymentMethodsSettingsService(self.db).is_enabled(method, self.settings):
+            name = "CryptoBot" if method == "cryptobot" else "Sha7nawy"
+            raise CheckoutError(f"{name} payments are currently disabled.")
         session = self.db.get(CheckoutSession, session_id)
         if session is None or session.state != "ACTIVE" or _is_expired(session.expires_at):
             raise CheckoutError("Checkout session expired; please start again")
@@ -861,6 +863,10 @@ class OrderService:
                     return order, payment, pay_url
             return order, payment, "Payment request already created. Await confirmation."
 
+        if not PaymentMethodsSettingsService(self.db).is_enabled(payment.wallet_method, self.settings):
+            name = "CryptoBot" if payment.wallet_method == "cryptobot" else "Sha7nawy"
+            raise CheckoutError(f"{name} payments are currently disabled.")
+
         if payment.wallet_method == "cryptobot":
             return self._create_cryptobot_payment_request(order, payment, provider)
 
@@ -907,7 +913,7 @@ class OrderService:
         payment: Payment,
         provider: Any,
     ) -> tuple[Order, Payment, str]:
-        if not self.settings.cryptobot_enabled or not self.settings.cryptobot_is_configured():
+        if not PaymentMethodsSettingsService(self.db).is_enabled("cryptobot", self.settings):
             raise CheckoutError("CryptoBot payment gateway is currently disabled.")
 
         product = order.product

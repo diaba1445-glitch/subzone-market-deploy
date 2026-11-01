@@ -17,6 +17,30 @@ export interface UpdatePricingSettingsPayload {
   admin_spread_egp?: string | number | null;
 }
 
+export interface PaymentMethodsSettingsPayload {
+  sha7nawy_enabled?: boolean;
+  cryptobot_enabled?: boolean;
+}
+
+export type PaymentMethodsSettingsResponse = Pick<
+  PricingSettings,
+  | "sha7nawy_enabled"
+  | "sha7nawy_configured"
+  | "sha7nawy_active"
+  | "cryptobot_enabled"
+  | "cryptobot_configured"
+  | "cryptobot_active"
+  | "cryptobot_master_enabled"
+  | "cryptobot_network"
+> & { updated_at: string | null; updated_by: string | null };
+
+export async function updatePaymentMethodSettings(payload: PaymentMethodsSettingsPayload): Promise<PaymentMethodsSettingsResponse> {
+  return apiClient<PaymentMethodsSettingsResponse>("/api/v1/admin/pricing/settings/payment-methods", {
+    method: "PATCH",
+    body: payload,
+  });
+}
+
 export async function updatePricingSettings(payload: UpdatePricingSettingsPayload): Promise<PricingSettings> {
   return apiClient<PricingSettings>("/api/v1/admin/pricing/settings", {
     method: "PATCH",

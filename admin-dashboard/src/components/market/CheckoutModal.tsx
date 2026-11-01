@@ -3,7 +3,13 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { MarketProduct, MarketCheckoutResult, CustomerWalletInfo } from "@/types/market";
-import { checkoutMarket, getCustomerWallet, MarketApiError } from "@/lib/api/market";
+import {
+  checkoutMarket,
+  createSupportPurchaseInquiry,
+  getCustomerWallet,
+  MarketApiError,
+  SupportPurchaseInquiryResult,
+} from "@/lib/api/market";
 import { useTelegram } from "@/context/TelegramContext";
 import { ProductCoverImage } from "./ProductCoverImage";
 import { getProductCoverUrl } from "@/lib/marketImages";
@@ -60,6 +66,9 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
+  const [supportInquiry, setSupportInquiry] = useState<SupportPurchaseInquiryResult | null>(null);
+  const [creatingSupportInquiry, setCreatingSupportInquiry] = useState(false);
+  const [supportInquiryError, setSupportInquiryError] = useState<string | null>(null);
   const submittingRef = useRef(false);
 
   const requestClose = () => {
@@ -101,6 +110,12 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
     };
   }, [isOpen, currency, marketConfig?.cryptobot_enabled]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    setSupportInquiry(null);
+    setSupportInquiryError(null);
+  }, [isOpen, currency, plan?.product.id, plan?.quantity]);
+
   if (!isOpen || !plan) return null;
 
   const isSubzoneWallet = walletMethod === "subzone_wallet";
@@ -109,6 +124,12 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
   const hasSufficientBalance = isSubzoneWallet ? walletBalance >= plan.finalAmount : true;
   const product = plan.product;
   const supportUrl = marketConfig?.support_url || marketConfig?.support_username;
+  const sha7nawyAvailable = marketConfig?.sha7nawy_active ?? (marketConfig?.sha7nawy_enabled !== false);
+  const paymentUnavailableForCurrency = marketConfig !== null && (
+    currency === "USD"
+      ? marketConfig.cryptobot_enabled === false
+      : !sha7nawyAvailable
+  );
 
   const subtotal = parseFloat(product.price) * plan.quantity;
   const usdtSubtotal = product.price_usdt ? Number(product.price_usdt) * plan.quantity : null;
@@ -116,6 +137,35 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
     usdtSubtotal !== null && subtotal > 0
       ? usdtSubtotal * (plan.finalAmount / subtotal)
       : null;
+  const supportQuotedTotal = currency === "USD"
+    ? finalUsdt ?? plan.finalAmount / (Number(marketConfig?.effective_usd_to_egp_rate) || 50)
+    : plan.finalAmount;
+
+  const handleSupportHandoff = async () => {
+    if (supportInquiry) {
+      const target = supportInquiry.support_url || supportUrl;
+      if (target) openTelegramLink(target);
+      return;
+    }
+
+    setCreatingSupportInquiry(true);
+    setSupportInquiryError(null);
+    try {
+      const inquiry = await createSupportPurchaseInquiry(product.id, plan.quantity, {
+        payment_method_unavailable: true,
+        currency,
+        quoted_total: supportQuotedTotal.toFixed(2),
+      });
+      setSupportInquiry(inquiry);
+      haptic.notification("success");
+      if (inquiry.support_url) openTelegramLink(inquiry.support_url);
+    } catch (err: unknown) {
+      haptic.notification("error");
+      setSupportInquiryError(err instanceof Error ? err.message : t("payment_support_error"));
+    } finally {
+      setCreatingSupportInquiry(false);
+    }
+  };
 
   const wallets = [
     {
@@ -279,6 +329,47 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
               {t("start_over")}
             </button>
           </div>
+        ) : paymentUnavailableForCurrency ? (
+          <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            <section className="space-y-4 rounded-2xl border border-amber-500/25 bg-amber-500/[0.06] p-4">
+              <div className="flex items-start gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300">
+                  <AlertCircle className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div>
+                  <h4 className="text-sm font-bold text-white">{t("payment_currency_unavailable")}</h4>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-300">{t("payment_support_handoff")}</p>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs">
+                <div className="font-semibold text-white">{product.display_name}</div>
+                <div className="mt-1 text-slate-400">
+                  {t("quantity_label")}: {plan.quantity} · {currency}
+                </div>
+                <div className="mt-1 font-bold text-primary">
+                  {t("order_total")}: {formatPrice(plan.finalAmount, finalUsdt)}
+                </div>
+              </div>
+
+              {supportInquiry && (
+                <p className="text-xs font-semibold text-emerald-300">
+                  {t("payment_support_reference")}{supportInquiry.reference}
+                </p>
+              )}
+              {supportInquiryError && <p role="alert" className="text-xs text-rose-300">{supportInquiryError}</p>}
+
+              <button
+                type="button"
+                disabled={creatingSupportInquiry}
+                onClick={handleSupportHandoff}
+                className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-sky-500 via-sky-600 to-indigo-600 px-4 text-sm font-extrabold text-white shadow-[0_8px_24px_rgba(56,189,248,0.25)] transition-all active:scale-[0.98] disabled:cursor-wait disabled:opacity-50"
+              >
+                {creatingSupportInquiry ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
+                <span>{supportInquiry ? t("payment_support_continue") : t("payment_support_action")}</span>
+              </button>
+            </section>
+          </div>
         ) : (
           <form onSubmit={handleConfirmCheckout} className="flex min-h-0 flex-1 flex-col">
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4">
@@ -345,7 +436,13 @@ export function CheckoutModal({ isOpen, onClose, plan }: CheckoutModalProps) {
                 </h4>
                 <div className="grid grid-cols-2 gap-2">
                   {wallets
-                    .filter((wallet) => wallet.id !== "cryptobot" || marketConfig?.cryptobot_enabled !== false)
+                    .filter((wallet) => {
+                      if (wallet.id === "cryptobot") return marketConfig?.cryptobot_enabled !== false;
+                      if (["vf_cash", "or_cash", "et_cash"].includes(wallet.id)) {
+                        return sha7nawyAvailable;
+                      }
+                      return true;
+                    })
                     .map((wallet) => {
                       const selected = walletMethod === wallet.id;
                       const Icon = wallet.icon;

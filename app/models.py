@@ -811,6 +811,19 @@ class PricingSettings(Base):
     updated_by: Mapped[str] = mapped_column(String(255), nullable=False, default="system")
 
 
+class PaymentMethodsSettings(Base):
+    """Singleton admin controls for payment providers used on future checkouts."""
+
+    __tablename__ = "payment_methods_settings"
+    SINGLETON_ID: int = 1
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    sha7nawy_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
+    cryptobot_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(255), nullable=False, default="system")
+
+
 class PromotionsSettings(Base):
     """Singleton table (always id=1) storing admin-configured Promotions text.
 

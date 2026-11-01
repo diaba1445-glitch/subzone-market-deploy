@@ -201,6 +201,8 @@ export interface MarketConfig {
   wallets: MarketWalletConfig[];
   effective_usd_to_egp_rate?: string | number | null;
   rate_mode?: string;
+  sha7nawy_enabled?: boolean;
+  sha7nawy_active?: boolean;
   cryptobot_enabled?: boolean;
   max_product_quantity?: number;
 }

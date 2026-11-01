@@ -54,6 +54,7 @@ def create_support_purchase_inquiry(
     customer: User,
     product: Product,
     quantity: int,
+    admin_note: str | None = None,
 ) -> SupportPurchaseInquiry:
     """Create an unpaid, tracked request for support-assisted purchasing."""
     inquiry = SupportPurchaseInquiry(
@@ -63,6 +64,7 @@ def create_support_purchase_inquiry(
         product_name=product.display_name,
         quantity=quantity,
         status="NEW",
+        admin_note=admin_note,
     )
     db.add(inquiry)
     db.flush()

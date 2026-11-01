@@ -13,7 +13,7 @@ import math
 import re
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, Decimal
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
@@ -49,6 +49,7 @@ from .services.capacity import SupplierCapacityService
 from .services.effective_capacity import EffectiveCapacityService
 from .services.catalog import CatalogService, resolve_final_price
 from .services.pricing_settings_service import PricingSettingsService
+from .services.payment_methods_settings_service import PaymentMethodsSettingsService
 from .services.customer_auth import (
     create_customer_session_token,
     get_current_customer,
@@ -200,6 +201,9 @@ class MarketProductDetailResponse(MarketProductItemResponse):
 class SupportPurchaseInquiryRequest(BaseModel):
     product_id: int
     quantity: int = Field(default=1, ge=1, le=100)
+    payment_method_unavailable: bool = False
+    currency: Literal["EGP", "USD"] | None = None
+    quoted_total: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
 
 
 class SupportPurchaseInquiryResponse(BaseModel):
@@ -338,6 +342,8 @@ class MarketConfigResponse(BaseModel):
     wallets: list[dict[str, str]]
     effective_usd_to_egp_rate: Decimal | None = None
     rate_mode: str = "MANUAL"
+    sha7nawy_enabled: bool = True
+    sha7nawy_active: bool = False
     cryptobot_enabled: bool = False
     max_product_quantity: int = 10
 
@@ -503,6 +509,7 @@ def get_market_config(
     settings: Settings = Depends(get_settings),
 ) -> MarketConfigResponse:
     """Public store configuration endpoint for the Telegram Mini App."""
+    payment_methods = PaymentMethodsSettingsService(db).get_effective(settings)
     wallets = [
         {
             "id": "vf_cash",
@@ -527,7 +534,10 @@ def get_market_config(
         },
     ]
 
-    cb_enabled = bool(settings.cryptobot_enabled and settings.cryptobot_is_configured())
+    if not payment_methods.sha7nawy_active:
+        wallets = []
+
+    cb_enabled = payment_methods.cryptobot_active
     if cb_enabled:
         wallets.append(
             {
@@ -554,6 +564,8 @@ def get_market_config(
         wallets=wallets,
         effective_usd_to_egp_rate=display_fx,
         rate_mode=rate_mode,
+        sha7nawy_enabled=payment_methods.sha7nawy_enabled,
+        sha7nawy_active=payment_methods.sha7nawy_active,
         cryptobot_enabled=cb_enabled,
         max_product_quantity=settings.max_product_quantity,
     )
@@ -833,15 +845,29 @@ def create_market_purchase_inquiry(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> SupportPurchaseInquiryResponse:
-    """Record a support-assisted purchase request without creating a payment or order."""
+    """Record an unpaid support-assisted purchase or unavailable-currency handoff."""
     product = db.get(Product, body.product_id)
-    if (
-        product is None
-        or not product.is_active
-        or not product.store_visible
-        or product.purchase_mode != "SUPPORT_ASSISTED"
-    ):
+    if product is None or not product.is_active or not product.store_visible:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Support purchase is not available")
+    if product.purchase_mode != "SUPPORT_ASSISTED" and not body.payment_method_unavailable:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Support purchase is not available")
+    if body.payment_method_unavailable:
+        if body.currency is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Currency is required for a payment support request.",
+            )
+        payment_methods = PaymentMethodsSettingsService(db).get_effective(settings)
+        currency_method_available = (
+            payment_methods.cryptobot_active
+            if body.currency == "USD"
+            else payment_methods.sha7nawy_active
+        )
+        if currency_method_available:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An online payment method is available for the selected currency.",
+            )
     if body.quantity > settings.max_product_quantity:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -858,7 +884,20 @@ def create_market_purchase_inquiry(
             detail="Support contact is currently unavailable.",
         )
 
-    inquiry = create_support_purchase_inquiry(db, customer, product, body.quantity)
+    admin_note = None
+    if body.payment_method_unavailable:
+        admin_note = (
+            f"Checkout support handoff. Selected currency: {body.currency}. "
+            f"Displayed estimate: {body.quoted_total or 'not provided'} {body.currency}. "
+            "Collect payment and arrange manual product delivery."
+        )
+    inquiry = create_support_purchase_inquiry(
+        db,
+        customer,
+        product,
+        body.quantity,
+        admin_note=admin_note,
+    )
     db.commit()
     db.refresh(inquiry)
     return SupportPurchaseInquiryResponse(
@@ -998,7 +1037,7 @@ def customer_checkout(
             )
 
         if body.wallet_method == "cryptobot":
-            if not settings.cryptobot_enabled or not settings.cryptobot_is_configured():
+            if not PaymentMethodsSettingsService(db).is_enabled("cryptobot", settings):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="CryptoBot payments are currently disabled.",
@@ -2838,7 +2877,7 @@ def create_customer_deposit(
     """Initiate a wallet deposit via payment gateway."""
 
     if payload.wallet_method == "cryptobot":
-        if not settings.cryptobot_enabled or not settings.cryptobot_is_configured():
+        if not PaymentMethodsSettingsService(db).is_enabled("cryptobot", settings):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="CryptoBot deposits are currently disabled.",

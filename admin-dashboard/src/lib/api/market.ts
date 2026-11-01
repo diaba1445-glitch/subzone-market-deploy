@@ -262,13 +262,20 @@ export interface SupportPurchaseInquiryResult {
   created_at: string;
 }
 
+export interface SupportPurchaseInquiryOptions {
+  payment_method_unavailable?: boolean;
+  currency?: "EGP" | "USD";
+  quoted_total?: string;
+}
+
 export async function createSupportPurchaseInquiry(
   productId: number,
   quantity: number,
+  options: SupportPurchaseInquiryOptions = {},
 ): Promise<SupportPurchaseInquiryResult> {
   return request<SupportPurchaseInquiryResult>("/purchase-inquiries", {
     method: "POST",
-    body: JSON.stringify({ product_id: productId, quantity }),
+    body: JSON.stringify({ product_id: productId, quantity, ...options }),
   });
 }
 
