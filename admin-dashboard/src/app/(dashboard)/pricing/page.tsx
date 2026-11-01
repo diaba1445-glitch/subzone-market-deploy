@@ -559,7 +559,7 @@ function PaymentMethodsControls({ settings }: { settings: PricingSettings }) {
         enabled={sha7nawyEnabled}
         active={settings.sha7nawy_active === true}
         configured={settings.sha7nawy_configured === true}
-        canEnable={settings.sha7nawy_configured === true}
+        masterEnabled
         disabled={updateMutation.isPending}
         onToggle={() => toggle("sha7nawy")}
       />
@@ -568,7 +568,7 @@ function PaymentMethodsControls({ settings }: { settings: PricingSettings }) {
         enabled={cryptobotEnabled}
         active={settings.cryptobot_active === true}
         configured={settings.cryptobot_configured === true}
-        canEnable={settings.cryptobot_configured === true && settings.cryptobot_master_enabled !== false}
+        masterEnabled={settings.cryptobot_master_enabled !== false}
         disabled={updateMutation.isPending}
         onToggle={() => toggle("cryptobot")}
       />
@@ -582,7 +582,7 @@ function PaymentMethodToggleRow({
   enabled,
   active,
   configured,
-  canEnable,
+  masterEnabled,
   disabled,
   onToggle,
 }: {
@@ -590,7 +590,7 @@ function PaymentMethodToggleRow({
   enabled: boolean;
   active: boolean;
   configured: boolean;
-  canEnable: boolean;
+  masterEnabled: boolean;
   disabled: boolean;
   onToggle: () => void;
 }) {
@@ -599,7 +599,13 @@ function PaymentMethodToggleRow({
       <div className="min-w-0">
         <div className="text-xs text-slate-200">{label}</div>
         <div className="mt-0.5 text-[10px] text-slate-500">
-          {active ? "Accepting payments" : configured ? "Disabled" : "Provider credentials not configured"}
+          {active
+            ? "Accepting payments"
+            : !configured
+              ? "Provider credentials not configured"
+              : !masterEnabled
+                ? "Disabled by server configuration"
+                : "Disabled"}
         </div>
       </div>
       <button
@@ -607,15 +613,15 @@ function PaymentMethodToggleRow({
         role="switch"
         aria-checked={enabled}
         aria-label={`${label} ${enabled ? "enabled" : "disabled"}`}
-        disabled={disabled || (!enabled && !canEnable)}
+        disabled={disabled}
         onClick={onToggle}
         className={`relative h-6 w-11 shrink-0 rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
           enabled ? "border-emerald-500 bg-emerald-600" : "border-slate-600 bg-slate-700"
         }`}
       >
         <span
-          className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
-            enabled ? "translate-x-5" : "translate-x-0.5"
+          className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+            enabled ? "translate-x-5" : "translate-x-0"
           }`}
         />
       </button>
