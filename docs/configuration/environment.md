@@ -54,8 +54,8 @@ This document provides a comprehensive, authoritative reference for all environm
 | :--- | :--- | :--- | :---: | :--- |
 | `PAYMENT_GATEWAY_BASE_URL` | `str` | `https://gate.sha7nawy.com` | Cond. | API base URL for Sha7nawy Cash payment gateway. |
 | `PAYMENT_GATEWAY_PUBLIC_KEY` | `str` | `""` | Cond. | Merchant public key provided by Sha7nawy. |
-| `PAYMENT_GATEWAY_SECRET_KEY` | `str` (Secret) | `""` | Cond. | Merchant secret key used to sign requests and generate callbacks. |
-| `PAYMENT_GATEWAY_WEBHOOK_SECRET`| `str` (Secret) | `""` | Cond. | Shared secret key for verifying Sha7nawy incoming webhook HMAC-SHA256 signatures. |
+| `PAYMENT_GATEWAY_SECRET_KEY` | `str` (Secret) | `""` | Cond. | Merchant secret key used for Sha7nawy status lookup authentication and V2 webhook HMAC verification. |
+| `PAYMENT_GATEWAY_WEBHOOK_SECRET`| `str` (Secret) | `""` | No | Legacy setting retained for compatibility; Sha7nawy V2 webhook signatures are verified with `PAYMENT_GATEWAY_SECRET_KEY`. |
 | `PAYMENT_GATEWAY_WEBHOOK_VERIFY_STATUS` | `bool` | `true` | No | When `true`, initiates an active HTTP verification request to the gateway to double-check transaction state upon webhook receipt. |
 | `PAYMENT_GATEWAY_TIMEOUT_SECONDS` | `float` | `20.0` | No | HTTP request timeout for outbound gateway calls (gt 0, le 120). |
 | `PAYMENT_GATEWAY_MIN_AMOUNT` | `int` | `5` | No | Minimum allowable transaction amount in EGP. |

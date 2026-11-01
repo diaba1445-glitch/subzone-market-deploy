@@ -581,6 +581,9 @@ export default function OrderDetailPage() {
               <p className="text-center text-sm font-bold text-rose-300">
                 {t("cancel_confirm_title")}
               </p>
+              <p className="text-center text-xs leading-relaxed text-rose-200/80">
+                {t("cancel_transfer_warning")}
+              </p>
               {cancelError && (
                 <p role="alert" className="text-center text-xs text-rose-400">
                   {cancelError}

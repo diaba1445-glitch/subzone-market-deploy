@@ -5312,6 +5312,8 @@ class TelegramBot:
             f"{order.internal_order_id}\n\n"
             f"Amount:\n"
             f"{order.customer_amount} {order.currency}\n\n"
+            f"This cancels the order in SubZone. A transfer you already approved or sent may still complete. "
+            f"If money was deducted, contact support.\n\n"
             f"Are you sure you want to cancel this payment request?"
         )
         self._send_or_edit(
@@ -5341,7 +5343,8 @@ class TelegramBot:
             f"Order:\n"
             f"{order.internal_order_id}\n\n"
             f"The payment request has been cancelled.\n\n"
-            f"No payment will be processed by SubZone for this order."
+            f"This only cancels the order in SubZone. A transfer you already approved or sent may still complete. "
+            f"If money was deducted, contact support so we can review it."
         )
         self._send_or_edit(
             chat_id,

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import sys
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -28,6 +29,7 @@ sys.path.insert(0, str(ROOT_DIR))
 from app.config import get_settings
 from app.db import SessionLocal
 from app.models import Order, Payment, PaymentEvent, PaymentTransaction
+from app.providers.base import PaymentStatusResult
 from app.services.fulfillment import FulfillmentService
 from app.services.notifications import NotificationService
 from app.services.payments import PaymentService
@@ -63,7 +65,7 @@ def run_test():
         print(f"  Payment Events:       {events_before_count}")
 
         assert order_before.status == "CANCELLED", "Order must currently be CANCELLED"
-        assert payment_before.status == "CANCELLED", "Payment must currently be CANCELLED"
+        assert payment_before.status in {"CANCELLED", "COMPLETED"}, "Payment must be cancelled or previously quarantined"
 
         # 2. Build exact legitimate Sha7nawy completed webhook payload
         webhook_payload = {
@@ -83,6 +85,13 @@ def run_test():
         # 3. Setup mocks ONLY for the external HTTP boundaries (InsightX provider & Telegram client)
         mock_supplier = MagicMock()
         mock_payment_provider = MagicMock()
+        mock_payment_provider.get_payment_status.return_value = PaymentStatusResult(
+            "10841",
+            "SH-7374341287",
+            "completed",
+            Decimal(str(payment_before.amount)),
+            {"status": "completed"},
+        )
         mock_telegram_sender = MagicMock()
 
         # Wire the exact production services
@@ -137,21 +146,21 @@ def run_test():
         assert response.get("ok") is True, "Assertion 1 Failed: Webhook must return ok=True"
         print("✅ 1. Webhook accepted by service (ok=True)")
 
-        # 2. PaymentEvent status is IGNORED_ORDER_CANCELLED
-        assert event_record is not None and event_record.status == "IGNORED_ORDER_CANCELLED", "Assertion 2 Failed"
-        print("✅ 2. PaymentEvent created with status 'IGNORED_ORDER_CANCELLED'")
+        # 2. PaymentEvent status is QUARANTINED_LATE_PAYMENT
+        assert event_record is not None and event_record.status == "QUARANTINED_LATE_PAYMENT", "Assertion 2 Failed"
+        print("✅ 2. PaymentEvent created with status 'QUARANTINED_LATE_PAYMENT'")
 
         # 3. Order remains CANCELLED
         assert order_after.status == "CANCELLED", "Assertion 3 Failed: Order status mutated!"
         print("✅ 3. Order remains strictly 'CANCELLED'")
 
-        # 4. Payment remains CANCELLED
-        assert payment_after.status == "CANCELLED", "Assertion 4 Failed: Payment status mutated!"
-        print("✅ 4. Payment remains strictly 'CANCELLED'")
+        # 4. Gateway payment is recorded as completed
+        assert payment_after.status == "COMPLETED", "Assertion 4 Failed: Verified payment was not recorded!"
+        print("✅ 4. Verified gateway payment is recorded as 'COMPLETED'")
 
-        # 5. No PaymentTransaction created
-        assert txs_after_count == 0, "Assertion 5 Failed: PaymentTransaction was created!"
-        print("✅ 5. Zero PaymentTransaction records created")
+        # 5. One PaymentTransaction records the received funds
+        assert txs_after_count == 1, "Assertion 5 Failed: PaymentTransaction was not recorded exactly once!"
+        print("✅ 5. One PaymentTransaction records the received funds")
 
         # 6. FulfillmentService.fulfill_order() NOT called
         fulfillment.fulfill_order.assert_not_called()
@@ -161,17 +170,22 @@ def run_test():
         assert order_after.delivery_result is None, "Assertion 7 Failed: Delivery result was modified!"
         print("✅ 7. Zero activation codes generated/delivered")
 
-        # 8. No customer fulfillment notification sent
-        mock_telegram_sender.send_message.assert_not_called()
-        print("✅ 8. Zero customer fulfillment notifications sent")
+        # 8. Admins receive the late-payment alert on first processing
+        if not response.get("duplicate"):
+            assert mock_telegram_sender.send_message.call_count == len(settings.admin_telegram_ids)
+            assert "Late Sha7nawy Payment Quarantined" in mock_telegram_sender.send_message.call_args_list[0].args[1]
+        print("✅ 8. Admins were alerted (or the already-processed event was deduplicated)")
 
         # 9. No supplier API calls
         mock_supplier.create_order_typed.assert_not_called()
         print("✅ 9. Zero supplier (InsightX) API calls made")
 
         # 10. Webhook response idempotent and clean
-        assert response.get("ignored") is True and response.get("reason") == "order_cancelled", "Assertion 10 Failed"
-        print("✅ 10. Webhook response is clean and idempotent (ignored=True, reason='order_cancelled')")
+        assert (
+            response.get("duplicate") is True
+            or (response.get("quarantined") is True and response.get("reason") == "order_cancelled")
+        ), "Assertion 10 Failed"
+        print("✅ 10. Webhook was quarantined or safely deduplicated")
 
         # Test duplicate delivery idempotency
         duplicate_response = payment_service.process_webhook(webhook_payload, raw_body, {})
@@ -179,7 +193,7 @@ def run_test():
         print("✅ 11. Duplicate webhook delivery correctly returns duplicate=True")
 
         print("\n" + "=" * 70)
-        print("ALL 10 LATE-WEBHOOK SECURITY ASSERTIONS PASSED WITH ZERO SIDE EFFECTS!")
+        print("ALL 10 LATE-WEBHOOK SECURITY ASSERTIONS PASSED WITHOUT FULFILLMENT SIDE EFFECTS!")
         print("=" * 70)
 
     finally:

@@ -170,9 +170,23 @@ class PaymentService:
             label = f"{label}:{claimed_status}"
         event_id = self._build_event_id(headers, reference or tx_id, label, is_v2)
 
-        event = self.db.scalar(select(PaymentEvent).where(PaymentEvent.event_id == event_id))
+        event = self.db.scalar(select(PaymentEvent).where(PaymentEvent.event_id == event_id).with_for_update())
         if event and event.processed_at:
-            return {"ok": True, "duplicate": True, "event_id": event_id}
+            # Before late cancelled payments were quarantined, completed events
+            # were permanently marked ignored. Re-open that specific legacy case
+            # if the gateway retries it after this behavior is deployed.
+            reopen_legacy_cancelled_completion = False
+            if event.status == "IGNORED_ORDER_CANCELLED" and claimed_status == "completed" and event.payment_id:
+                prior_payment = self.db.get(Payment, event.payment_id)
+                prior_order = self.db.get(Order, prior_payment.order_id) if prior_payment else None
+                reopen_legacy_cancelled_completion = (
+                    prior_order is not None and prior_order.status == OrderStatus.CANCELLED.value
+                )
+            if not reopen_legacy_cancelled_completion:
+                return {"ok": True, "duplicate": True, "event_id": event_id}
+            event.status = "RECEIVED"
+            event.processed_at = None
+            event.error = None
         if event is None:
             event = PaymentEvent(
                 event_id=event_id,
@@ -231,7 +245,11 @@ class PaymentService:
             raise PaymentWebhookError("Payment order is missing")
 
         # A concurrent delivery already completed this payment while we waited for the lock.
-        if claimed_status == "completed" and payment.status == "COMPLETED":
+        if (
+            claimed_status == "completed"
+            and payment.status == "COMPLETED"
+            and order.status != OrderStatus.CANCELLED.value
+        ):
             event.status = "PROCESSED_COMPLETED"
             event.processed_at = datetime.now(UTC)
             self.db.commit()
@@ -251,7 +269,7 @@ class PaymentService:
             logger.warning("webhook_late_payment_quarantined: order_id=%s status=%s event_id=%s", order.internal_order_id, order.status, event_id)
             return {"ok": True, "ignored": True, "reason": "order_terminal_quarantined", "event_id": event_id}
 
-        if order.status == OrderStatus.CANCELLED.value:
+        if order.status == OrderStatus.CANCELLED.value and claimed_status != "completed":
             event.status = "IGNORED_ORDER_CANCELLED"
             event.processed_at = datetime.now(UTC)
             self.db.commit()
@@ -293,6 +311,65 @@ class PaymentService:
                 # E. Amount check without live verification (REQ-12-E)
                 if claimed_amount is not None and money(Decimal(str(claimed_amount))) != money(payment.amount):
                     raise PaymentWebhookError("Webhook amount does not match order amount")
+
+            # A local cancellation cannot revoke a transfer already started with
+            # Sha7nawy. Verify the late completion, record the funds, and require
+            # an operator to resolve it. Never fulfil a cancelled order.
+            if order.status == OrderStatus.CANCELLED.value and claimed_status == "completed":
+                if verified is None and claimed_amount is None:
+                    raise PaymentWebhookError(
+                        "Late completed webhook is missing amount while live status verification is disabled"
+                    )
+                payment.status = "COMPLETED"
+                payment.provider_status = "completed_after_cancelled"
+                if tx_id:
+                    payment.gateway_transaction_id = payment.gateway_transaction_id or tx_id
+                payment.raw_response = payload
+
+                if self.db.scalar(select(PaymentTransaction).where(PaymentTransaction.payment_id == payment.id)) is None:
+                    self.db.add(PaymentTransaction(
+                        order_id=order.id,
+                        payment_id=payment.id,
+                        amount=payment.amount,
+                        payment_fee=order.payment_fee,
+                        currency=order.currency,
+                        status="COMPLETED",
+                        gateway_transaction_id=payment.gateway_transaction_id,
+                    ))
+
+                event.event_type = "LATE_PAYMENT_ON_CANCELLED_ORDER"
+                event.status = "QUARANTINED_LATE_PAYMENT"
+                event.processed_at = datetime.now(UTC)
+                self.db.add(AuditLog(
+                    order_id=order.id,
+                    actor_type="system",
+                    actor_id="payment-webhook",
+                    event_type="LATE_PAYMENT_QUARANTINED",
+                    from_state=order.status,
+                    to_state=order.status,
+                    details=(
+                        f"Verified Sha7nawy payment received after local cancellation "
+                        f"(reference={reference}, transaction_id={tx_id or 'unknown'}, "
+                        f"amount={claimed_amount if claimed_amount is not None else payment.amount})"
+                    ),
+                ))
+                self.db.commit()
+                logger.critical(
+                    "sha7nawy_late_payment_quarantined: order_id=%s payment_id=%s event_id=%s reference=%s",
+                    order.internal_order_id,
+                    payment.id,
+                    event_id,
+                    reference,
+                )
+                self._alert_late_cancelled_payment(order, payment, event_id)
+                return {
+                    "ok": True,
+                    "ignored": True,
+                    "quarantined": True,
+                    "reason": "order_cancelled",
+                    "event_id": event_id,
+                    "order_id": order.internal_order_id,
+                }
 
             if claimed_status == "completed":
                 payment.status = "COMPLETED"
@@ -350,6 +427,39 @@ class PaymentService:
         if claimed_status == "completed" and self.fulfillment:
             self.fulfillment.fulfill_order(order.id)
         return {"ok": True, "duplicate": False, "event_id": event_id, "order_id": order.internal_order_id}
+
+    def _alert_late_cancelled_payment(self, order: Order, payment: Payment, event_id: str) -> None:
+        """Notify configured admins after a verified payment arrives after cancellation."""
+        admin_ids = getattr(self.settings, "admin_telegram_ids", None) or []
+        sender = getattr(self.notifications, "sender", None) if self.notifications else None
+        if not admin_ids or sender is None:
+            logger.critical(
+                "sha7nawy_late_payment_admin_alert_unavailable: order_id=%s event_id=%s",
+                order.internal_order_id,
+                event_id,
+            )
+            return
+
+        text = (
+            "⚠️ <b>Late Sha7nawy Payment Quarantined</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"Order: <code>{order.internal_order_id}</code>\n"
+            "Order status: <b>CANCELLED</b>\n"
+            f"Amount: <code>{payment.amount} {payment.currency}</code>\n"
+            f"Reference: <code>{payment.gateway_reference or 'unknown'}</code>\n\n"
+            "The payment was verified and recorded. No fulfilment was started. "
+            "Please review the order and contact the customer about resolution or refund."
+        )
+        for admin_id in admin_ids:
+            try:
+                sender.send_message(int(admin_id), text)
+            except Exception:
+                logger.exception(
+                    "sha7nawy_late_payment_admin_alert_failed: order_id=%s admin_id=%s event_id=%s",
+                    order.internal_order_id,
+                    admin_id,
+                    event_id,
+                )
 
     def _process_deposit_webhook(
         self,

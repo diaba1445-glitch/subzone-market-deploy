@@ -1019,7 +1019,7 @@ class OrderService:
         self._transition(order, OrderStatus.CANCELLED, str(telegram_user_id), "PAYMENT_CANCELLED")
         if order.payment:
             order.payment.status = "CANCELLED"
-            order.payment.provider_status = "cancelled_by_user"
+            order.payment.provider_status = "cancelled_locally"
         if order.checkout_session_id:
             session = self.db.get(CheckoutSession, order.checkout_session_id)
             if session:

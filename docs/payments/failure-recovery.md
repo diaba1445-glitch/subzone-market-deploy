@@ -10,10 +10,11 @@
 
 ### 1.2 Recovery Behavior (`PaymentService.process_webhook()`)
 - When a `completed` webhook arrives for an order in `CANCELLED` status:
-  - The system **DOES NOT** automatically trigger fulfillment.
-  - The system transitions the order to `REFUND_PENDING` (or logs a critical admin flag).
-  - An urgent alert is posted to the Support Telegram Group notifying operators that a customer paid for a cancelled order.
-  - The payment transaction record is captured in `PaymentTransaction` so funds are accounted for in the accounting ledger.
+  - The webhook's order ID, gateway status, reference, and amount are checked before recording it.
+  - The order remains `CANCELLED`; the payment and ledger transaction are recorded as completed and the event is marked `QUARANTINED_LATE_PAYMENT`.
+  - Fulfillment is never triggered for the cancelled order.
+  - Configured admins receive an urgent Telegram alert. An operator reviews the payment and can move the order into the refund lifecycle when appropriate.
+  - Sha7nawy's supplied V2 collection does not document a payment-cancel endpoint, so cancelling in SubZone does not revoke a transfer already started with the gateway.
 
 ---
 

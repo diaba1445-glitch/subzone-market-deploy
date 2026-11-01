@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     payment_gateway_base_url: str = ""
     payment_gateway_public_key: str = ""
     payment_gateway_secret_key: str = ""
+    # Legacy config field; Sha7nawy V2 webhook HMAC uses payment_gateway_secret_key.
     payment_gateway_webhook_secret: str = ""
     payment_gateway_webhook_verify_status: bool = True
     payment_gateway_timeout_seconds: float = Field(default=20, gt=0, le=120)

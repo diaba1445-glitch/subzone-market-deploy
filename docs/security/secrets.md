@@ -10,7 +10,7 @@ Subzone classifies secrets into three risk categories based on the potential imp
 
 | Classification | Identifier / Variable | Usage | Storage |
 | :--- | :--- | :--- | :--- |
-| **Tier 1: Financial & Authority** | `PAYMENT_GATEWAY_SECRET_KEY`<br>`PAYMENT_GATEWAY_WEBHOOK_SECRET`<br>`ADMIN_BOOTSTRAP_PASSWORD` | Digital signature generation, webhook verification, root administrative access | Host Environment / Secret Manager |
+| **Tier 1: Financial & Authority** | `PAYMENT_GATEWAY_SECRET_KEY`<br>`ADMIN_BOOTSTRAP_PASSWORD` | Sha7nawy API authentication and V2 webhook signature verification; root administrative access | Host Environment / Secret Manager |
 | **Tier 2: Infrastructure & Supplier** | `TELEGRAM_BOT_TOKEN`<br>`SUPPORT_BOT_TOKEN`<br>`INSIGHTX_API_KEY`<br>`RESELLER_API_KEY`<br>`ADMIN_API_KEY`<br>`TELEGRAM_MINIAPP_JWT_SECRET` | Telegram Bot API access, wholesale stock purchases, service automation | Host Environment / Secret Manager |
 | **Tier 3: Customer PII & Telemetry** | Customer phone numbers<br>Vodafone/Orange Cash wallet numbers<br>Delivered CDK license keys | Payment reconciliation, digital product fulfillment | Database (Hashed/Masked/Restricted) |
 

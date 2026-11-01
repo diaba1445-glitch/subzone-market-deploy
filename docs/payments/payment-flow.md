@@ -41,4 +41,4 @@ Upon successful creation, the bot displays:
 - **Expiration Window**: 15 minutes to complete the mobile transfer before the transaction expires.
 - **Action Buttons**:
   - `🔄 Check Status`: Allows the customer to manually poll for completion.
-  - `❌ Cancel Payment`: Cancels the pending order.
+  - `❌ Cancel Payment`: Cancels the order in SubZone. Sha7nawy's supplied V2 contract has no cancellation endpoint, so a transfer already started may still complete; verified late payments are quarantined for admin review without fulfillment.

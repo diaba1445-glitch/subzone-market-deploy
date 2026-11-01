@@ -116,7 +116,8 @@ def test_payment_cancellation_interactive_flow(admin_bot_setup):
     })
     msg = client.edited_messages[-1]
     assert "❌ Payment Cancelled" in msg["text"]
-    assert "No payment will be processed by SubZone for this order." in msg["text"]
+    assert "This only cancels the order in SubZone." in msg["text"]
+    assert "transfer you already approved or sent may still complete" in msg["text"]
 
     # Verify DB mutations:
     db.refresh(order)
@@ -162,8 +163,8 @@ def test_paid_payment_cannot_be_cancelled(admin_bot_setup):
     assert order.status == OrderStatus.PAYMENT_CONFIRMED.value
 
 
-def test_late_webhook_ignored_for_cancelled_order(admin_bot_setup):
-    """A late Sha7nawy completed webhook for a CANCELLED order must be safely ignored and never fulfill."""
+def test_late_webhook_quarantined_for_cancelled_order(admin_bot_setup):
+    """A verified late Sha7nawy payment is recorded and alerted without fulfilling a CANCELLED order."""
     settings, client, bot, db = admin_bot_setup
     order, session, payment = _create_order_for_test(db, user_id=3003, status=OrderStatus.CANCELLED.value)
 
@@ -173,6 +174,13 @@ def test_late_webhook_ignored_for_cancelled_order(admin_bot_setup):
     from app.services.fulfillment import FulfillmentService
 
     mock_provider = MagicMock()
+    mock_provider.get_payment_status.return_value = PaymentStatusResult(
+        payment.gateway_transaction_id,
+        payment.gateway_reference,
+        "completed",
+        Decimal("600.00"),
+        {"status": "completed"},
+    )
     mock_supplier = MagicMock()
     mock_telegram_sender = MagicMock()
     
@@ -200,22 +208,23 @@ def test_late_webhook_ignored_for_cancelled_order(admin_bot_setup):
     assert result["ignored"] is True
     assert result["reason"] == "order_cancelled"
 
-    # 2. PaymentEvent created with status IGNORED_ORDER_CANCELLED
+    # 2. PaymentEvent created with status QUARANTINED_LATE_PAYMENT
     event = db.scalar(select(PaymentEvent).where(PaymentEvent.gateway_transaction_id == payment.gateway_transaction_id))
     assert event is not None
-    assert event.status == "IGNORED_ORDER_CANCELLED"
+    assert event.status == "QUARANTINED_LATE_PAYMENT"
 
     # 3. Order remains CANCELLED
     db.refresh(order)
     assert order.status == OrderStatus.CANCELLED.value
 
-    # 4. Payment remains CANCELLED
+    # 4. The actual gateway payment is recorded as completed.
     db.refresh(payment)
-    assert payment.status == "CANCELLED"
+    assert payment.status == "COMPLETED"
 
-    # 5. Zero PaymentTransaction records
+    # 5. PaymentTransaction records the received funds.
     tx_count = db.scalar(select(PaymentTransaction).where(PaymentTransaction.order_id == order.id))
-    assert tx_count is None
+    assert tx_count is not None
+    assert tx_count.status == "COMPLETED"
 
     # 6. FulfillmentService.fulfill_order NOT called
     fulfillment.fulfill_order.assert_not_called()
@@ -223,8 +232,9 @@ def test_late_webhook_ignored_for_cancelled_order(admin_bot_setup):
     # 7. No delivery result or activation codes
     assert order.delivery_result is None
 
-    # 8. No customer fulfillment notification sent
-    mock_telegram_sender.send_message.assert_not_called()
+    # 8. Admins receive a late-payment alert; the customer receives no fulfillment notice.
+    assert mock_telegram_sender.send_message.call_count == len(settings.admin_telegram_ids)
+    assert "Late Sha7nawy Payment Quarantined" in mock_telegram_sender.send_message.call_args_list[0].args[1]
 
     # 9. No supplier (InsightX) API call made
     mock_supplier.create_order_typed.assert_not_called()

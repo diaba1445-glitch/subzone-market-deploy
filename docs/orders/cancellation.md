@@ -32,6 +32,7 @@ flowchart TD
 - Before payment is verified, the customer can click `❌ Cancel Payment` or send `/cancel`.
 - The order transitions to `CANCELLED`.
 - Any linked `CheckoutSession` is invalidated.
+- This is a local cancellation: Sha7nawy's supplied V2 contract has no payment-cancel endpoint, so an already started transfer may still settle. A verified late completion is quarantined for admin review and never fulfils the cancelled order.
 
 ### 2.2 Administrator Cancellation (Web Dashboard)
 - Operators can manually cancel orders in `PENDING_PAYMENT`, `PAYMENT_CREATED`, `PAYMENT_PENDING`, `FAILED`, or `FULFILLMENT_REVIEW`.

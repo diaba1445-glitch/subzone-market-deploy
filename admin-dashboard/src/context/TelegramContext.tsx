@@ -187,6 +187,7 @@ const translations: Record<Language, Record<string, string>> = {
     payable_crypto: "المبلغ المطلوب (USDT)",
     open_cryptobot_invoice: "فتح فاتورة CryptoBot والدفع",
     cancel_confirm_title: "هل أنت متأكد من إلغاء الطلب؟",
+    cancel_transfer_warning: "إلغاء الطلب هنا لا يوقف تحويلاً بدأته بالفعل. إذا تم خصم المبلغ، تواصل مع الدعم.",
     keep_order: "لا، تراجع",
     confirm_cancel: "نعم، إلغاء",
     activated_success: "تم تفعيل طلبك بنجاح.",
@@ -200,7 +201,7 @@ const translations: Record<Language, Record<string, string>> = {
     payment_pending_hint: "بانتظار تأكيد الدفع من الخادم. ستتحدث هذه الصفحة تلقائياً.",
     preparing_order: "تم تأكيد الدفع. جاري تجهيز طلبك.",
     failed_order_hint: "تعذر إتمام الطلب. تواصل مع الدعم لمراجعة الحالة قبل المحاولة مجدداً.",
-    cancelled_order_hint: "تم إلغاء هذا الطلب. تواصل مع الدعم إذا كنت بحاجة إلى مساعدة.",
+    cancelled_order_hint: "تم إلغاء الطلب من SubZone. قد يكتمل أي تحويل بدأته بالفعل. إذا تم خصم المبلغ، تواصل مع الدعم لمراجعته.",
     delivery_ready: "طلبك جاهز",
 
     // Orders List
@@ -426,6 +427,7 @@ const translations: Record<Language, Record<string, string>> = {
     payable_crypto: "Payable (USDT)",
     open_cryptobot_invoice: "Open CryptoBot invoice & pay",
     cancel_confirm_title: "Cancel this order?",
+    cancel_transfer_warning: "Cancelling here does not stop a transfer you already started. Contact support if money was deducted.",
     keep_order: "Keep order",
     confirm_cancel: "Confirm cancel",
     activated_success: "Your order has been activated successfully.",
@@ -439,7 +441,7 @@ const translations: Record<Language, Record<string, string>> = {
     payment_pending_hint: "Waiting for the server to confirm payment. This page refreshes automatically.",
     preparing_order: "Payment confirmed. We're preparing your order.",
     failed_order_hint: "This order couldn't be completed. Contact support to review it before trying again.",
-    cancelled_order_hint: "This order was cancelled. Contact support if you need help.",
+    cancelled_order_hint: "This order was cancelled in SubZone. A transfer you already started may still complete. Contact support if money was deducted.",
     delivery_ready: "Your order is ready",
 
     // Orders List

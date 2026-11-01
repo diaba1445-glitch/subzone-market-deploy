@@ -9,7 +9,7 @@
        ┌────────────────────────┐
        │ HMAC Signature Check   │ ──(Invalid)──► Return HTTP 401 Unauthorized
        └───────────┬────────────┘
-                   │ (Valid or Not Configured)
+                   │ (Valid)
                    ▼
        ┌────────────────────────┐
        │ Idempotency Check      │ ──(Duplicate event_id)──► Return HTTP 200 OK (Skip)
@@ -32,10 +32,10 @@
 
 ### 2.1 HMAC Signature Verification
 - Evaluates Sha7nawy V2 signature header:
-  - Header: `x-sha7nawy-signature-256` (with legacy fallback to `X-Webhook-Signature`).
-  - Secret: `PAYMENT_GATEWAY_SECRET_KEY` (or `PAYMENT_GATEWAY_WEBHOOK_SECRET`).
+  - Header: `x-sha7nawy-signature-256`.
+  - Secret: `PAYMENT_GATEWAY_SECRET_KEY`.
   - Verification: Computes `hmac.new(secret, raw_body, hashlib.sha256).hexdigest()`.
-  - Rejects with `401 Unauthorized` if signatures do not match in constant time (`hmac.compare_digest`).
+  - Rejects with `401 Unauthorized` if signatures do not match in constant time (`hmac.compare_digest`). If both the signature and secret are absent, returns `503`; a configured secret with a missing signature is rejected.
 
 ### 2.2 Status Verification Call (Server-to-Server)
 - To protect against forged payloads or gateway staging leaks:
@@ -49,4 +49,9 @@
 ### 2.3 Idempotency via `PaymentEvent`
 - The `PaymentEvent` table enforces `UniqueConstraint("event_id")`.
 - When a webhook is received:
-  - If `event_id` already exists in the database, the handler logs `duplicate_webhook_ignored` and returns `{"status": "duplicate"}` immediately without executing duplicate state changes or supplier API calls.
+  - If an already processed `event_id` is received, the handler returns `{"ok": true, "duplicate": true}` without repeating state changes or supplier API calls.
+
+### 2.4 Cancellation boundary
+- The supplied Sha7nawy V2 collection documents payment creation, confirmation, and status lookup, but no payment-cancel operation.
+- Customer cancellation marks the order locally. If a verified `completed` event arrives afterward, the event and payment transaction are recorded, the order remains `CANCELLED`, no fulfillment runs, and configured admins are alerted to review the case.
+- A completed event previously recorded as `IGNORED_ORDER_CANCELLED` is reprocessed if Sha7nawy retries it while its order is still cancelled.
