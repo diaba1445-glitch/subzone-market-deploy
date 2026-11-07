@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   getBroadcastStats,
@@ -42,6 +42,7 @@ import {
   Radio,
   Send,
   Image as ImageIcon,
+  Video as VideoIcon,
   Link as LinkIcon,
   Upload,
   CheckCircle2,
@@ -74,6 +75,9 @@ import {
   ArrowRightLeft,
   Package,
 } from "lucide-react";
+
+/** Telegram Bot API upload limit for videos sent by bots. */
+const MAX_BROADCAST_VIDEO_BYTES = 50 * 1024 * 1024;
 
 /** Safely renders Telegram-supported HTML tags inside the mockup preview */
 function renderTelegramPreview(text: string): string {
@@ -151,6 +155,10 @@ export default function BroadcastPage() {
   const [imageUrl, setImageUrl] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
+  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [videoUrl, setVideoUrl] = useState("");
+  const [videoError, setVideoError] = useState<string | null>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
   const [buttonText, setButtonText] = useState("");
   const [buttonUrl, setButtonUrl] = useState("");
 
@@ -338,11 +346,48 @@ export default function BroadcastPage() {
     setEditPresetTemplate((prev) => `${prev} ${insertion}`);
   };
 
+  // Local object URL for the selected video file preview (revoked on change/unmount)
+  const videoObjectUrl = useMemo(() => (videoFile ? URL.createObjectURL(videoFile) : null), [videoFile]);
+  useEffect(() => {
+    return () => {
+      if (videoObjectUrl) URL.revokeObjectURL(videoObjectUrl);
+    };
+  }, [videoObjectUrl]);
+
+  const handleVideoFileSelected = (file: File | null) => {
+    setVideoError(null);
+    if (!file) return;
+    const isMp4 = file.type === "video/mp4" || file.name.toLowerCase().endsWith(".mp4");
+    if (!isMp4) {
+      setVideoError("Only MP4 videos are supported.");
+      return;
+    }
+    if (file.size > MAX_BROADCAST_VIDEO_BYTES) {
+      setVideoError("Video must be 50 MB or smaller (Telegram bot limit).");
+      return;
+    }
+    setVideoUrl("");
+    setVideoFile(file);
+  };
+
+  const clearVideo = () => {
+    setVideoFile(null);
+    setVideoUrl("");
+    setVideoError(null);
+    if (videoInputRef.current) videoInputRef.current.value = "";
+  };
+
+  const hasVideo = Boolean(videoFile || videoUrl.trim());
+
   // Build FormData for manual broadcast
   const createFormData = (): FormData => {
     const fd = new FormData();
     fd.append("message", messageText.trim());
-    if (imageMode === "file" && selectedFile) {
+    if (videoFile) {
+      fd.append("video", videoFile);
+    } else if (videoUrl.trim()) {
+      fd.append("video_url", videoUrl.trim());
+    } else if (imageMode === "file" && selectedFile) {
       fd.append("image", selectedFile);
     } else if (imageUrl.trim()) {
       fd.append("image_url", imageUrl.trim());
@@ -377,6 +422,7 @@ export default function BroadcastPage() {
       setMessageText("");
       setSelectedFile(null);
       setImageUrl("");
+      clearVideo();
       setButtonText("");
       setButtonUrl("");
       queryClient.invalidateQueries({ queryKey: ["broadcastStats"] });
@@ -1277,7 +1323,55 @@ export default function BroadcastPage() {
                       }
                     }}
                     helperText="Upload an image file directly or enter a public image URL. Supported formats: PNG, JPEG, WebP, GIF, SVG."
+                    disabled={hasVideo}
                   />
+                </div>
+
+                {/* Video Attachment (MP4) */}
+                <div className="space-y-2 pt-2 border-t border-slate-800/80">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                      <VideoIcon className="w-3.5 h-3.5 text-indigo-400" />
+                      Video Attachment (Optional)
+                    </label>
+                    {hasVideo && (
+                      <button
+                        type="button"
+                        onClick={clearVideo}
+                        className="text-[11px] text-rose-400 hover:text-rose-300 flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Remove video
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      ref={videoInputRef}
+                      type="file"
+                      accept="video/mp4,.mp4"
+                      disabled={Boolean(imageUrl.trim()) || Boolean(videoUrl.trim())}
+                      onChange={(e) => handleVideoFileSelected(e.target.files?.[0] ?? null)}
+                      className="text-xs text-slate-300 file:mr-3 file:px-3 file:py-2 file:rounded-lg file:border-0 file:bg-indigo-600/20 file:text-indigo-300 disabled:opacity-50"
+                    />
+                    <input
+                      type="url"
+                      value={videoUrl}
+                      disabled={Boolean(imageUrl.trim()) || Boolean(videoFile)}
+                      onChange={(e) => {
+                        setVideoError(null);
+                        setVideoUrl(e.target.value);
+                      }}
+                      placeholder="https://example.com/video.mp4"
+                      className="flex-1 px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 placeholder-slate-500 text-xs focus:outline-none focus:border-indigo-500/80 disabled:opacity-50"
+                    />
+                  </div>
+                  {videoError && <p className="text-[11px] text-rose-400">{videoError}</p>}
+                  <p className="text-[11px] text-slate-500">
+                    MP4 only, up to 50 MB (URLs: public https link, up to 20 MB). A broadcast carries a photo or a video,
+                    not both. With a video the message is limited to 1024 characters. If Telegram rejects the video, the
+                    broadcast is aborted before any customer is messaged.
+                  </p>
                 </div>
 
                 {/* Inline Action Button with Bot Selector */}
@@ -1344,7 +1438,19 @@ export default function BroadcastPage() {
                 <div className="w-full max-w-[320px] rounded-3xl bg-[#0f141c] border-2 border-slate-800 p-3 shadow-2xl">
                   {/* Message Bubble */}
                   <div className="rounded-2xl bg-[#1e293b] p-3 text-xs text-slate-100 shadow-md">
-                    {(imagePreviewUrl || (imageMode === "url" && imageUrl)) && (
+                    {hasVideo && (
+                      <div className="w-full rounded-xl overflow-hidden mb-2 bg-slate-900 flex items-center justify-center">
+                        {videoObjectUrl ? (
+                          <video src={videoObjectUrl} controls muted playsInline className="w-full max-h-48 object-cover" />
+                        ) : (
+                          <div className="h-24 flex items-center gap-2 text-slate-400 text-[11px]">
+                            <VideoIcon className="w-4 h-4" />
+                            <span className="truncate max-w-[220px]">{videoUrl}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {!hasVideo && (imagePreviewUrl || (imageMode === "url" && imageUrl)) && (
                       <div className="w-full h-36 rounded-xl overflow-hidden mb-2 bg-slate-900 flex items-center justify-center">
                         <img
                           src={normalizeUploadUrl(imagePreviewUrl || imageUrl)}
@@ -1420,7 +1526,12 @@ export default function BroadcastPage() {
                     <tr key={b.id} className="hover:bg-slate-850/40 transition-colors">
                       <td className="py-3 px-4 text-slate-400">{formatDate(b.created_at)}</td>
                       <td className="py-3 px-4">
-                        {b.has_image ? (
+                        {b.has_video ? (
+                          <Badge variant="info" className="gap-1">
+                            <VideoIcon className="w-3 h-3" />
+                            Video
+                          </Badge>
+                        ) : b.has_image ? (
                           <Badge variant="info" className="gap-1">
                             <ImageIcon className="w-3 h-3" />
                             Photo

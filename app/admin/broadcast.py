@@ -4,6 +4,7 @@ Admin API endpoints for broadcasting announcement messages and photos to custome
 Supports:
   - Text-only broadcasts with HTML formatting.
   - Image attachment via direct file upload OR image URL.
+  - Video attachment (MP4) via direct file upload OR public HTTPS URL (mutually exclusive with image).
   - Optional inline action button (e.g. "Shop Now" -> deep link or external URL).
   - Test / preview message delivery directly to the admin's Telegram account.
   - Delivery pacing (~25 msgs/sec) adhering to Telegram rate limits.
@@ -14,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -58,12 +60,14 @@ class BroadcastResponse(BaseModel):
     sent: int
     failed: int
     has_image: bool
+    has_video: bool = False
 
 
 class BroadcastPreviewResponse(BaseModel):
     success: bool
     preview_sent_to: int
     has_image: bool
+    has_video: bool = False
     warning: str | None = None
 
 
@@ -243,6 +247,78 @@ def _get_admin_target_tg_id(admin: AdminUser, settings: Settings) -> int:
     )
 
 
+MAX_MEDIA_CAPTION_CHARS = 1024  # Telegram caption limit for photo/video messages
+MAX_VIDEO_URL_CHARS = 500
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+async def _prepare_video_payload(
+    *,
+    video: UploadFile | None,
+    video_url: str | None,
+    has_image: bool,
+    message: str,
+    settings: Settings,
+) -> bytes | str | None:
+    """Validate the optional broadcast video and return its payload (bytes or HTTPS URL).
+
+    Server-side enforcement (never trust the UI):
+      - video and image are mutually exclusive,
+      - file upload XOR URL,
+      - MP4 only (content-type/extension and ISO-BMFF ``ftyp`` signature),
+      - size bounded by ``broadcast_video_max_bytes`` (read is capped, never unbounded),
+      - URL must be public HTTPS (Telegram fetches it itself),
+      - caption (message without HTML tags) must fit Telegram's 1024-char limit.
+    """
+    clean_url = (video_url or "").strip()
+    if video is None and not clean_url:
+        return None
+
+    if video is not None and clean_url:
+        raise HTTPException(status_code=400, detail="Provide either a video file or a video URL, not both.")
+    if has_image:
+        raise HTTPException(status_code=400, detail="A broadcast can contain a photo or a video, not both.")
+    if len(_HTML_TAG_RE.sub("", message)) > MAX_MEDIA_CAPTION_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Message is too long for a video caption (max {MAX_MEDIA_CAPTION_CHARS} characters).",
+        )
+
+    if clean_url:
+        if not clean_url.lower().startswith("https://") or len(clean_url) > MAX_VIDEO_URL_CHARS:
+            raise HTTPException(
+                status_code=400,
+                detail="Video URL must be a public https:// link to an MP4 file.",
+            )
+        return clean_url
+
+    max_bytes = settings.broadcast_video_max_bytes
+    content = await video.read(max_bytes + 1)  # type: ignore[union-attr]
+    if len(content) > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Video exceeds the maximum allowed size of {max_bytes // (1024 * 1024)} MB.",
+        )
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded video file is empty.")
+    content_type = (video.content_type or "").lower()  # type: ignore[union-attr]
+    filename = (video.filename or "").lower()  # type: ignore[union-attr]
+    if not (content_type == "video/mp4" or filename.endswith(".mp4")) or content[4:8] != b"ftyp":
+        raise HTTPException(status_code=400, detail="Unsupported video format. Only MP4 videos are allowed.")
+    return content
+
+
+def _extract_video_file_id(result: Any) -> str | None:
+    """Return the Telegram file_id from a sendVideo result, if present."""
+    if isinstance(result, dict):
+        video_obj = result.get("video")
+        if isinstance(video_obj, dict):
+            file_id = video_obj.get("file_id")
+            if isinstance(file_id, str) and file_id:
+                return file_id
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
@@ -281,6 +357,7 @@ def get_broadcast_stats(
                 "sent": details.get("sent", 0),
                 "failed": details.get("failed", 0),
                 "has_image": details.get("has_image", False),
+                "has_video": details.get("has_video", False),
                 "message_preview": details.get("message_preview", ""),
             }
         )
@@ -395,6 +472,8 @@ async def preview_broadcast(
     message: str = Form(...),
     image_url: str | None = Form(None),
     image: UploadFile | None = File(None),
+    video_url: str | None = Form(None),
+    video: UploadFile | None = File(None),
     button_text: str | None = Form(None),
     button_url: str | None = Form(None),
     db: Session = Depends(get_db),
@@ -408,9 +487,21 @@ async def preview_broadcast(
     image_bytes = await image.read() if image else None
     warning: str | None = None
     has_image = bool(image_bytes or image_url)
+    video_payload = await _prepare_video_payload(
+        video=video,
+        video_url=video_url,
+        has_image=has_image,
+        message=message,
+        settings=settings,
+    )
 
     try:
-        if image_bytes:
+        if video_payload:
+            # No text fallback for video: a broken video must be reported, not silently dropped.
+            await asyncio.to_thread(
+                tg_client.send_video, target_tg_id, video=video_payload, caption=message, reply_markup=reply_markup
+            )
+        elif image_bytes:
             await asyncio.to_thread(tg_client.send_photo, target_tg_id, photo=image_bytes, caption=message, reply_markup=reply_markup)
         elif image_url:
             try:
@@ -437,6 +528,7 @@ async def preview_broadcast(
         success=True,
         preview_sent_to=target_tg_id,
         has_image=has_image,
+        has_video=bool(video_payload),
         warning=warning,
     )
 
@@ -449,6 +541,7 @@ async def _deliver_broadcast_paced(
     tg_client: TelegramClient,
     pacing_seconds: float = 0.04,
     db: Session | None = None,
+    video_payload: bytes | str | None = None,
 ) -> tuple[int, int]:
     """Execute broadcast delivery across target recipients without blocking the asyncio event loop.
 
@@ -464,7 +557,15 @@ async def _deliver_broadcast_paced(
 
     for target_id in user_ids:
         try:
-            if photo_payload and not photo_fallback_text:
+            if video_payload:
+                await asyncio.to_thread(
+                    tg_client.send_video,
+                    target_id,
+                    video=video_payload,
+                    caption=message,
+                    reply_markup=reply_markup,
+                )
+            elif photo_payload and not photo_fallback_text:
                 try:
                     await asyncio.to_thread(
                         tg_client.send_photo,
@@ -529,6 +630,8 @@ async def send_broadcast(
     message: str = Form(...),
     image_url: str | None = Form(None),
     image: UploadFile | None = File(None),
+    video_url: str | None = Form(None),
+    video: UploadFile | None = File(None),
     button_text: str | None = Form(None),
     button_url: str | None = Form(None),
     db: Session = Depends(get_db),
@@ -550,9 +653,39 @@ async def send_broadcast(
     image_bytes = await image.read() if image else None
     has_image = bool(image_bytes or image_url)
     reply_markup = _build_reply_markup(button_text, button_url, settings=settings)
+    video_payload = await _prepare_video_payload(
+        video=video,
+        video_url=video_url,
+        has_image=has_image,
+        message=message,
+        settings=settings,
+    )
 
     tg_client = TelegramClient(settings)
     photo_payload = image_bytes or (image_url.strip() if image_url else None)
+
+    preflight_sent = 0
+    if video_payload:
+        # Preflight: deliver the video to the admin first. A rejected/unreachable/oversized video
+        # aborts before ANY customer is messaged. On success Telegram returns a reusable file_id,
+        # so a file is uploaded once instead of once per customer.
+        admin_tg_id = _get_admin_target_tg_id(admin, settings)
+        try:
+            preflight_result = await asyncio.to_thread(
+                tg_client.send_video, admin_tg_id, video=video_payload, caption=message, reply_markup=reply_markup
+            )
+        except Exception as exc:
+            logger.error("Broadcast video preflight failed: %s", exc, exc_info=True)
+            raise HTTPException(
+                status_code=502,
+                detail=f"Video could not be delivered, broadcast aborted (no customers were messaged): {exc}",
+            )
+        file_id = _extract_video_file_id(preflight_result)
+        if file_id:
+            video_payload = file_id
+        if admin_tg_id in user_ids:
+            user_ids = [uid for uid in user_ids if uid != admin_tg_id]
+            preflight_sent = 1
 
     sent_count, fail_count = await _deliver_broadcast_paced(
         user_ids=user_ids,
@@ -561,7 +694,9 @@ async def send_broadcast(
         reply_markup=reply_markup,
         tg_client=tg_client,
         db=db,
+        video_payload=video_payload,
     )
+    sent_count += preflight_sent
 
     # Log to admin audit trail
     log_admin_audit(
@@ -576,6 +711,8 @@ async def send_broadcast(
             "failed": fail_count,
             "has_image": has_image,
             "image_type": "file" if image_bytes else ("url" if image_url else "none"),
+            "has_video": bool(video_payload),
+            "video_type": ("url" if video_url and video_url.strip() else "file") if video_payload else "none",
             "message_preview": message[:200],
         },
         ip_address=_get_client_ip(request),
@@ -587,6 +724,7 @@ async def send_broadcast(
         sent=sent_count,
         failed=fail_count,
         has_image=has_image,
+        has_video=bool(video_payload),
     )
 
 

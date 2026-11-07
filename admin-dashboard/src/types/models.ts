@@ -842,6 +842,7 @@ export interface BroadcastStatsResponse {
     sent: number;
     failed: number;
     has_image: boolean;
+    has_video?: boolean;
     message_preview: string;
   }[];
 }
@@ -852,12 +853,14 @@ export interface BroadcastResponse {
   sent: number;
   failed: number;
   has_image: boolean;
+  has_video?: boolean;
 }
 
 export interface BroadcastPreviewResponse {
   success: boolean;
   preview_sent_to: number;
   has_image: boolean;
+  has_video?: boolean;
   warning?: string | null;
 }
 

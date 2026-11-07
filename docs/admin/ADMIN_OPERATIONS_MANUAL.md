@@ -911,6 +911,9 @@ Clicking any toolbar button wraps your selected text in valid Telegram tags:
 - **None:** Sends a clean, text-only Telegram broadcast.
 - **File Upload:** Upload a JPG/PNG/WebP image from your computer (auto-hosts on server with interactive crop tool).
 - **External URL:** Paste a direct image link.
+- **Video (MP4):** Upload an MP4 file (max 50 MB) or paste a public `https://` MP4 link (Telegram fetches URLs itself, max 20 MB). A broadcast carries a photo **or** a video, never both. With a video the message text is limited to 1024 characters (Telegram caption limit; HTML tags are not counted). Videos are not stored on the server.
+  - **No silent fallback:** if Telegram rejects the video, the broadcast is aborted with an error. For mass sends the video is first delivered to your own Telegram account (preflight); only if that succeeds is it sent to customers, re-using Telegram's `file_id` so the file is uploaded once, not once per customer.
+  - The Delivery History tab shows a **Video** badge for these broadcasts. Video support applies to the Manual Composer only (not drafts, presets or the New User Welcome message).
 
 #### 3. Interactive Inline Keyboard Button Selector
 

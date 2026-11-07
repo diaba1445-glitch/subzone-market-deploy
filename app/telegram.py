@@ -309,6 +309,54 @@ class TelegramClient:
                     ) from call_err
                 raise
 
+    def send_video(
+        self,
+        telegram_user_id: int,
+        video: str | bytes,
+        caption: str | None = None,
+        reply_markup: dict | None = None,
+    ) -> Any:
+        """Send a video via sendVideo.
+
+        ``video`` may be raw MP4 bytes (multipart upload), a public HTTPS URL
+        (Telegram fetches it, 20 MB limit) or a Telegram ``file_id`` previously
+        returned by Telegram (re-use, no upload cost).
+        Uses an extended read/write timeout because uploads can be tens of MB.
+        """
+        data: dict[str, Any] = {
+            "chat_id": telegram_user_id,
+            "parse_mode": "HTML",
+            "supports_streaming": "true",
+        }
+        if caption:
+            data["caption"] = caption
+        if reply_markup:
+            data["reply_markup"] = json.dumps(reply_markup) if isinstance(reply_markup, dict) else reply_markup
+
+        video_timeout = httpx.Timeout(connect=10, read=120, write=300, pool=10)
+        files: dict[str, Any] | None = None
+        if isinstance(video, bytes):
+            files = {"video": ("video.mp4", video, "video/mp4")}
+        else:
+            data["video"] = video.strip()
+
+        try:
+            response = self.client.post(
+                f"{self.base_url}/sendVideo", data=data, files=files, timeout=video_timeout
+            )
+            payload = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise TelegramApiError("Telegram API request failed: sendVideo") from exc
+        if not payload.get("ok"):
+            http_status = response.status_code
+            tg_error_code = payload.get("error_code", "?")
+            description = payload.get("description", "(no description)")
+            raise TelegramApiError(
+                f"Telegram API rejected sendVideo: "
+                f"http={http_status} code={tg_error_code} desc={description!r}"
+            )
+        return payload.get("result")
+
     def send_document(
         self,
         telegram_user_id: int,

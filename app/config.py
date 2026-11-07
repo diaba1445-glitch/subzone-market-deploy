@@ -244,6 +244,8 @@ class Settings(BaseSettings):
 
     upload_dir: str = "uploads"
     upload_max_bytes: int = 10 * 1024 * 1024  # 10 MB maximum upload size
+    # Telegram Bot API caps bot uploads at 50 MB; broadcast videos must stay within it.
+    broadcast_video_max_bytes: int = 50 * 1024 * 1024
 
     def get_effective_miniapp_url(self) -> str:
         raw = ""
